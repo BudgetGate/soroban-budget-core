@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"github.com/stellar/go-stellar-sdk/xdr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -400,6 +401,61 @@ func TestBodySnippet(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.want, bodySnippet([]byte(tt.body)))
+		})
+	}
+}
+
+// ledgerRPC answers simulations in order from pairs of (latestLedger, actual instructions); the
+// declared instructions are actual + leeway, as with a pad smaller than the leeway. The last pair
+// repeats.
+func ledgerRPC(t *testing.T, sims [][2]int64) (*httptest.Server, *int) {
+	calls := 0
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Params struct {
+				ResourceConfig struct {
+					InstructionLeeway int64 `json:"instructionLeeway"`
+				} `json:"resourceConfig"`
+			} `json:"params"`
+		}
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		s := sims[min(calls, len(sims)-1)]
+		calls++
+		txData, err := xdr.MarshalBase64(xdr.SorobanTransactionData{Resources: xdr.SorobanResources{
+			Instructions: xdr.Uint32(s[1] + req.Params.ResourceConfig.InstructionLeeway),
+		}})
+		assert.NoError(t, err)
+		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":1,"result":{"transactionData":%q,"latestLedger":%d}}`, txData, s[0])
+	})), &calls
+}
+
+func TestMeasureResources_LedgerChange(t *testing.T) {
+	tests := []struct {
+		name      string
+		sims      [][2]int64
+		want      int64
+		wantCalls int
+		wantErr   string
+	}{
+		// Seen on testnet (OpenZeppelin fungible-votes delegate, 2026-12-02): 2,313,299 at one
+		// ledger and 2,312,999 at the next, so the pair differed by 999,700 instead of 1,000,000.
+		{name: "retries when a ledger closed between the simulations", sims: [][2]int64{{100, 2313299}, {101, 2312999}, {101, 2312999}, {101, 2312999}}, want: 2312999, wantCalls: 4},
+		{name: "gives up after every attempt changed ledger", sims: [][2]int64{{100, 1}, {101, 2}, {101, 1}, {102, 2}, {102, 1}, {103, 2}}, wantCalls: 6, wantErr: "a ledger closed between the two simulations in each of 3 attempts"},
+		{name: "a mismatch on one ledger is not retried", sims: [][2]int64{{100, 2313299}, {100, 2312999}}, wantCalls: 2, wantErr: "cannot measure exact CPU instructions: declared 3313299 with leeway 1000000 and 4312999 with leeway 2000000"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ts, calls := ledgerRPC(t, tt.sims)
+			defer ts.Close()
+
+			res, _, err := MeasureResources(context.Background(), ts.URL, "AAAAAAA...")
+			assert.Equal(t, tt.wantCalls, *calls)
+			if tt.wantErr != "" {
+				assert.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, res.CPUInstructions)
 		})
 	}
 }

@@ -40,6 +40,8 @@ type SimulateTransactionResponse struct {
 		} `json:"results"`
 		TransactionData string `json:"transactionData"`
 		MinResourceFee  string `json:"minResourceFee"`
+		// LatestLedger is the ledger the simulation ran against.
+		LatestLedger int64 `json:"latestLedger"`
 		// Error is set when the simulation itself failed (e.g. a contract panic).
 		Error string `json:"error"`
 	} `json:"result,omitempty"`
@@ -216,46 +218,63 @@ const (
 	measureLeewayHigh int64 = 2_000_000
 )
 
+// measureAttempts bounds how often MeasureResources repeats the pair of simulations when a ledger
+// closed between them. A contract whose cost depends on the ledger (sequence, timestamp) then
+// declares a different usage in each simulation, and the pad cannot be removed from the pair.
+const measureAttempts = 3
+
 // MeasureResources simulates txXDR twice with known instruction leeways and returns the CPU
 // instructions the simulation used, with read/write bytes as declared by the RPC. The first simulation's
 // response is also returned for callers that need other fields from it.
 func MeasureResources(ctx context.Context, rpcURL string, txXDR string) (Resources, *SimulateTransactionResponse, error) {
-	lowResp, err := simulateTransaction(ctx, rpcURL, txXDR, measureLeewayLow)
-	if err != nil {
-		return Resources{}, nil, err
-	}
-	low, err := ParseTransactionData(lowResp.Result.TransactionData)
-	if err != nil {
-		return Resources{}, nil, err
-	}
+	for attempt := 1; ; attempt++ {
+		lowResp, err := simulateTransaction(ctx, rpcURL, txXDR, measureLeewayLow)
+		if err != nil {
+			return Resources{}, nil, err
+		}
+		low, err := ParseTransactionData(lowResp.Result.TransactionData)
+		if err != nil {
+			return Resources{}, nil, err
+		}
 
-	// The figures would include the restore, so they are not the cost of the call. Comparing them
-	// would report a regression that the code did not cause, or hide one as a saved baseline.
-	if low.ArchivedEntries > 0 {
+		// The figures would include the restore, so they are not the cost of the call. Comparing them
+		// would report a regression that the code did not cause, or hide one as a saved baseline.
+		if low.ArchivedEntries > 0 {
+			return Resources{}, nil, fmt.Errorf(
+				"cannot measure the call alone: the simulation restores archived ledger entries (%d), and its cost includes that; restore the contract and its wasm and extend their TTL (stellar contract restore, stellar contract extend), or redeploy, then measure again",
+				low.ArchivedEntries)
+		}
+
+		highResp, err := simulateTransaction(ctx, rpcURL, txXDR, measureLeewayHigh)
+		if err != nil {
+			return Resources{}, nil, err
+		}
+		high, err := ParseTransactionData(highResp.Result.TransactionData)
+		if err != nil {
+			return Resources{}, nil, err
+		}
+
+		if high.CPUInstructions-low.CPUInstructions == measureLeewayHigh-measureLeewayLow {
+			low.CPUInstructions -= measureLeewayLow
+			return low, lowResp, nil
+		}
+		// A ledger closed between the two simulations: they measured different states, so the pair
+		// says nothing about the pad. Simulate both again.
+		changed := lowResp.Result.LatestLedger != highResp.Result.LatestLedger
+		if changed && attempt < measureAttempts {
+			continue
+		}
+		// On one ledger, the leeway did not add exactly: the RPC pads differently than assumed (e.g.
+		// its minimum pad exceeds measureLeewayLow), and subtracting the leeway would be wrong.
+		if !changed {
+			return Resources{}, nil, fmt.Errorf(
+				"cannot measure exact CPU instructions: declared %d with leeway %d and %d with leeway %d",
+				low.CPUInstructions, measureLeewayLow, high.CPUInstructions, measureLeewayHigh)
+		}
 		return Resources{}, nil, fmt.Errorf(
-			"cannot measure the call alone: the simulation restores archived ledger entries (%d), and its cost includes that; restore the contract and its wasm and extend their TTL (stellar contract restore, stellar contract extend), or redeploy, then measure again",
-			low.ArchivedEntries)
+			"cannot measure exact CPU instructions: a ledger closed between the two simulations in each of %d attempts, and the call's cost changed with it (declared %d at ledger %d with leeway %d, %d at ledger %d with leeway %d)",
+			measureAttempts, low.CPUInstructions, lowResp.Result.LatestLedger, measureLeewayLow, high.CPUInstructions, highResp.Result.LatestLedger, measureLeewayHigh)
 	}
-
-	highResp, err := simulateTransaction(ctx, rpcURL, txXDR, measureLeewayHigh)
-	if err != nil {
-		return Resources{}, nil, err
-	}
-	high, err := ParseTransactionData(highResp.Result.TransactionData)
-	if err != nil {
-		return Resources{}, nil, err
-	}
-
-	// If the leeway did not add exactly, the RPC pads differently than assumed (e.g. its
-	// minimum pad exceeds measureLeewayLow), and subtracting the leeway would be wrong.
-	if high.CPUInstructions-low.CPUInstructions != measureLeewayHigh-measureLeewayLow {
-		return Resources{}, nil, fmt.Errorf(
-			"cannot measure exact CPU instructions: declared %d with leeway %d and %d with leeway %d",
-			low.CPUInstructions, measureLeewayLow, high.CPUInstructions, measureLeewayHigh)
-	}
-
-	low.CPUInstructions -= measureLeewayLow
-	return low, lowResp, nil
 }
 
 // parseOptionalInt parses a numeric string, returning nil when the value is absent.
