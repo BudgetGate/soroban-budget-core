@@ -1,6 +1,6 @@
 module github.com/budgetgate/soroban-budget-core
 
-go 1.26.10
+go 1.26.11
 
 require (
 	github.com/stellar/go-stellar-sdk v0.8.0
