@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "errorResultXdr": "AAAAAAAAK7H////7AAAAAA==",
+    "status": "ERROR",
+    "hash": "b8385fce0d920e2461939ea1db8d4488107d783d45731dd9f22d19480b2e8278",
+    "latestLedger": 6032958,
+    "latestLedgerCloseTime": "1796188436"
+  }
+}

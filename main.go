@@ -11,6 +11,8 @@ import (
 	"os"
 	"strconv"
 	"time"
+
+	"github.com/stellar/go-stellar-sdk/network"
 )
 
 // Exit codes. A regression must be distinguishable from a run that could not compare at all.
@@ -59,6 +61,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	capWarningPct := fs.Float64("cap-warning-pct", 80.0, "Warn when a metric exceeds this percentage of its network cap (0 disables)")
 	failOnCapWarning := fs.Bool("fail-on-cap-warning", false, "Exit 1 when any metric has a cap warning")
 	showVersion := fs.Bool("version", false, "Print the version and exit")
+	execute := fs.Bool("execute", false, "After measuring, submit each fixture call signed with $"+secretKeyEnv+" and exit 1 if one fails (changes ledger state; not on the public network)")
 	maxIncrease := map[string]*int64{
 		"CPUInstructions": fs.Int64("max-cpu-increase", 0, "Regression when CPU instructions rise by more than this (0 disables)"),
 		"ReadBytes":       fs.Int64("max-read-bytes-increase", 0, "Regression when read bytes rise by more than this (0 disables)"),
@@ -113,6 +116,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "Must provide either --new or --fixture.")
 		return exitError
 	}
+	var executor *Executor
+	if *execute {
+		if *fixturePath == "" {
+			fmt.Fprintln(stderr, "--execute needs --fixture.")
+			return exitError
+		}
+		key, err := loadSecretKey(os.Getenv)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return exitError
+		}
+		executor = &Executor{RPCURL: *rpcURL, Key: key, PollInterval: time.Second, Timeout: 90 * time.Second}
+	}
 
 	baseline, code := readSnapshot("baseline", *baselinePath, stderr)
 	if code != exitOK {
@@ -142,6 +158,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	var newSnapshot *Snapshot
+	var execResults []ExecResult
 
 	if *fixturePath != "" {
 		fmt.Fprintf(stderr, "Simulating transactions from fixture via %s...\n", redactURL(*rpcURL))
@@ -161,6 +178,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if dups := duplicateNames(fixtures, func(f FixtureEntry) string { return f.Name }); len(dups) > 0 {
 			fmt.Fprintf(stderr, "Fixture has more than one entry named %s; each name must be unique, since the baseline is matched by name.\n", quotedList(dups))
 			return exitError
+		}
+
+		if executor != nil {
+			if caps.Passphrase == network.PublicNetworkPassphrase {
+				fmt.Fprintln(stderr, "--execute does not run on the public network: it submits every fixture call and changes ledger state.")
+				return exitError
+			}
+			executor.Passphrase = caps.Passphrase
 		}
 
 		var funcs []FunctionCost
@@ -203,6 +228,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 			CommitSHA:     *commitSHA,
 			Functions:     funcs,
 		}
+
+		// Every call is measured before any runs, so execution never changes the measured state.
+		if executor != nil {
+			for _, f := range fixtures {
+				fmt.Fprintf(stderr, "Executing %s...\n", f.Name)
+				res, err := executor.Execute(context.Background(), f)
+				if err != nil {
+					fmt.Fprintf(stderr, "Failed to execute %s: %v\n", f.Name, err)
+					return exitError
+				}
+				execResults = append(execResults, res)
+			}
+		}
 	} else {
 		newSnapshot, code = readSnapshot("new snapshot", *newPath, stderr)
 		if code != exitOK {
@@ -232,6 +270,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if caps.Limits != nil {
 		fmt.Fprintf(stdout, "\n%% of Cap uses the network's per-transaction limits at protocol %d, ledger %d.\n", caps.ProtocolVersion, caps.Ledger)
 	}
+	execFailed := false
+	if executor != nil {
+		fmt.Fprint(stdout, FormatExecutions(newSnapshot.Network, execResults))
+		for _, r := range execResults {
+			execFailed = execFailed || r.Failed()
+		}
+	}
 
 	// A snapshot that was asked for but not written fails the run, even after a regression: a
 	// caller that saves it as the next baseline must not continue with a missing or stale file.
@@ -243,6 +288,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	if execFailed {
+		fmt.Fprintln(stderr, "Failing: a fixture call failed when executed.")
+		return exitRegression
+	}
 	capWarnings := 0
 	for _, d := range results {
 		if d.Regression {

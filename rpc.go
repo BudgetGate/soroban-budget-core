@@ -35,8 +35,8 @@ type SimulateTransactionResponse struct {
 			MemoryBytes     string `json:"memBytes"`
 		} `json:"cost,omitempty"`
 		Results []struct {
-			Auth []interface{} `json:"auth"`
-			XDR  string        `json:"xdr"`
+			Auth []string `json:"auth"` // base64 SorobanAuthorizationEntry XDR
+			XDR  string   `json:"xdr"`
 		} `json:"results"`
 		TransactionData string `json:"transactionData"`
 		MinResourceFee  string `json:"minResourceFee"`
