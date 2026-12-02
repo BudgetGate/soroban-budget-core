@@ -1,0 +1,15 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "entries": [
+      {
+        "key": "AAAAAAAAAABrmNsdGRD3TnS2mYaLilNWDsiTssA85qhMrP7ncUv3Ww==",
+        "xdr": "AAAAAAAAAABrmNsdGRD3TnS2mYaLilNWDsiTssA85qhMrP7ncUv3WwAAABdIdugAAFwOPAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAA",
+        "lastModifiedLedgerSeq": 6032956,
+        "extXdr": "AAAAAA=="
+      }
+    ],
+    "latestLedger": 6032956
+  }
+}

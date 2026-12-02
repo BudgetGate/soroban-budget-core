@@ -98,6 +98,32 @@ go build -o budget-core .
 
 A metric regresses if it breaks either its percentage or its absolute limit.
 
+### Executing the calls (`--execute`)
+
+A simulation can succeed for a call that then fails on the network: the footprint and resources are fixed when the transaction is simulated, and the ledger can change before it is applied (a new ledger, a new timestamp, a call that ran just before). With `--execute`, core measures every fixture call first, exactly as without the flag, and then submits each call in fixture order and waits for the result:
+
+- The key comes from the `BUDGET_GATE_SECRET_KEY` environment variable, never a flag, and must be the source account of the fixture's transactions.
+- For each call, core reads the account's sequence number, simulates the call again on the current state, attaches that simulation's resources, fee and authorization, signs, submits with `sendTransaction` and polls `getTransaction` (up to 90 seconds).
+- A call that needs a signature from an account other than the source is not run, and the report says so.
+- A table under the report shows each call as `✅ RAN`, `❌ FAILED` with the result code and the host's error message, or `➖ NOT RUN`, with the first 12 characters of the transaction hash.
+- A failed call exits `1`. A call that could not be tried (sequence lookup, simulation or submission errors, or no result within 90 seconds) exits `2`.
+
+On OpenZeppelin `stellar-contracts` before its PR #994 (2026-12-02, testnet, protocol 30, `fungible-votes` example deployed fresh for the run), every call measured, then `transfer` failed when executed, in two runs out of two (exit `1`):
+
+```markdown
+| Function | Execution |
+|----------|-----------|
+| mint | ✅ RAN (tx `9a655ce0f3c7`) |
+| transfer | ❌ FAILED: Trapped: Storage(ExceededLimit) trying to access contract data key outside of the footprint CCFYI2IDR3E55F2RZHBW4O2BNOLIWWEHLUA5RX4HP7YFEKMPDKOZO22V \[DelegateCheckpoint GDPYDKDKLVXJKYXBLFRTG2PZYOQLPSUNM3VRHRB5MAWIHMRO5QAPKL2I 4\] (tx `8236922d5c6a`) |
+| burn | ✅ RAN (tx `f24515726fa7`) |
+| delegate | ➖ NOT RUN: needs a signature from GDEAT5FMUVHJ3CPZHIWJKNDMIIJXTHWA3Z72F5TOUBKRDMTE2A4E22CH |
+| get_votes | ✅ RAN (tx `cfd493bca0dc`) |
+```
+
+That is the failure OpenZeppelin fixed in #994 (issue #991: a vote checkpoint's storage key depends on the ledger the call lands in). With #994 applied, the same fixture runs every call and exits `0`.
+
+It changes ledger state and spends fees from that account, so use it only on contracts deployed for the run (as the Action's `examples/build-fixture.sh` does), with a throwaway testnet key. It refuses to run on the public network. Measured numbers are unaffected: every call is measured before any runs.
+
 ### Network caps
 
 The caps are read from the network on every run, from `--rpc-url`, so they match that network and its current protocol version. Nothing is hardcoded. The report ends with the protocol version and ledger they came from.
@@ -149,8 +175,8 @@ A row turns `❌ REGRESSION` when a metric breaks its percentage or absolute lim
 | Code | Meaning |
 |------|---------|
 | `0` | No regression. Also `-h`. |
-| `1` | At least one metric regressed, or a cap warning with `--fail-on-cap-warning`. |
-| `2` | The run could not compare: bad or missing flags, unreadable or invalid files, an unsupported `schema_version`, a fixture or `--new` snapshot that repeats a function name, an RPC failure, a call whose simulation would restore archived contract state (its cost would not be the call's own), or a `--output-json` file that could not be written. |
+| `1` | At least one metric regressed, a cap warning with `--fail-on-cap-warning`, or a call failed on the network with `--execute`. |
+| `2` | The run could not compare: bad or missing flags, unreadable or invalid files, an unsupported `schema_version`, a fixture or `--new` snapshot that repeats a function name, an RPC failure, a call whose simulation would restore archived contract state (its cost would not be the call's own), a `--output-json` file that could not be written, or, with `--execute`, a missing or invalid key, a fixture transaction from another account, the public network, or a call that could not be submitted or was not applied in time. |
 
 stdout carries only the Markdown report, so it can be redirected or posted as-is. Usage, progress and error messages go to stderr; on an error, stdout is empty, except when only writing `--output-json` failed: the report is printed first, then the run exits `2`.
 

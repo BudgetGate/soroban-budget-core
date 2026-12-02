@@ -1,0 +1,404 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/stellar/go-stellar-sdk/keypair"
+	"github.com/stellar/go-stellar-sdk/network"
+	"github.com/stellar/go-stellar-sdk/xdr"
+)
+
+// secretKeyEnv holds the secret key --execute signs with. It is not a flag, so the key stays out
+// of process listings and out of CI logs that print the command line.
+const secretKeyEnv = "BUDGET_GATE_SECRET_KEY"
+
+// inclusionFee is the fee bid above the resource fee, in stroops (the network minimum base fee).
+const inclusionFee = 100
+
+// executeTimeBound bounds how long a submitted transaction stays valid. A fixture's own time
+// bounds are replaced, since a fixture built minutes earlier may already have expired.
+const executeTimeBound = 5 * time.Minute
+
+// Executor submits fixture calls to the network after they have been measured.
+type Executor struct {
+	RPCURL     string
+	Passphrase string
+	Key        *keypair.Full
+	// PollInterval is the wait between getTransaction calls; Timeout bounds the wait for one
+	// transaction to be applied. Testnet closes a ledger about every 5 seconds.
+	PollInterval time.Duration
+	Timeout      time.Duration
+}
+
+// ExecResult is the outcome of executing one fixture call.
+type ExecResult struct {
+	Name string
+	// Exactly one of Ran, Failure and NotRun describes the outcome.
+	Ran     bool
+	Failure string // why the network rejected the call while applying it
+	NotRun  string // why the call was not submitted
+	TxHash  string
+}
+
+// Failed reports whether the call was submitted and failed.
+func (r ExecResult) Failed() bool { return r.Failure != "" }
+
+// Execute simulates the fixture's call again on the current ledger state, signs it with the
+// executor's key and submits it, then waits for the result. An error means the call could not be
+// tried (RPC, sequence or submission problems); a call the network applied and failed is a result.
+func (e Executor) Execute(ctx context.Context, f FixtureEntry) (ExecResult, error) {
+	res := ExecResult{Name: f.Name}
+
+	var env xdr.TransactionEnvelope
+	if err := xdr.SafeUnmarshalBase64(f.XDR, &env); err != nil {
+		return res, fmt.Errorf("failed to decode the fixture's transaction: %w", err)
+	}
+	if env.Type != xdr.EnvelopeTypeEnvelopeTypeTx || env.V1 == nil {
+		return res, fmt.Errorf("the fixture's transaction is not a v1 transaction envelope")
+	}
+	tx := env.V1.Tx
+	if len(tx.Operations) != 1 || tx.Operations[0].Body.InvokeHostFunctionOp == nil {
+		return res, fmt.Errorf("the fixture's transaction must have exactly one InvokeHostFunction operation")
+	}
+	source := tx.SourceAccount.ToAccountId()
+	if addr := source.Address(); addr != e.Key.Address() {
+		return res, fmt.Errorf("the fixture's transaction is from %s, but %s is the key for %s", addr, secretKeyEnv, e.Key.Address())
+	}
+
+	seq, err := accountSequence(ctx, e.RPCURL, source)
+	if err != nil {
+		return res, err
+	}
+
+	// Simulate without the fixture's resources and auth, so both come from the current state.
+	op := tx.Operations[0]
+	invoke := *op.Body.InvokeHostFunctionOp
+	invoke.Auth = nil
+	op.Body.InvokeHostFunctionOp = &invoke
+	op.SourceAccount = nil
+	tx.Operations = []xdr.Operation{op}
+	tx.SeqNum = xdr.SequenceNumber(seq + 1)
+	tx.Fee = inclusionFee
+	tx.Ext = xdr.TransactionExt{V: 0}
+	tx.Cond = xdr.NewPreconditionsWithTimeBounds(&xdr.TimeBounds{
+		MinTime: 0,
+		MaxTime: xdr.TimePoint(time.Now().Add(executeTimeBound).Unix()),
+	})
+	draft, err := xdr.MarshalBase64(xdr.TransactionEnvelope{Type: xdr.EnvelopeTypeEnvelopeTypeTx, V1: &xdr.TransactionV1Envelope{Tx: tx}})
+	if err != nil {
+		return res, fmt.Errorf("failed to encode the transaction: %w", err)
+	}
+	sim, err := SimulateTransaction(ctx, e.RPCURL, draft)
+	if err != nil {
+		return res, fmt.Errorf("simulating before execution: %w", err)
+	}
+
+	var txData xdr.SorobanTransactionData
+	if err := xdr.SafeUnmarshalBase64(sim.Result.TransactionData, &txData); err != nil {
+		return res, fmt.Errorf("failed to decode transactionData XDR: %w", err)
+	}
+	if len(sim.Result.Results) != 1 {
+		return res, fmt.Errorf("simulation returned %d results, expected 1", len(sim.Result.Results))
+	}
+	for _, a := range sim.Result.Results[0].Auth {
+		var entry xdr.SorobanAuthorizationEntry
+		if err := xdr.SafeUnmarshalBase64(a, &entry); err != nil {
+			return res, fmt.Errorf("failed to decode an auth entry: %w", err)
+		}
+		// Only the source account's authorization is covered by the transaction signature.
+		if entry.Credentials.Type != xdr.SorobanCredentialsTypeSorobanCredentialsSourceAccount {
+			res.NotRun = "needs a signature from " + authAddress(entry)
+			return res, nil
+		}
+		invoke.Auth = append(invoke.Auth, entry)
+	}
+
+	resourceFee, err := strconv.ParseInt(sim.Result.MinResourceFee, 10, 64)
+	if err != nil || resourceFee < 0 {
+		return res, fmt.Errorf("invalid minResourceFee %q", sim.Result.MinResourceFee)
+	}
+	if resourceFee > math.MaxUint32-inclusionFee {
+		return res, fmt.Errorf("resource fee %d does not fit in a transaction fee", resourceFee)
+	}
+	tx.Fee = xdr.Uint32(inclusionFee + resourceFee)
+	tx.Ext = xdr.TransactionExt{V: 1, SorobanData: &txData}
+	env = xdr.TransactionEnvelope{Type: xdr.EnvelopeTypeEnvelopeTypeTx, V1: &xdr.TransactionV1Envelope{Tx: tx}}
+
+	hash, err := network.HashTransactionInEnvelope(env, e.Passphrase)
+	if err != nil {
+		return res, fmt.Errorf("failed to hash the transaction: %w", err)
+	}
+	sig, err := e.Key.SignDecorated(hash[:])
+	if err != nil {
+		return res, fmt.Errorf("failed to sign the transaction: %w", err)
+	}
+	env.V1.Signatures = []xdr.DecoratedSignature{sig}
+	signed, err := xdr.MarshalBase64(env)
+	if err != nil {
+		return res, fmt.Errorf("failed to encode the signed transaction: %w", err)
+	}
+
+	res.TxHash, err = e.send(ctx, signed)
+	if err != nil {
+		return res, err
+	}
+	got, err := e.wait(ctx, res.TxHash)
+	if err != nil {
+		return res, err
+	}
+	switch got.Status {
+	case "SUCCESS":
+		res.Ran = true
+	case "FAILED":
+		res.Failure = describeFailure(got.ResultXDR, got.DiagnosticEventsXDR)
+	default:
+		return res, fmt.Errorf("transaction %s ended with status %q", res.TxHash, got.Status)
+	}
+	return res, nil
+}
+
+// accountSequence reads an account's current sequence number with getLedgerEntries.
+func accountSequence(ctx context.Context, rpcURL string, account xdr.AccountId) (int64, error) {
+	key, err := xdr.LedgerKey{Type: xdr.LedgerEntryTypeAccount, Account: &xdr.LedgerKeyAccount{AccountId: account}}.MarshalBinaryBase64()
+	if err != nil {
+		return 0, fmt.Errorf("failed to encode the account key: %w", err)
+	}
+	body, err := postJSONRPC(ctx, rpcURL, "getLedgerEntries", map[string]interface{}{"keys": []string{key}})
+	if err != nil {
+		return 0, err
+	}
+	var resp struct {
+		Result struct {
+			Entries []struct {
+				XDR string `json:"xdr"`
+			} `json:"entries"`
+		} `json:"result"`
+		Error *rpcError `json:"error"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return 0, fmt.Errorf("failed to decode getLedgerEntries response: %w", err)
+	}
+	if resp.Error != nil {
+		return 0, resp.Error
+	}
+	if len(resp.Result.Entries) != 1 {
+		return 0, fmt.Errorf("account %s not found on the network", account.Address())
+	}
+	var data xdr.LedgerEntryData
+	if err := xdr.SafeUnmarshalBase64(resp.Result.Entries[0].XDR, &data); err != nil {
+		return 0, fmt.Errorf("failed to decode the account entry: %w", err)
+	}
+	if data.Account == nil {
+		return 0, fmt.Errorf("ledger entry for %s is not an account", account.Address())
+	}
+	return int64(data.Account.SeqNum), nil
+}
+
+// sendTransaction submits a signed transaction. TRY_AGAIN_LATER is retried until the timeout.
+func (e Executor) send(ctx context.Context, signed string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, e.Timeout)
+	defer cancel()
+	for {
+		body, err := postJSONRPC(ctx, e.RPCURL, "sendTransaction", map[string]interface{}{"transaction": signed})
+		if err != nil {
+			return "", err
+		}
+		var resp struct {
+			Result struct {
+				Status         string `json:"status"`
+				Hash           string `json:"hash"`
+				ErrorResultXDR string `json:"errorResultXdr"`
+			} `json:"result"`
+			Error *rpcError `json:"error"`
+		}
+		if err := json.Unmarshal(body, &resp); err != nil {
+			return "", fmt.Errorf("failed to decode sendTransaction response: %w", err)
+		}
+		if resp.Error != nil {
+			return "", resp.Error
+		}
+		switch resp.Result.Status {
+		case "PENDING", "DUPLICATE":
+			return resp.Result.Hash, nil
+		case "ERROR":
+			// Rejected before it reached a ledger (bad sequence, fee, malformed): a problem with the
+			// submission, not with the contract code.
+			return "", fmt.Errorf("the network rejected the transaction: %s", describeFailure(resp.Result.ErrorResultXDR, nil))
+		case "TRY_AGAIN_LATER":
+		default:
+			return "", fmt.Errorf("sendTransaction returned status %q", resp.Result.Status)
+		}
+		if err := sleep(ctx, e.PollInterval); err != nil {
+			return "", fmt.Errorf("the network kept answering TRY_AGAIN_LATER: %w", err)
+		}
+	}
+}
+
+type txStatus struct {
+	Status              string   `json:"status"`
+	ResultXDR           string   `json:"resultXdr"`
+	DiagnosticEventsXDR []string `json:"diagnosticEventsXdr"`
+}
+
+// wait polls getTransaction until the transaction is applied or the timeout passes.
+func (e Executor) wait(ctx context.Context, hash string) (txStatus, error) {
+	ctx, cancel := context.WithTimeout(ctx, e.Timeout)
+	defer cancel()
+	for {
+		if err := sleep(ctx, e.PollInterval); err != nil {
+			return txStatus{}, fmt.Errorf("transaction %s was not applied in time: %w", hash, err)
+		}
+		body, err := postJSONRPC(ctx, e.RPCURL, "getTransaction", map[string]interface{}{"hash": hash})
+		if err != nil {
+			if ctx.Err() != nil {
+				return txStatus{}, fmt.Errorf("transaction %s was not applied in time: %w", hash, ctx.Err())
+			}
+			return txStatus{}, err
+		}
+		var resp struct {
+			Result txStatus  `json:"result"`
+			Error  *rpcError `json:"error"`
+		}
+		if err := json.Unmarshal(body, &resp); err != nil {
+			return txStatus{}, fmt.Errorf("failed to decode getTransaction response: %w", err)
+		}
+		if resp.Error != nil {
+			return txStatus{}, resp.Error
+		}
+		if resp.Result.Status != "NOT_FOUND" {
+			return resp.Result, nil
+		}
+	}
+}
+
+func sleep(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// describeFailure turns a TransactionResult and its diagnostic events into one line: the result
+// code, then the host's error and message when an "error" diagnostic event carries them.
+func describeFailure(resultXDR string, diagnosticEvents []string) string {
+	var result xdr.TransactionResult
+	if err := xdr.SafeUnmarshalBase64(resultXDR, &result); err != nil {
+		return "result could not be decoded"
+	}
+	code := strings.TrimPrefix(result.Result.Code.String(), "TransactionResultCode")
+	if ops, ok := result.Result.GetResults(); ok && len(ops) == 1 {
+		if ihf, ok := ops[0].Tr.GetInvokeHostFunctionResult(); ok {
+			code = strings.TrimPrefix(ihf.Code.String(), "InvokeHostFunctionResultCodeInvokeHostFunction")
+		}
+	}
+	if msg := hostError(diagnosticEvents); msg != "" {
+		return code + ": " + msg
+	}
+	return code
+}
+
+// hostError returns the first "error" diagnostic event as "Type(Code) message args", or "".
+func hostError(events []string) string {
+	for _, raw := range events {
+		var ev xdr.DiagnosticEvent
+		if err := xdr.SafeUnmarshalBase64(raw, &ev); err != nil || ev.Event.Body.V0 == nil {
+			continue
+		}
+		topics := ev.Event.Body.V0.Topics
+		if len(topics) < 2 || topics[0].Type != xdr.ScValTypeScvSymbol || string(*topics[0].Sym) != "error" {
+			continue
+		}
+		kind := strings.NewReplacer("ScErrorTypeSce", "", "ScErrorCodeScec", "").Replace(topics[1].String())
+		parts := []string{kind}
+		data := ev.Event.Body.V0.Data
+		if vec, ok := data.GetVec(); ok && vec != nil {
+			for _, v := range *vec {
+				parts = append(parts, v.String())
+			}
+		} else if data.Type != xdr.ScValTypeScvVoid {
+			parts = append(parts, data.String())
+		}
+		return strings.Join(parts, " ")
+	}
+	return ""
+}
+
+// authAddress names the address an auth entry needs a signature from.
+func authAddress(entry xdr.SorobanAuthorizationEntry) string {
+	if entry.Credentials.Address != nil {
+		if s, err := entry.Credentials.Address.Address.String(); err == nil {
+			return s
+		}
+	}
+	return "another account"
+}
+
+// loadSecretKey reads the --execute key from the environment.
+func loadSecretKey(getenv func(string) string) (*keypair.Full, error) {
+	seed := strings.TrimSpace(getenv(secretKeyEnv))
+	if seed == "" {
+		return nil, fmt.Errorf("--execute needs the secret key of the fixture's source account in %s", secretKeyEnv)
+	}
+	kp, err := keypair.ParseFull(seed)
+	if err != nil {
+		// The parse error could echo part of the key.
+		return nil, errors.New(secretKeyEnv + " is not a valid secret key (S...)")
+	}
+	return kp, nil
+}
+
+// FormatExecutions renders the execution results as a Markdown section under the report.
+func FormatExecutions(network string, results []ExecResult) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "\nExecuted on %s after measuring, in fixture order:\n\n", escapeCell(network))
+	b.WriteString("| Function | Execution |\n")
+	b.WriteString("|----------|-----------|\n")
+	failed := false
+	for _, r := range results {
+		// Transaction hashes are hex from the RPC; the host's message and addresses are escaped.
+		var cell string
+		switch {
+		case r.Ran:
+			cell = fmt.Sprintf("✅ RAN (tx `%s`)", shortHash(r.TxHash))
+		case r.Failed():
+			failed = true
+			cell = fmt.Sprintf("❌ FAILED: %s (tx `%s`)", escapeCell(truncate(r.Failure, 300)), shortHash(r.TxHash))
+		default:
+			cell = "➖ NOT RUN: " + escapeCell(r.NotRun)
+		}
+		fmt.Fprintf(&b, "| %s | %s |\n", escapeCell(r.Name), cell)
+	}
+	if failed {
+		b.WriteString("\nA call that simulates but fails when it runs usually has a footprint or resource estimate that is wrong for the ledger state it runs on.\n")
+	}
+	return b.String()
+}
+
+// shortHash returns the first 12 characters of a hex transaction hash, or "?" if it is not hex.
+func shortHash(h string) string {
+	if len(h) > 12 {
+		h = h[:12]
+	}
+	if h == "" || strings.Trim(h, "0123456789abcdefABCDEF") != "" {
+		return "?"
+	}
+	return h
+}
+
+func truncate(s string, maxRunes int) string {
+	if r := []rune(s); len(r) > maxRunes {
+		return string(r[:maxRunes]) + "…"
+	}
+	return s
+}

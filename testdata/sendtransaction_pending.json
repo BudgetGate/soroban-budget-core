@@ -1,0 +1,10 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "status": "PENDING",
+    "hash": "af658c97db2372f88b678c204a0cb8e13a404317da01a823b8e0b20f24e620fb",
+    "latestLedger": 6032956,
+    "latestLedgerCloseTime": "1796188426"
+  }
+}
