@@ -184,6 +184,8 @@ stdout carries only the Markdown report, so it can be redirected or posted as-is
 
 The tool expects snapshots to follow a specific JSON schema. See the [`SCHEMA.md`](./SCHEMA.md) file for the exact data structure required.
 
+How core fits with the Action and the dashboard, how it measures, and why: [`ARCHITECTURE.md`](./ARCHITECTURE.md). Changes per release: [`CHANGELOG.md`](./CHANGELOG.md).
+
 ## 🧪 Development & Testing
 
 ```bash
