@@ -1,0 +1,66 @@
+# Changelog
+
+All notable changes to `soroban-budget-core`. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases are exact tags ([releases](https://github.com/BudgetGate/soroban-budget-core/releases)). Each release ships static binaries for Linux, macOS and Windows on x86-64 and arm64 (from v0.2.2) with one `SHA256SUMS`, and build provenance attestations (from v0.2.4).
+
+## [v0.2.7] - 2026-12-04
+
+### Fixed
+- A call whose cost moves with the ledger (for example OpenZeppelin's `fungible-votes`) could fail measurement with exit code `2` when a ledger closed between core's two leeway simulations. Core now compares the two responses' `latestLedger` and repeats the pair, up to three times (#100).
+
+## [v0.2.6] - 2026-12-02
+
+### Added
+- `--execute`: after measuring, submit each fixture call signed with the key in `BUDGET_GATE_SECRET_KEY` and exit `1` when one fails on the network. Catches calls that simulate cleanly but fail when applied. Refused on the public network (#98).
+
+### Changed
+- Built with Go 1.26.11 for GO-2026-6859 in `net/http` (#99).
+- `go-stellar-sdk` v0.9.0.
+
+### Fixed
+- Function names are escaped in the Markdown report, so a fixture cannot add rows, links, HTML or a fake status to a PR comment (#93).
+- A baseline measured on another network is compared as new, with a note, instead of being compared with this network's costs (#93).
+- `NaN` and infinite thresholds exit `2`; `NaN` used to turn the check off silently (#93).
+- RPC responses are read up to 16 MiB (#93).
+
+## [v0.2.5] - 2026-11-06
+
+### Added
+- `--version` (#82).
+- `--rpc-url` defaults to `SOROBAN_RPC_URL` when it is set; messages show only the URL's scheme and host, so an API key in it is never printed (#81).
+
+### Changed
+- `% Change` shows `from 0` for a rise from a zero baseline (#75).
+
+## [v0.2.4] - 2026-11-06
+
+### Fixed
+- A fixture call whose simulation would restore archived contract state exits `2`; its figures included the restore and showed as a false regression (#79).
+- `klauspost/compress` v1.20.2.
+
+## [v0.2.3] - 2026-10-29
+
+### Fixed
+- A fixture or `--new` snapshot that repeats a function name exits `2`; a baseline that repeats one compares those functions as new with a warning (#45).
+
+## [v0.2.2] - 2026-10-29
+
+### Added
+- Binaries for Linux, macOS and Windows on x86-64 and arm64, each smoke-tested on its own runner before publishing (#39).
+
+## [v0.2.1] - 2026-10-29
+
+### Security
+- Built with Go 1.26.10, which fixes standard-library vulnerabilities reachable from core in v0.2.0 (#34).
+
+## [v0.2.0] - 2026-10-27
+
+First release: measures each fixture call with `simulateTransaction` (CPU instructions without the RPC's padding, read and write bytes, read and write footprint entries), compares against a baseline snapshot (schema `2.0`) with percentage and absolute thresholds, reads network limits live for `% of Cap` warnings, and prints a Markdown report. Exit codes `0` pass, `1` regression, `2` error. Linux x86-64 binary only.
+
+[v0.2.7]: https://github.com/BudgetGate/soroban-budget-core/releases/tag/v0.2.7
+[v0.2.6]: https://github.com/BudgetGate/soroban-budget-core/releases/tag/v0.2.6
+[v0.2.5]: https://github.com/BudgetGate/soroban-budget-core/releases/tag/v0.2.5
+[v0.2.4]: https://github.com/BudgetGate/soroban-budget-core/releases/tag/v0.2.4
+[v0.2.3]: https://github.com/BudgetGate/soroban-budget-core/releases/tag/v0.2.3
+[v0.2.2]: https://github.com/BudgetGate/soroban-budget-core/releases/tag/v0.2.2
+[v0.2.1]: https://github.com/BudgetGate/soroban-budget-core/releases/tag/v0.2.1
+[v0.2.0]: https://github.com/BudgetGate/soroban-budget-core/releases/tag/v0.2.0
