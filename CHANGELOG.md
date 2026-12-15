@@ -2,6 +2,11 @@
 
 All notable changes to `soroban-budget-core`. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases are exact tags ([releases](https://github.com/BudgetGate/soroban-budget-core/releases)). Each release ships static binaries for Linux, macOS and Windows on x86-64 and arm64 (from v0.2.2) with one `SHA256SUMS`, and build provenance attestations (from v0.2.4).
 
+## [Unreleased]
+
+### Changed
+- Built with Go 1.26.12 for GO-2026-7049, GO-2026-7051 and GO-2026-7052 in `net/http`.
+
 ## [v0.2.7] - 2026-12-04
 
 ### Fixed
