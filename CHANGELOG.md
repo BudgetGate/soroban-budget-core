@@ -2,10 +2,10 @@
 
 All notable changes to `soroban-budget-core`. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases are exact tags ([releases](https://github.com/BudgetGate/soroban-budget-core/releases)). Each release ships static binaries for Linux, macOS and Windows on x86-64 and arm64 (from v0.2.2) with one `SHA256SUMS`, and build provenance attestations (from v0.2.4).
 
-## [Unreleased]
+## [v0.2.8] - 2026-12-16
 
 ### Changed
-- Built with Go 1.26.12 for GO-2026-7049, GO-2026-7051 and GO-2026-7052 in `net/http`.
+- Built with Go 1.26.12 for GO-2026-7049, GO-2026-7051 and GO-2026-7052 in `net/http` (#103). Measurements and flags are the same as in v0.2.7.
 
 ## [v0.2.7] - 2026-12-04
 
@@ -61,6 +61,7 @@ All notable changes to `soroban-budget-core`. The format follows [Keep a Changel
 
 First release: measures each fixture call with `simulateTransaction` (CPU instructions without the RPC's padding, read and write bytes, read and write footprint entries), compares against a baseline snapshot (schema `2.0`) with percentage and absolute thresholds, reads network limits live for `% of Cap` warnings, and prints a Markdown report. Exit codes `0` pass, `1` regression, `2` error. Linux x86-64 binary only.
 
+[v0.2.8]: https://github.com/BudgetGate/soroban-budget-core/releases/tag/v0.2.8
 [v0.2.7]: https://github.com/BudgetGate/soroban-budget-core/releases/tag/v0.2.7
 [v0.2.6]: https://github.com/BudgetGate/soroban-budget-core/releases/tag/v0.2.6
 [v0.2.5]: https://github.com/BudgetGate/soroban-budget-core/releases/tag/v0.2.5
