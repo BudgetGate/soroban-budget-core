@@ -36,6 +36,19 @@ git push origin v0.2.0
 
 `.github/workflows/release.yml` then checks formatting, vets and tests the tagged commit, builds a static `budget-core-linux-amd64` (the asset the GitHub Action downloads from `releases/download/v<version>/`), and publishes it with a `SHA256SUMS` file and generated release notes. Before tagging, rerun the counter-contract check on testnet for the commit being released. A pull request that changes the workflow runs the same build without publishing.
 
+## Malware scan
+
+Every PR is scanned with ClamAV, dependencies included. `python3 .github/scripts/check_files.py` also rejects what a virus scanner can miss:
+
+- hidden characters that make code read differently from what runs;
+- programs, archives and other binary files. An image or font that belongs here must be listed in `.github/allowed-binaries.txt`;
+- symbolic links, submodules, and editor or agent settings that can run commands when the folder is opened (`.vscode/`, `.cursor/`, `.claude/`, `.mcp.json`);
+- a `replace` line in `go.mod`.
+
+ClamAV also flags some harmless files for their shape. `.github/clamav-allowed.sfp` lists the ones a maintainer has checked, by SHA-256 and size. Today that is one deliberately malformed zip from the tests of `klauspost/compress`.
+
+A passing scan is not proof that a change is safe, so reviewers still read every line, above all changes to `.github/`, scripts and lockfiles.
+
 ## Submitting a PR
 
 - Base your branch on `main`.
