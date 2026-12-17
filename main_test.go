@@ -88,7 +88,7 @@ func TestRunExitCodes(t *testing.T) {
 		{name: "NaN percentage threshold", args: []string{"--baseline", base, "--new", regressed, "--max-delta-pct", "NaN"}, want: exitError, wantStderr: "Thresholds must be finite numbers"},
 		{name: "infinite cap warning threshold", args: []string{"--baseline", base, "--new", same, "--cap-warning-pct", "+Inf"}, want: exitError, wantStderr: "Thresholds must be finite numbers"},
 		{name: "no arguments", args: nil, want: exitError, wantStderr: "Usage:"},
-		{name: "undefined flag", args: []string{"--bogus"}, want: exitError, wantStderr: "flag provided but not defined"},
+		{name: "undefined flag", args: []string{"--bogus"}, want: exitError, wantStderr: "Unknown option --bogus"},
 		{name: "missing baseline file", args: []string{"--baseline", missing, "--new", same}, want: exitError, wantStderr: "Error opening baseline"},
 		{name: "invalid baseline JSON", args: []string{"--baseline", badJSON, "--new", same}, want: exitError, wantStderr: "Error reading baseline"},
 		{name: "unsupported baseline version", args: []string{"--baseline", badVersion, "--new", same}, want: exitError, wantStderr: "unsupported snapshot schema_version"},
@@ -132,7 +132,10 @@ func TestRunExitCodes(t *testing.T) {
 			// stdout carries the report and nothing else, so callers can use it as-is.
 			// (TestRunOutputJSON covers the one error that comes after the report.)
 			switch {
-			case tt.want == exitError || tt.name == "help":
+			case tt.name == "help":
+				assert.True(t, strings.HasPrefix(stdout.String(), "budget-core compares"), "help goes to stdout")
+				assert.Empty(t, stderr.String())
+			case tt.want == exitError:
 				assert.Empty(t, stdout.String())
 			default:
 				assert.True(t, strings.HasPrefix(stdout.String(), "| Function | Metric |"), "stdout: %q", stdout.String())
@@ -345,8 +348,9 @@ func TestRPCURLEnvDefault(t *testing.T) {
 		t.Setenv(rpcURLEnv, "https://rpc.example/SECRET-TOKEN")
 		var stdout, stderr bytes.Buffer
 		assert.Equal(t, exitOK, run([]string{"-h"}, &stdout, &stderr))
-		assert.Contains(t, stderr.String(), rpcURLEnv)
-		assert.NotContains(t, stderr.String(), "SECRET-TOKEN")
+		assert.Empty(t, stderr.String(), "help goes to stdout")
+		assert.Contains(t, stdout.String(), rpcURLEnv)
+		assert.NotContains(t, stdout.String(), "SECRET-TOKEN")
 	})
 }
 

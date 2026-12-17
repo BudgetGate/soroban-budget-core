@@ -103,10 +103,10 @@ A metric regresses if it breaks either its percentage or its absolute limit.
 A simulation can succeed for a call that then fails on the network: the footprint and resources are fixed when the transaction is simulated, and the ledger can change before it is applied (a new ledger, a new timestamp, a call that ran just before). With `--execute`, core measures every fixture call first, exactly as without the flag, and then submits each call in fixture order and waits for the result:
 
 - The key comes from the `BUDGET_GATE_SECRET_KEY` environment variable, never a flag, and must be the source account of the fixture's transactions.
-- For each call, core reads the account's sequence number, simulates the call again on the current state, attaches that simulation's resources, fee and authorization, signs, submits with `sendTransaction` and polls `getTransaction` (up to 90 seconds).
+- For each call, core reads the account's sequence number, simulates the call again on the current state, attaches that simulation's resources, fee and authorization, signs, submits with `sendTransaction` and polls `getTransaction` for up to `--execute-timeout` (default `90s`).
 - A call that needs a signature from an account other than the source is not run, and the report says so.
-- A table under the report shows each call as `✅ RAN`, `❌ FAILED` with the result code and the host's error message, or `➖ NOT RUN`, with the first 12 characters of the transaction hash.
-- A failed call exits `1`. A call that could not be tried (sequence lookup, simulation or submission errors, or no result within 90 seconds) exits `2`.
+- A table under the report shows each call as `✅ RAN`, `❌ FAILED` with the result code and the host's error message, or `➖ NOT RUN`, with the first 12 characters of the transaction hash, linked to a block explorer (see below), and `SUCCESS` for a call that ran. The full hash of every submitted call is printed on stderr (`Submitted <name>: tx <hash>`) as soon as the network accepts it.
+- A failed call exits `1`. A call that could not be tried (sequence lookup, simulation or submission errors, or no result within `--execute-timeout`) exits `2`.
 
 On OpenZeppelin `stellar-contracts` before its PR #994 (2026-12-02, testnet, protocol 30, `fungible-votes` example deployed fresh for the run), every call measured, then `transfer` failed when executed, in two runs out of two (exit `1`):
 
@@ -122,7 +122,33 @@ On OpenZeppelin `stellar-contracts` before its PR #994 (2026-12-02, testnet, pro
 
 That is the failure OpenZeppelin fixed in #994 (issue #991: a vote checkpoint's storage key depends on the ledger the call lands in). With #994 applied, the same fixture runs every call and exits `0`.
 
+#### How long core waits (`--execute-timeout`)
+
+`--execute-timeout` takes a duration (`90s`, `2m`) and defaults to `90s`. It is how long core waits for each call to be applied, counted from the moment the network accepts the transaction. It is rejected (exit `2`) when it is not above `0` or is longer than `5m`: a submitted transaction stays valid for 5 minutes and can never be applied after that, so a longer wait could not help. Using the flag without `--execute` also exits `2`.
+
+Between two `getTransaction` requests core pauses 1 second, then 1.5, 2.25, 3.4 and 5 seconds, and 5 seconds from then on (one ledger on testnet is about 5 seconds). A 90 second wait therefore costs about 20 requests, a 5 minute wait about 65. When the wait ends without a result, the message says which of three things happened, and always names the transaction hash:
+
+| Message | Meaning | What to do |
+|---------|---------|------------|
+| `was not found yet after <timeout>` | The RPC answered every time, and the transaction is neither applied nor expired. | Look the hash up in the explorer; it may still be applied. Raise `--execute-timeout` on a busy network. |
+| `expired` | The latest ledger closed after the transaction's time bound, so it can never be applied. | Submit the call again. |
+| `the RPC did not answer` | The last request failed (a failed request does not end the wait; the next one may succeed). | The transaction may have been applied: look it up. Check the RPC URL. |
+
+Ctrl-C during the wait stops core and prints the hash of every call submitted so far. Every one of these runs exits `2`.
+
+A run waits at most `N x (2 x timeout)` for `N` executed calls, plus measuring: per call, `sendTransaction` is retried while the network answers `TRY_AGAIN_LATER` for at most one timeout, and then the result is awaited for at most one more. The usual cost is one or two ledgers, 5 to 10 seconds per call. With the default, 10 calls take at most 30 minutes in the worst case and usually about a minute and a half.
+
+#### Explorer links
+
+The short hash in the table links to the transaction on a block explorer when the network has one: [Stellar Expert](https://stellar.expert) for `testnet` and `mainnet`, and for `futurenet`, which Stellar Expert does not serve, the public Horizon's record of the transaction (`https://horizon-futurenet.stellar.org/transactions/<hash>`, a JSON document). A network without a known explorer, such as a local one, shows the plain short hash. `--explorer-url` (an `https` address) replaces the built-in choice (the hash is appended to it with a `/`); it must be an `https` address without user info, query or fragment, and works only with `--execute`. A hash is put in a link only when it is exactly 64 hexadecimal characters. As plain text the cell reads `[` + short hash + `]` followed by the address.
+
+The result code from the network is next to the link: `RAN: SUCCESS`, or `FAILED:` with the transaction's result code and the host's error. To read a failed call on Stellar Expert, open the link, then look at the transaction's status (`failed`), the operation's result code (for example `ResourceLimitExceeded` or `Trapped`), and the diagnostic events: the `error` event carries the same host error that core printed. On the Horizon page of a futurenet transaction, `successful` is `false` and `result_xdr` holds the code. The snapshot file (`--output-json`) holds measurements only, so the hashes are in the report and on stderr, not in JSON.
+
 It changes ledger state and spends fees from that account, so use it only on contracts deployed for the run (as the Action's `examples/build-fixture.sh` does), with a throwaway testnet key. It refuses to run on the public network. Measured numbers are unaffected: every call is measured before any runs.
+
+### Help
+
+`budget-core --help` (or `-h`) prints a description, three examples that work, every flag in groups (inputs, thresholds, network, output, execution), the exit codes and the environment variables, in under 80 columns and without colour. It goes to stdout and exits `0`. After a usage error core prints the error to stderr and exits `2`; a misspelt flag names the closest real one, and all problems with the options are listed in one message. The text is generated from the flag definitions, and a test fails when a flag is missing from the groups or from this README. The flags not described elsewhere in this file: `--baseline` (required), `--new`, `--fixture` (wins over `--new`), `--output-json`, `--commit-sha`, `--rpc-url` and `--version`.
 
 ### Network caps
 

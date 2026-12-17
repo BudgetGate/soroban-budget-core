@@ -1,11 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +29,9 @@ const inclusionFee = 100
 // bounds are replaced, since a fixture built minutes earlier may already have expired.
 const executeTimeBound = 5 * time.Minute
 
+// defaultExecuteTimeout is how long --execute waits for each call to be applied unless told otherwise.
+const defaultExecuteTimeout = 90 * time.Second
+
 // Executor submits fixture calls to the network after they have been measured.
 type Executor struct {
 	RPCURL     string
@@ -35,6 +41,28 @@ type Executor struct {
 	// transaction to be applied. Testnet closes a ledger about every 5 seconds.
 	PollInterval time.Duration
 	Timeout      time.Duration
+	// OnSubmit, when set, is called with the call's name and full transaction hash as soon as the
+	// network has accepted the transaction, before the wait for its result starts.
+	OnSubmit func(name, hash string)
+}
+
+// The three ways a wait for a transaction can end without a result. Each has its own message, since
+// the user has to do something different in each case.
+var (
+	errNotFoundYet = errors.New("not found yet")
+	errExpired     = errors.New("expired")
+	errRPCSilent   = errors.New("the RPC did not answer")
+)
+
+// maxPollFactor caps the pause between two getTransaction calls at this many PollIntervals.
+const maxPollFactor = 5
+
+// nextPollInterval returns the pause after cur: it grows by half each time, up to maxPollFactor
+// times the base interval. With a 1 second base that is 1, 1.5, 2.25, 3.4, 5, 5, ... seconds, so a
+// transaction that lands in the next ledger (about 5 seconds on testnet) is seen within a second or
+// two, and a long wait costs one request every 5 seconds, not one a second.
+func nextPollInterval(cur, base time.Duration) time.Duration {
+	return min(cur*3/2, base*maxPollFactor)
 }
 
 // ExecResult is the outcome of executing one fixture call.
@@ -45,6 +73,7 @@ type ExecResult struct {
 	Failure string // why the network rejected the call while applying it
 	NotRun  string // why the call was not submitted
 	TxHash  string
+	Status  string // the network's status for the transaction (SUCCESS or FAILED); empty if not applied
 }
 
 // Failed reports whether the call was submitted and failed.
@@ -87,9 +116,10 @@ func (e Executor) Execute(ctx context.Context, f FixtureEntry) (ExecResult, erro
 	tx.SeqNum = xdr.SequenceNumber(seq + 1)
 	tx.Fee = inclusionFee
 	tx.Ext = xdr.TransactionExt{V: 0}
+	expires := time.Now().Add(executeTimeBound)
 	tx.Cond = xdr.NewPreconditionsWithTimeBounds(&xdr.TimeBounds{
 		MinTime: 0,
-		MaxTime: xdr.TimePoint(time.Now().Add(executeTimeBound).Unix()),
+		MaxTime: xdr.TimePoint(expires.Unix()),
 	})
 	draft, err := xdr.MarshalBase64(xdr.TransactionEnvelope{Type: xdr.EnvelopeTypeEnvelopeTypeTx, V1: &xdr.TransactionV1Envelope{Tx: tx}})
 	if err != nil {
@@ -149,10 +179,14 @@ func (e Executor) Execute(ctx context.Context, f FixtureEntry) (ExecResult, erro
 	if err != nil {
 		return res, err
 	}
-	got, err := e.wait(ctx, res.TxHash)
+	if e.OnSubmit != nil {
+		e.OnSubmit(f.Name, res.TxHash)
+	}
+	got, err := e.wait(ctx, res.TxHash, expires)
 	if err != nil {
 		return res, err
 	}
+	res.Status = got.Status
 	switch got.Status {
 	case "SUCCESS":
 		res.Ran = true
@@ -242,40 +276,69 @@ func (e Executor) send(ctx context.Context, signed string) (string, error) {
 }
 
 type txStatus struct {
-	Status              string   `json:"status"`
-	ResultXDR           string   `json:"resultXdr"`
-	DiagnosticEventsXDR []string `json:"diagnosticEventsXdr"`
+	Status                string   `json:"status"`
+	LatestLedgerCloseTime string   `json:"latestLedgerCloseTime"`
+	ResultXDR             string   `json:"resultXdr"`
+	DiagnosticEventsXDR   []string `json:"diagnosticEventsXdr"`
 }
 
-// wait polls getTransaction until the transaction is applied or the timeout passes.
-func (e Executor) wait(ctx context.Context, hash string) (txStatus, error) {
-	ctx, cancel := context.WithTimeout(ctx, e.Timeout)
+// wait polls getTransaction until the transaction is applied, the timeout passes, or the network
+// shows that the transaction can no longer be applied (expires is its time bound). A request that
+// fails while the wait is still running is not the end: the RPC may answer on the next one.
+func (e Executor) wait(ctx context.Context, hash string, expires time.Time) (txStatus, error) {
+	waitCtx, cancel := context.WithTimeout(ctx, e.Timeout)
 	defer cancel()
+	interval := e.PollInterval
+	var lastErr error
 	for {
-		if err := sleep(ctx, e.PollInterval); err != nil {
-			return txStatus{}, fmt.Errorf("transaction %s was not applied in time: %w", hash, err)
+		if err := sleep(waitCtx, interval); err != nil {
+			return txStatus{}, e.waitEnded(ctx, hash, lastErr)
 		}
-		body, err := postJSONRPC(ctx, e.RPCURL, "getTransaction", map[string]interface{}{"hash": hash})
+		interval = nextPollInterval(interval, e.PollInterval)
+		body, err := postJSONRPC(waitCtx, e.RPCURL, "getTransaction", map[string]interface{}{"hash": hash})
 		if err != nil {
-			if ctx.Err() != nil {
-				return txStatus{}, fmt.Errorf("transaction %s was not applied in time: %w", hash, ctx.Err())
+			if waitCtx.Err() != nil {
+				return txStatus{}, e.waitEnded(ctx, hash, lastErr)
 			}
-			return txStatus{}, err
+			lastErr = err
+			continue
 		}
 		var resp struct {
 			Result txStatus  `json:"result"`
 			Error  *rpcError `json:"error"`
 		}
 		if err := json.Unmarshal(body, &resp); err != nil {
-			return txStatus{}, fmt.Errorf("failed to decode getTransaction response: %w", err)
+			lastErr = fmt.Errorf("failed to decode getTransaction response: %w", err)
+			continue
 		}
 		if resp.Error != nil {
-			return txStatus{}, resp.Error
+			return txStatus{}, fmt.Errorf("transaction %s: %w", hash, resp.Error)
 		}
+		lastErr = nil
 		if resp.Result.Status != "NOT_FOUND" {
 			return resp.Result, nil
 		}
+		// The ledger the RPC answered from is later than the time bound, so no later ledger can
+		// include the transaction either.
+		if closed, err := strconv.ParseInt(resp.Result.LatestLedgerCloseTime, 10, 64); err == nil && closed > expires.Unix() {
+			return txStatus{}, fmt.Errorf("transaction %s %w: the network's latest ledger closed at %s, after the transaction's time bound %s, so it will never be applied; submit the call again",
+				hash, errExpired, time.Unix(closed, 0).UTC().Format(time.RFC3339), expires.UTC().Format(time.RFC3339))
+		}
 	}
+}
+
+// waitEnded explains why the wait stopped without a result. lastErr is the error of the last
+// request when it failed, nil when the RPC answered every time.
+func (e Executor) waitEnded(ctx context.Context, hash string, lastErr error) error {
+	switch {
+	case ctx.Err() != nil:
+		return fmt.Errorf("interrupted while waiting for transaction %s: %w", hash, ctx.Err())
+	case lastErr != nil:
+		return fmt.Errorf("transaction %s: %w for %s and the last request failed (%v); the transaction may still have been applied, so look it up with its hash",
+			hash, errRPCSilent, e.Timeout, lastErr)
+	}
+	return fmt.Errorf("transaction %s was %w after %s; it may still be applied, so look it up with its hash or raise --execute-timeout (it stays valid for %s)",
+		hash, errNotFoundYet, e.Timeout, executeTimeBound)
 }
 
 func sleep(ctx context.Context, d time.Duration) error {
@@ -359,7 +422,11 @@ func loadSecretKey(getenv func(string) string) (*keypair.Full, error) {
 }
 
 // FormatExecutions renders the execution results as a Markdown section under the report.
-func FormatExecutions(network string, results []ExecResult) string {
+//
+// The short hash links to a block explorer when one is known for the network (see explorerBase);
+// explorer, when not empty, replaces the built-in choice. Read as plain text, the link is the
+// short hash in brackets followed by its address. Every submitted call's full hash is also on stderr.
+func FormatExecutions(network, explorer string, results []ExecResult) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "\nExecuted on %s after measuring, in fixture order:\n\n", escapeCell(network))
 	b.WriteString("| Function | Execution |\n")
@@ -370,10 +437,10 @@ func FormatExecutions(network string, results []ExecResult) string {
 		var cell string
 		switch {
 		case r.Ran:
-			cell = fmt.Sprintf("✅ RAN (tx `%s`)", shortHash(r.TxHash))
+			cell = fmt.Sprintf("✅ RAN: %s (tx %s)", escapeCell(truncate(cmp.Or(r.Status, "SUCCESS"), 40)), txRef(network, explorer, r.TxHash))
 		case r.Failed():
 			failed = true
-			cell = fmt.Sprintf("❌ FAILED: %s (tx `%s`)", escapeCell(truncate(r.Failure, 300)), shortHash(r.TxHash))
+			cell = fmt.Sprintf("❌ FAILED: %s (tx %s)", escapeCell(truncate(r.Failure, 300)), txRef(network, explorer, r.TxHash))
 		default:
 			cell = "➖ NOT RUN: " + escapeCell(r.NotRun)
 		}
@@ -394,6 +461,56 @@ func shortHash(h string) string {
 		return "?"
 	}
 	return h
+}
+
+// explorerBase returns the address a transaction hash is appended to for network, or "" when core
+// knows no explorer for it (a local network, say). Futurenet has no explorer page that works: Stellar
+// Expert does not serve it, so its link is the public Horizon's record of the transaction, a JSON
+// document whose "successful" and "result_xdr" fields tell how the call ended.
+func explorerBase(network, override string) string {
+	if override != "" {
+		return strings.TrimRight(override, "/")
+	}
+	switch network {
+	case "mainnet":
+		return "https://stellar.expert/explorer/public/tx"
+	case "testnet":
+		return "https://stellar.expert/explorer/testnet/tx"
+	case "futurenet":
+		return "https://horizon-futurenet.stellar.org/transactions"
+	}
+	return ""
+}
+
+// parseExplorerURL checks the value of --explorer-url: an https address with a host, and nothing
+// that could change where the link goes (user info, a query or a fragment).
+func parseExplorerURL(s string) (string, error) {
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(s, " \t\r\n") {
+		return "", fmt.Errorf("--explorer-url must be an https address such as https://explorer.example/tx (the hash is appended), without user info, query or fragment")
+	}
+	return strings.TrimRight(s, "/"), nil
+}
+
+// isFullHash reports whether h is a transaction hash: 64 hexadecimal characters. Only such a value
+// is ever put in a link.
+func isFullHash(h string) bool {
+	if len(h) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(h)
+	return err == nil
+}
+
+// txRef renders a transaction hash for the table: the short hash in code style, linked to the
+// explorer when there is one and the hash is a full hex hash.
+func txRef(network, explorer, hash string) string {
+	short := "`" + shortHash(hash) + "`"
+	base := explorerBase(network, explorer)
+	if base == "" || !isFullHash(hash) {
+		return short
+	}
+	return "[" + short + "](" + base + "/" + strings.ToLower(hash) + ")"
 }
 
 func truncate(s string, maxRunes int) string {

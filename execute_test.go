@@ -191,7 +191,7 @@ func TestExecute(t *testing.T) {
 			sim:   sim,
 			sends: []string{"sendtransaction_pending.json"},
 			gets:  []string{"gettransaction_not_found.json", "gettransaction_success.json"},
-			want:  ExecResult{Name: "transfer", Ran: true, TxHash: "af658c97db2372f88b678c204a0cb8e13a404317da01a823b8e0b20f24e620fb"},
+			want:  ExecResult{Name: "transfer", Ran: true, Status: "SUCCESS", TxHash: "af658c97db2372f88b678c204a0cb8e13a404317da01a823b8e0b20f24e620fb"},
 		},
 		{
 			name:  "failed while applying",
@@ -199,7 +199,7 @@ func TestExecute(t *testing.T) {
 			sends: []string{"sendtransaction_pending.json"},
 			gets:  []string{"gettransaction_failed.json"},
 			want: ExecResult{Name: "transfer", TxHash: "af658c97db2372f88b678c204a0cb8e13a404317da01a823b8e0b20f24e620fb",
-				Failure: "ResourceLimitExceeded: Budget(ExceededLimit) operation instructions exceeds amount specified 7840 1000"},
+				Status: "FAILED", Failure: "ResourceLimitExceeded: Budget(ExceededLimit) operation instructions exceeds amount specified 7840 1000"},
 		},
 		{
 			name:    "rejected on submission",
@@ -212,7 +212,7 @@ func TestExecute(t *testing.T) {
 			sim:     sim,
 			sends:   []string{"sendtransaction_pending.json"},
 			gets:    []string{"gettransaction_not_found.json"},
-			wantErr: "was not applied in time",
+			wantErr: "was not found yet after",
 		},
 		{
 			name: "needs another account's signature",
@@ -354,21 +354,21 @@ func TestLoadSecretKey(t *testing.T) {
 }
 
 func TestFormatExecutions(t *testing.T) {
-	got := FormatExecutions("testnet", []ExecResult{
-		{Name: "a", Ran: true, TxHash: "af658c97db2372f88b678c204a0cb8e13a404317da01a823b8e0b20f24e620fb"},
+	got := FormatExecutions("testnet", "", []ExecResult{
+		{Name: "a", Ran: true, Status: "SUCCESS", TxHash: "af658c97db2372f88b678c204a0cb8e13a404317da01a823b8e0b20f24e620fb"},
 		{Name: "b|c", Failure: "Trapped: Storage(ExceededLimit) | <b>x</b>", TxHash: "620d334be2d168f3"},
 		{Name: "d", NotRun: "needs a signature from GABC"},
 	})
 	assert.Equal(t, "\nExecuted on testnet after measuring, in fixture order:\n\n"+
 		"| Function | Execution |\n"+
 		"|----------|-----------|\n"+
-		"| a | ✅ RAN (tx `af658c97db23`) |\n"+
+		"| a | ✅ RAN: SUCCESS (tx [`af658c97db23`](https://stellar.expert/explorer/testnet/tx/af658c97db2372f88b678c204a0cb8e13a404317da01a823b8e0b20f24e620fb)) |\n"+
 		"| b\\|c | ❌ FAILED: Trapped: Storage(ExceededLimit) \\| &lt;b&gt;x&lt;/b&gt; (tx `620d334be2d1`) |\n"+
 		"| d | ➖ NOT RUN: needs a signature from GABC |\n"+
 		"\nA call that simulates but fails when it runs usually has a footprint or resource estimate that is wrong for the ledger state it runs on.\n", got)
 
-	assert.NotContains(t, FormatExecutions("testnet", []ExecResult{{Name: "a", Ran: true, TxHash: "ab"}}), "simulates but fails")
-	assert.Contains(t, FormatExecutions("testnet", []ExecResult{{Name: "a", Ran: true, TxHash: "`x`"}}), "(tx `?`)")
+	assert.NotContains(t, FormatExecutions("testnet", "", []ExecResult{{Name: "a", Ran: true, TxHash: "ab"}}), "simulates but fails")
+	assert.Contains(t, FormatExecutions("testnet", "", []ExecResult{{Name: "a", Ran: true, TxHash: "`x`"}}), "(tx `?`)")
 }
 
 func TestRunExecute(t *testing.T) {
@@ -389,7 +389,7 @@ func TestRunExecute(t *testing.T) {
 		wantErr  string
 	}{
 		{name: "ran", args: []string{"--fixture", fixture}, key: kp.Seed(), gets: []string{"gettransaction_success.json"},
-			wantCode: exitOK, wantOut: "| transfer | ✅ RAN (tx `af658c97db23`) |"},
+			wantCode: exitOK, wantOut: "| transfer | ✅ RAN: SUCCESS (tx [`af658c97db23`](https://stellar.expert/explorer/testnet/tx/af658c97"},
 		{name: "failed", args: []string{"--fixture", fixture}, key: kp.Seed(), gets: []string{"gettransaction_failed.json"},
 			wantCode: exitRegression, wantOut: "| transfer | ❌ FAILED: ResourceLimitExceeded", wantErr: "a fixture call failed when executed"},
 		{name: "needs --fixture", args: []string{"--new", base}, key: kp.Seed(), wantCode: exitError, wantErr: "--execute needs --fixture"},

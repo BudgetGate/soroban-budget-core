@@ -9,7 +9,9 @@ import (
 	"io"
 	"math"
 	"os"
+	"os/signal"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/stellar/go-stellar-sdk/network"
@@ -44,37 +46,66 @@ func envOrDefault(key, fallback string) string {
 	return fallback
 }
 
-// run executes the CLI and returns its exit code. stdout carries only the Markdown report, so
-// callers can use it as-is; progress and error messages go to stderr.
-func run(args []string, stdout, stderr io.Writer) int {
+// options holds the value of every flag of one run.
+type options struct {
+	baseline, newPath, fixture, rpcURL, outputJSON, commitSHA, explorerURL *string
+	maxDeltaPct, capWarningPct                                             *float64
+	failOnCapWarning, showVersion, execute                                 *bool
+	executeTimeout                                                         *time.Duration
+	maxIncrease                                                            map[string]*int64
+}
+
+// newFlagSet defines every flag. The usage text of each flag is what --help prints (see help.go).
+func newFlagSet() (*flag.FlagSet, *options) {
 	fs := flag.NewFlagSet("budget-core", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	baselinePath := fs.String("baseline", "", "Path to baseline snapshot JSON")
-	newPath := fs.String("new", "", "Path to new snapshot JSON (optional if using fixture)")
-	fixturePath := fs.String("fixture", "", "Path to fixture JSON containing XDRs for simulation")
+	o := &options{}
+	o.baseline = fs.String("baseline", "", "Path to baseline snapshot JSON (required).")
+	o.newPath = fs.String("new", "", "Path to new snapshot JSON. Not needed with --fixture.")
+	o.fixture = fs.String("fixture", "", "Path to fixture JSON with the calls to simulate. Wins over --new.")
 	// The default is resolved after parsing, not set here: flag prints a default in -h, and a URL
 	// from SOROBAN_RPC_URL may carry an API token.
-	rpcURL := fs.String("rpc-url", "", "Soroban RPC URL (default: $"+rpcURLEnv+" if set, else "+defaultRPCURL+")")
-	outputJson := fs.String("output-json", "", "Path to write the new snapshot JSON to")
-	commitSHA := fs.String("commit-sha", "", "Commit of the contract code being measured, recorded in the snapshot (fixture runs)")
-	maxDeltaPct := fs.Float64("max-delta-pct", 10.0, "Maximum allowed percentage increase in resource usage (0 disables)")
-	capWarningPct := fs.Float64("cap-warning-pct", 80.0, "Warn when a metric exceeds this percentage of its network cap (0 disables)")
-	failOnCapWarning := fs.Bool("fail-on-cap-warning", false, "Exit 1 when any metric has a cap warning")
-	showVersion := fs.Bool("version", false, "Print the version and exit")
-	execute := fs.Bool("execute", false, "After measuring, submit each fixture call signed with $"+secretKeyEnv+" and exit 1 if one fails (changes ledger state; not on the public network)")
-	maxIncrease := map[string]*int64{
-		"CPUInstructions": fs.Int64("max-cpu-increase", 0, "Regression when CPU instructions rise by more than this (0 disables)"),
-		"ReadBytes":       fs.Int64("max-read-bytes-increase", 0, "Regression when read bytes rise by more than this (0 disables)"),
-		"WriteBytes":      fs.Int64("max-write-bytes-increase", 0, "Regression when write bytes rise by more than this (0 disables)"),
-		"ReadEntries":     fs.Int64("max-read-entries-increase", 0, "Regression when read entries rise by more than this (0 disables)"),
-		"WriteEntries":    fs.Int64("max-write-entries-increase", 0, "Regression when write entries rise by more than this (0 disables)"),
+	o.rpcURL = fs.String("rpc-url", "", "Soroban RPC URL (default: $"+rpcURLEnv+" if set, else "+defaultRPCURL+").")
+	o.outputJSON = fs.String("output-json", "", "Write the new snapshot to this file.")
+	o.commitSHA = fs.String("commit-sha", "", "Commit of the contract code being measured, recorded in the snapshot (fixture runs).")
+	o.maxDeltaPct = fs.Float64("max-delta-pct", 10.0, "Regression when a metric rises by more than this percentage.")
+	o.capWarningPct = fs.Float64("cap-warning-pct", 80.0, "Warn when a metric exceeds this percentage of its network cap. At 0, a --new run needs no network.")
+	o.failOnCapWarning = fs.Bool("fail-on-cap-warning", false, "Exit 1 when any metric has a cap warning. Needs --cap-warning-pct above 0.")
+	o.showVersion = fs.Bool("version", false, "Print the version and exit.")
+	o.execute = fs.Bool("execute", false, "After measuring, submit each fixture call signed with $"+secretKeyEnv+" and exit 1 if one fails. Changes ledger state; refuses the public network.")
+	o.executeTimeout = fs.Duration("execute-timeout", defaultExecuteTimeout, "With --execute: how long to wait for each call to be applied (default 90s, at most 5m). One call can take up to twice this.")
+	o.explorerURL = fs.String("explorer-url", "", "With --execute: https address that a transaction hash is appended to, for the links in the report. Replaces the built-in explorer.")
+	o.maxIncrease = map[string]*int64{
+		"CPUInstructions": fs.Int64("max-cpu-increase", 0, "Regression when CPU instructions rise by more than this."),
+		"ReadBytes":       fs.Int64("max-read-bytes-increase", 0, "Regression when read bytes rise by more than this."),
+		"WriteBytes":      fs.Int64("max-write-bytes-increase", 0, "Regression when write bytes rise by more than this."),
+		"ReadEntries":     fs.Int64("max-read-entries-increase", 0, "Regression when read entries rise by more than this."),
+		"WriteEntries":    fs.Int64("max-write-entries-increase", 0, "Regression when write entries rise by more than this."),
 	}
+	return fs, o
+}
+
+// run executes the CLI and returns its exit code. stdout carries only the Markdown report, so
+// callers can use it as-is; progress and error messages go to stderr. Help asked for with -h goes
+// to stdout and exits 0; usage shown after an error goes to stderr and exits 2.
+func run(args []string, stdout, stderr io.Writer) int {
+	fs, o := newFlagSet()
+	// The flag package would print its own message and usage; both are written below instead.
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
+			writeHelp(stdout, fs)
 			return exitOK
 		}
+		fmt.Fprintln(stderr, parseErrorMessage(fs, err))
+		fmt.Fprintln(stderr, shortUsage)
 		return exitError
 	}
+	baselinePath, newPath, fixturePath, rpcURL := o.baseline, o.newPath, o.fixture, o.rpcURL
+	outputJson, commitSHA := o.outputJSON, o.commitSHA
+	maxDeltaPct, capWarningPct := o.maxDeltaPct, o.capWarningPct
+	failOnCapWarning, showVersion, execute := o.failOnCapWarning, o.showVersion, o.execute
+	maxIncrease := o.maxIncrease
 	if *rpcURL == "" {
 		*rpcURL = envOrDefault(rpcURLEnv, defaultRPCURL)
 	}
@@ -83,51 +114,80 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return exitOK
 	}
 
+	// Every problem with the options is collected and printed together, so fixing one does not
+	// reveal the next.
+	var problems []string
 	thresholds := Thresholds{MaxDeltaPct: *maxDeltaPct, CapWarningPct: *capWarningPct, MaxIncrease: map[string]int64{}}
 	// flag accepts NaN and Inf. Every comparison with NaN is false, so it would pass validation
 	// and then silently never report a regression.
 	for _, v := range []float64{*maxDeltaPct, *capWarningPct} {
 		if math.IsNaN(v) || math.IsInf(v, 0) {
-			fmt.Fprintln(stderr, "Thresholds must be finite numbers (use 0 to disable a check).")
-			return exitError
+			problems = append(problems, "Thresholds must be finite numbers (use 0 to disable a check).")
+			break
 		}
 	}
-	if *maxDeltaPct < 0 || *capWarningPct < 0 {
-		fmt.Fprintln(stderr, "Thresholds must not be negative.")
-		return exitError
-	}
+	negative := *maxDeltaPct < 0 || *capWarningPct < 0
 	for metric, v := range maxIncrease {
-		if *v < 0 {
-			fmt.Fprintln(stderr, "Thresholds must not be negative.")
-			return exitError
-		}
+		negative = negative || *v < 0
 		thresholds.MaxIncrease[metric] = *v
 	}
+	if negative {
+		problems = append(problems, "Thresholds must not be negative.")
+	}
 	if *failOnCapWarning && *capWarningPct == 0 {
-		fmt.Fprintln(stderr, "--fail-on-cap-warning needs --cap-warning-pct above 0.")
+		problems = append(problems, "--fail-on-cap-warning needs --cap-warning-pct above 0.")
+	}
+	if *baselinePath == "" {
+		problems = append(problems, "--baseline is required.")
+	}
+	if *fixturePath == "" && *newPath == "" {
+		problems = append(problems, "Must provide either --new or --fixture.")
+	}
+	if *execute && *fixturePath == "" {
+		problems = append(problems, "--execute needs --fixture.")
+	}
+	if !*execute {
+		var orphans []string
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "execute-timeout" || f.Name == "explorer-url" {
+				orphans = append(orphans, "--"+f.Name)
+			}
+		})
+		if len(orphans) > 0 {
+			problems = append(problems, strings.Join(orphans, " and ")+" only work with --execute.")
+		}
+	} else {
+		if *o.executeTimeout <= 0 || *o.executeTimeout > executeTimeBound {
+			problems = append(problems, fmt.Sprintf("--execute-timeout must be above 0 and at most %s, how long a submitted transaction stays valid: after that it can never be applied, so waiting longer cannot help.", executeTimeBound))
+		}
+		if *o.explorerURL != "" {
+			if _, err := parseExplorerURL(*o.explorerURL); err != nil {
+				problems = append(problems, err.Error()+".")
+			}
+		}
+	}
+	if len(problems) == 1 {
+		fmt.Fprintln(stderr, problems[0])
+	} else if len(problems) > 1 {
+		fmt.Fprintln(stderr, "These options cannot be used as given:")
+		for _, p := range problems {
+			fmt.Fprintln(stderr, "  - "+p)
+		}
+	}
+	if len(problems) > 0 {
+		fmt.Fprintln(stderr, shortUsage)
 		return exitError
 	}
 
-	if *baselinePath == "" {
-		fmt.Fprintln(stderr, "Usage: soroban-budget-core --baseline <file> [--new <file> | --fixture <file>]")
-		return exitError
-	}
-	if *fixturePath == "" && *newPath == "" {
-		fmt.Fprintln(stderr, "Must provide either --new or --fixture.")
-		return exitError
-	}
 	var executor *Executor
 	if *execute {
-		if *fixturePath == "" {
-			fmt.Fprintln(stderr, "--execute needs --fixture.")
-			return exitError
-		}
 		key, err := loadSecretKey(os.Getenv)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return exitError
 		}
-		executor = &Executor{RPCURL: *rpcURL, Key: key, PollInterval: time.Second, Timeout: 90 * time.Second}
+		executor = &Executor{RPCURL: *rpcURL, Key: key, PollInterval: time.Second, Timeout: *o.executeTimeout,
+			OnSubmit: func(name, hash string) { fmt.Fprintf(stderr, "Submitted %s: tx %s\n", name, hash) }}
 	}
 
 	baseline, code := readSnapshot("baseline", *baselinePath, stderr)
@@ -231,11 +291,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 		// Every call is measured before any runs, so execution never changes the measured state.
 		if executor != nil {
+			// Ctrl-C stops the wait; the hashes of what was already submitted are printed below.
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+			defer stop()
 			for _, f := range fixtures {
 				fmt.Fprintf(stderr, "Executing %s...\n", f.Name)
-				res, err := executor.Execute(context.Background(), f)
+				res, err := executor.Execute(ctx, f)
 				if err != nil {
 					fmt.Fprintf(stderr, "Failed to execute %s: %v\n", f.Name, err)
+					reportSubmitted(stderr, append(execResults, res))
 					return exitError
 				}
 				execResults = append(execResults, res)
@@ -272,7 +336,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	execFailed := false
 	if executor != nil {
-		fmt.Fprint(stdout, FormatExecutions(newSnapshot.Network, execResults))
+		fmt.Fprint(stdout, FormatExecutions(newSnapshot.Network, *o.explorerURL, execResults))
 		for _, r := range execResults {
 			execFailed = execFailed || r.Failed()
 		}
@@ -306,6 +370,22 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return exitRegression
 	}
 	return exitOK
+}
+
+// reportSubmitted prints the full hash of every call that was submitted, so a run that stopped
+// early (an error, or Ctrl-C) leaves the user a way to look each one up.
+func reportSubmitted(stderr io.Writer, results []ExecResult) {
+	header := false
+	for _, r := range results {
+		if r.TxHash == "" {
+			continue
+		}
+		if !header {
+			fmt.Fprintln(stderr, "Calls submitted before the run stopped (their transactions may still be applied):")
+			header = true
+		}
+		fmt.Fprintf(stderr, "  %s: tx %s\n", r.Name, r.TxHash)
+	}
 }
 
 // snapshotNetwork returns the network a snapshot was measured on, or "" when it is unknown.

@@ -21,14 +21,7 @@ jobs:
       with:
         go-version-file: go.mod
         
-    - name: Check formatting
-      run: test -z "$(gofmt -l .)"
-
-    - name: Vet
-      run: go vet ./...
-
-    - name: Build
-      run: go build -v ./...
-      
-    - name: Test
-      run: go test -v ./...
+    # The same entry point a contributor runs locally (make check): gofmt, vet, build, tests, and
+    # the malware scan's file checks, in that order. Network checks are in audit.yml.
+    - name: Checks
+      run: go run ./cmd/check
