@@ -1,0 +1,68 @@
+name: Bug report
+description: Core crashed, exited with an unexpected code, or printed something wrong.
+title: "[BUG] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Do not paste an RPC key, an RPC URL with a key in it, or a secret key** (the value of `BUDGET_GATE_SECRET_KEY` starts with `S`). Remove them from the command and the output first.
+        A **security problem** is not reported here: use [private reporting](https://github.com/BudgetGate/soroban-budget-core/security/advisories/new).
+        For a number that looks wrong, use the "Wrong measurement" form instead.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `budget-core --version`, or the commit if you built from source.
+      placeholder: budget-core v0.2.8
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: Operating system and architecture.
+      placeholder: Ubuntu 24.04 x86-64, macOS 15 arm64, Windows 11 x86-64
+    validations:
+      required: true
+  - type: dropdown
+    id: network
+    attributes:
+      label: Network
+      options:
+        - testnet
+        - futurenet
+        - local network (quickstart)
+        - public network
+        - not applicable (no RPC used)
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Full command
+      description: The exact command, with every key removed. Add the fixture or snapshot if it is small, or a link.
+      render: shell
+    validations:
+      required: true
+  - type: input
+    id: exit-code
+    attributes:
+      label: Exit code
+      description: "0 pass, 1 regression, 2 usage or runtime error. Run `echo $?` (`$LASTEXITCODE` in PowerShell)."
+    validations:
+      required: true
+  - type: textarea
+    id: stderr
+    attributes:
+      label: Output on stderr
+      description: Everything printed to stderr, and the Markdown report from stdout if it is relevant. Remove keys.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true

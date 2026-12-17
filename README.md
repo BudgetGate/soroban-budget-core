@@ -30,12 +30,16 @@
 
 ### Download a release
 
+<!-- The version in the steps below is checked against the newest entry in CHANGELOG.md by .github/scripts/check_readme_version.py, which CI runs. Update it at every release. -->
+
+The steps install **v0.2.8**, the latest release. Use v0.2.8 or later: v0.2.6 and v0.2.7 were built with a Go version that has known standard-library vulnerabilities (see [CHANGELOG.md](CHANGELOG.md)).
+
 Each release has static binaries for Linux, macOS and Windows on x86-64 and arm64, plus one `SHA256SUMS` file covering them: `budget-core-linux-amd64`, `budget-core-linux-arm64`, `budget-core-darwin-amd64`, `budget-core-darwin-arm64`, `budget-core-windows-amd64.exe`, `budget-core-windows-arm64.exe`.
 
 Linux and macOS (pick your `ASSET`):
 
 ```bash
-V=v0.2.5; ASSET=budget-core-linux-amd64
+V=v0.2.8; ASSET=budget-core-linux-amd64
 curl -sSLO https://github.com/BudgetGate/soroban-budget-core/releases/download/$V/$ASSET
 curl -sSLO https://github.com/BudgetGate/soroban-budget-core/releases/download/$V/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS      # macOS: shasum -a 256 -c --ignore-missing SHA256SUMS
@@ -45,7 +49,7 @@ chmod +x $ASSET && mv $ASSET budget-core
 Windows (PowerShell; the comparison must print `True`):
 
 ```powershell
-$V = 'v0.2.5'; $A = 'budget-core-windows-amd64.exe'
+$V = 'v0.2.8'; $A = 'budget-core-windows-amd64.exe'
 $R = "https://github.com/BudgetGate/soroban-budget-core/releases/download/$V"
 Invoke-WebRequest "$R/$A" -OutFile $A; Invoke-WebRequest "$R/SHA256SUMS" -OutFile SHA256SUMS
 $expected = ((Select-String -Path SHA256SUMS -Pattern " $A$").Line -split '\s+')[0]
@@ -55,13 +59,27 @@ Rename-Item $A budget-core.exe
 
 `--ignore-missing` is needed because `SHA256SUMS` lists all six binaries. v0.2.1 and earlier only include `budget-core-linux-amd64`.
 
+A failed checksum is not a warning to ignore. On Linux and macOS `sha256sum -c` (or `shasum`) prints `<asset>: FAILED` and exits non-zero; on Windows the comparison prints `False`. Delete the download, fetch it again, and do not run the binary until the check passes.
+
 Releases from v0.2.4 also carry a signed build provenance attestation for each binary, which proves it was built by this repository's release workflow from the tagged commit. Check it with the GitHub CLI before running the binary (v0.2.3 and earlier have none, so this fails for them):
 
 ```bash
 gh attestation verify budget-core -R BudgetGate/soroban-budget-core
 ```
 
-`budget-core --version` prints the release the binary was built from, for example `budget-core v0.2.5`, and needs no other flags or network. Releases after v0.2.4 report their tag (v0.2.4 and earlier have no `--version`); a binary built with a plain `go build` reports `budget-core dev`. The release workflow checks that each published binary reports its own tag before it publishes.
+On Windows, run the same command on the renamed file (`gh attestation verify budget-core.exe -R BudgetGate/soroban-budget-core`). If the attestation cannot be verified, `gh` prints an error and exits non-zero: do not run that binary.
+
+`budget-core --version` prints the release the binary was built from, for example `budget-core v0.2.8`, and needs no other flags or network. Releases after v0.2.4 report their tag (v0.2.4 and earlier have no `--version`); a binary built with a plain `go build` reports `budget-core dev`. The release workflow checks that each published binary reports its own tag before it publishes.
+
+### What changed since v0.2.5
+
+- **v0.2.6** added `--execute`, which submits each fixture call signed with the key in `BUDGET_GATE_SECRET_KEY` and exits `1` when one fails on the network (see [Executing the calls](#executing-the-calls---execute)). It is refused on the public network.
+- **v0.2.6 and v0.2.7** also fixed Markdown escaping of function names, `NaN` thresholds, and a measurement that could fail when a ledger closed between two simulations.
+- **v0.2.8** is built with Go 1.26.12, which fixes the `net/http` advisories in the earlier builds. Measurements and flags are the same as in v0.2.7.
+
+### Upgrade and remove
+
+To upgrade, repeat the steps above with the new version in `V` (or `$V`), and check the checksum and attestation again. The new binary replaces the old file; nothing else is stored. To remove core, delete the `budget-core` (or `budget-core.exe`) file. It writes no configuration, cache or other files outside the paths you pass with `--output-json`.
 
 ### Build from source
 

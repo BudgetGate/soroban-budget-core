@@ -12,6 +12,29 @@
    ```
    The tests need no network: they use responses captured from soroban-testnet, stored in `testdata/`.
 
+## Coverage
+
+CI measures statement coverage and prints it per file, with the change against the base branch, in the job summary. A total below the floor in `.github/coverage-floor.txt` fails the build. `cmd/genfixture` is reported on its own line and left out of the total, because it calls friendbot and soroban-testnet and so cannot run in the offline tests. To see the same numbers locally:
+
+```bash
+go test -coverprofile=cover.out -covermode=atomic ./...
+python3 .github/scripts/check_coverage.py cover.out
+go tool cover -html=cover.out        # which lines are not covered
+```
+
+No external service or token is involved, so this also works for forks. The floor is raised only by a deliberate edit of `.github/coverage-floor.txt`, with the date and the measured value in the comment next to it.
+
+## Static analysis
+
+CI runs two checks on every pull request, at pinned versions, and shows findings as annotations on the changed lines (also for pull requests from forks):
+
+```bash
+go run honnef.co/go/tools/cmd/staticcheck@2026.2.2 ./...
+go run github.com/kisielk/errcheck@v1.30.0 -exclude .github/errcheck-excludes.txt ./...
+```
+
+Both run on the Go version in `go.mod`, and on `cmd/genfixture` like everything else. The rules are in the repository: `staticcheck.conf` turns every staticcheck check on (none is turned off), and `.github/errcheck-excludes.txt` lists the few calls whose error may be ignored, each with the reason. An unchecked error can hide a wrong measurement, so everything else must be handled. To silence one finding, fix the code, or put `//lint:ignore CHECK reason` on that line.
+
 Line endings are fixed to LF by `.gitattributes`, so `gofmt -l .` works on Windows too. If you cloned before that file existed, delete the Go files and run `git checkout -- .` to refresh them.
 
 ## Rules for changes
@@ -45,6 +68,8 @@ Pushing a version tag publishes a release:
 git tag v0.2.0 <commit on main>
 git push origin v0.2.0
 ```
+
+Before tagging, update the install steps in `README.md` to the new version (`V=`, `$V =` and the `--version` example); CI runs `python3 .github/scripts/check_readme_version.py`, which fails when they name an older release than the newest entry in `CHANGELOG.md`. The install page of the docs site, in [BudgetGate/docs](https://github.com/BudgetGate/docs), repeats the version too: bump it in the same release, and the check can run against that copy with `--docs-file <path>`.
 
 `.github/workflows/release.yml` then checks formatting, vets and tests the tagged commit, builds a static `budget-core-linux-amd64` (the asset the GitHub Action downloads from `releases/download/v<version>/`), and publishes it with a `SHA256SUMS` file and generated release notes. Before tagging, rerun the counter-contract check on testnet for the commit being released. A pull request that changes the workflow runs the same build without publishing.
 
