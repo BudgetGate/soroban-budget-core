@@ -1,0 +1,32 @@
+name: Documentation problem
+description: The README, a guide or a message is wrong, missing or unclear.
+title: "[DOCS] "
+labels: ["documentation"]
+body:
+  - type: input
+    id: page
+    attributes:
+      label: Page or file
+      description: The link, or the file and heading.
+      placeholder: README.md, "Download a release"
+    validations:
+      required: true
+  - type: textarea
+    id: found
+    attributes:
+      label: What it says now
+      description: Quote the sentence or step.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      description: What would have helped, or what is wrong.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version the page refers to
+      description: The release you use, if the problem depends on it.
