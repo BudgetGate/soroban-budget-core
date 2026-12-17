@@ -102,7 +102,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return exitError
 	}
 	baselinePath, newPath, fixturePath, rpcURL := o.baseline, o.newPath, o.fixture, o.rpcURL
-	outputJson, commitSHA := o.outputJSON, o.commitSHA
+	outputJSON, commitSHA := o.outputJSON, o.commitSHA
 	maxDeltaPct, capWarningPct := o.maxDeltaPct, o.capWarningPct
 	failOnCapWarning, showVersion, execute := o.failOnCapWarning, o.showVersion, o.execute
 	maxIncrease := o.maxIncrease
@@ -345,9 +345,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// A snapshot that was asked for but not written fails the run, even after a regression: a
 	// caller that saves it as the next baseline must not continue with a missing or stale file.
 	// The report above still shows any regression.
-	if *outputJson != "" {
-		if err := writeSnapshot(*outputJson, newSnapshot); err != nil {
-			fmt.Fprintf(stderr, "Error writing --output-json %s: %v\n", *outputJson, err)
+	if *outputJSON != "" {
+		if err := writeSnapshot(*outputJSON, newSnapshot); err != nil {
+			fmt.Fprintf(stderr, "Error writing --output-json %s: %v\n", *outputJSON, err)
 			return exitError
 		}
 	}

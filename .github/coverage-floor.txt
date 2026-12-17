@@ -1,0 +1,8 @@
+# The lowest total statement coverage CI accepts, in percent. Only the first line that is not a
+# comment is read. The floor is raised only by editing this file, and the date and the measured
+# value below are updated in the same commit.
+#
+# Measured 2026-12-17: 95.2% (610 of 641 statements; cmd/genfixture is left out, see
+# .github/scripts/check_coverage.py). The floor sits a little under that, so unrelated pull
+# requests do not trip on rounding but a real drop does.
+94.0

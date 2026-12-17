@@ -104,3 +104,23 @@ func TestStepSelection(t *testing.T) {
 	assert.Equal(t, []string{"gofmt", "go vet", "malware scan: file check"}, names(true, false))
 	assert.Equal(t, []string{"network: go mod verify", "network: govulncheck"}, names(false, true))
 }
+
+func TestCommand(t *testing.T) {
+	out, err := command("go", "version")()
+	assert.NoError(t, err)
+	assert.Contains(t, out, "go version")
+
+	out, err = command("go", "no-such-subcommand")()
+	assert.ErrorContains(t, err, "go no-such-subcommand failed")
+	assert.NotEmpty(t, out, "the output of a failed command is kept for the table")
+
+	_, err = command("a-program-that-does-not-exist")()
+	assert.Error(t, err)
+}
+
+func TestCheckFormatAcceptsAFormattedPackage(t *testing.T) {
+	// The tests run in this package's directory, which CI keeps gofmt-clean.
+	out, err := checkFormat()
+	assert.NoError(t, err, out)
+	assert.Empty(t, out)
+}
