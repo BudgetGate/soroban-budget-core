@@ -27,14 +27,25 @@ Line endings are fixed to LF by `.gitattributes`, so `gofmt -l .` works on Windo
 
 ## Releases (maintainers)
 
-Pushing a version tag publishes a release:
+Pushing a version tag publishes a release. The steps, in order:
 
-```bash
-git tag v0.2.0 <commit on main>
-git push origin v0.2.0
-```
+1. **Describe the release.** In a pull request, add a section `## [vX.Y.Z] - YYYY-MM-DD` to `CHANGELOG.md` (newest first, with entries, dated today) and the link `[vX.Y.Z]: https://github.com/BudgetGate/soroban-budget-core/releases/tag/vX.Y.Z` at the bottom. Do not leave entries under `Unreleased`. Check it locally: `python3 .github/scripts/check_changelog.py --tag vX.Y.Z`. The same script runs on every pull request that changes the changelog (`Changelog` workflow).
+2. **Merge it to `main`** and wait for the checks of the merge commit to finish green (`Core CI` must have run).
+3. **Rerun the counter-contract check** on testnet for that commit.
+4. **See the notes (dry run).** Nothing is published by these two commands. The release notes are the changelog section followed by the list GitHub generates:
+   ```bash
+   python3 .github/scripts/check_changelog.py --tag vX.Y.Z --notes -
+   gh api repos/BudgetGate/soroban-budget-core/releases/generate-notes -f tag_name=vX.Y.Z -f target_commitish=main --jq .body
+   ```
+5. **Tag the commit on `main` and push the tag:**
+   ```bash
+   git tag vX.Y.Z <commit on main>
+   git push origin vX.Y.Z
+   ```
+6. **Watch the `Release` run.** Its first job, `verify`, stops the release before anything is built when the changelog has no entry for the tag (or the entry is empty, or `Unreleased` still has entries), when the tagged commit is not on `main`, or when another workflow's run for that commit is not green. Then the workflow checks formatting, vets and tests the tagged commit, builds the static binaries for each platform (the Linux amd64 one is the asset the GitHub Action downloads from `releases/download/v<version>/`), runs each on its own platform, and publishes them with a `SHA256SUMS` file, build provenance attestations and the release notes of step 4. A pull request that changes the workflow runs the build without publishing.
+7. **Check the published files:** `sha256sum -c SHA256SUMS`, `gh attestation verify <file> -R BudgetGate/soroban-budget-core`, and `<file> --version` reports the tag.
 
-`.github/workflows/release.yml` then checks formatting, vets and tests the tagged commit, builds a static `budget-core-linux-amd64` (the asset the GitHub Action downloads from `releases/download/v<version>/`), and publishes it with a `SHA256SUMS` file and generated release notes. Before tagging, rerun the counter-contract check on testnet for the commit being released. A pull request that changes the workflow runs the same build without publishing.
+**A tag was pushed on the wrong commit.** If `verify` failed, nothing was published: delete the tag (`git push origin :refs/tags/vX.Y.Z` and `git tag -d vX.Y.Z`), fix what the message names (merge to `main`, add the changelog section, wait for green checks), and tag again. If a release was already published, delete it first (`gh release delete vX.Y.Z --cleanup-tag`), because people may have downloaded it: say so in the next release's notes, and prefer a new version number to reusing the old one.
 
 ## Malware scan
 

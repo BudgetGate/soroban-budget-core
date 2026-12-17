@@ -61,7 +61,33 @@ Releases from v0.2.4 also carry a signed build provenance attestation for each b
 gh attestation verify budget-core -R BudgetGate/soroban-budget-core
 ```
 
-`budget-core --version` prints the release the binary was built from, for example `budget-core v0.2.5`, and needs no other flags or network. Releases after v0.2.4 report their tag (v0.2.4 and earlier have no `--version`); a binary built with a plain `go build` reports `budget-core dev`. The release workflow checks that each published binary reports its own tag before it publishes.
+`budget-core --version` prints the version, for example `budget-core v0.2.5`, and needs no other flags or network. `--version --verbose` adds the Go version, the platform and the commit, which is what a bug report needs:
+
+```
+budget-core v0.2.8
+go: go1.26.12
+platform: linux/amd64
+commit: 35b95e7a5b2c9d8e7f6a5b4c3d2e1f0a9b8c7d6e
+```
+
+What it reports depends on how the binary was built:
+
+| Build | `--version` |
+|-------|-------------|
+| A release binary (above) | Its tag, exactly, for example `v0.2.8`. The release workflow checks this before it publishes. |
+| `go install github.com/budgetgate/soroban-budget-core@v0.2.8` | The module version, `v0.2.8` (`@latest` reports the latest release). |
+| `go build` in a checkout | `dev+<short commit>`, with `-dirty` added when the files differ from that commit, for example `dev+35b95e7-dirty`. |
+| `go run .`, a build without Git, a build from a source archive | `dev` |
+
+### Install with `go install`
+
+```bash
+go install github.com/budgetgate/soroban-budget-core@latest
+```
+
+This builds the latest release from source and puts the program in `$(go env GOBIN)` (by default `$(go env GOPATH)/bin`), where it is named `soroban-budget-core`, after the module, and not `budget-core` as in the release files. Use `@v0.2.8` for one version. The module path is lower case, as in `go.mod`. A weekly workflow (`Install check`) installs the latest release in an empty environment and checks what it reports.
+
+`SHA256SUMS` and the build provenance attestation cover only the files attached to a GitHub release. A binary from `go install` is compiled on your machine, so it has neither; the version it reports names the source it was built from, and Go checks that source against the public checksum database (`sum.golang.org`). Use a release binary when you need to verify the file itself.
 
 ### Build from source
 
@@ -105,6 +131,7 @@ A simulation can succeed for a call that then fails on the network: the footprin
 - The key comes from the `BUDGET_GATE_SECRET_KEY` environment variable, never a flag, and must be the source account of the fixture's transactions.
 - For each call, core reads the account's sequence number, simulates the call again on the current state, attaches that simulation's resources, fee and authorization, signs, submits with `sendTransaction` and polls `getTransaction` (up to 90 seconds).
 - A call that needs a signature from an account other than the source is not run, and the report says so.
+- A call can be left out of execution (it is still measured, and shows as `➖ NOT RUN` with the reason). In the fixture, `"execute": false` on an entry does it ([`SCHEMA.md`](./SCHEMA.md#fields)). On the command line, `--execute-only <name>` submits only the named calls and can be repeated; every other call shows as `NOT RUN: not named in --execute-only`. A name that is not in the fixture exits `2` before anything is submitted, and `--execute-only` without `--execute` exits `2`. If an entry opts out in the fixture, it stays out even when `--execute-only` names it. When no call is submitted, core warns on stderr that nothing was executed.
 - A table under the report shows each call as `✅ RAN`, `❌ FAILED` with the result code and the host's error message, or `➖ NOT RUN`, with the first 12 characters of the transaction hash.
 - A failed call exits `1`. A call that could not be tried (sequence lookup, simulation or submission errors, or no result within 90 seconds) exits `2`.
 
@@ -169,6 +196,10 @@ Output of the example above on 2026-10-27 (exit code 0; the costs had not change
 ```
 
 A row turns `❌ REGRESSION` when a metric breaks its percentage or absolute limit, and the CLI then exits `1`. When a metric rises from a baseline of `0` there is no percentage to report, so `% Change` shows `from 0`; the row is still a regression whenever the rise exceeds `--max-delta-pct` or an absolute limit. Function names are escaped in the table (`|`, line breaks, HTML, `[`, `]` and backticks), so a name from a fixture cannot add rows, links or images to a PR comment. If the baseline was measured on a different network than the new snapshot (both snapshots' `network`), every function is compared as new, with a note under the table and a warning on stderr. All statuses, including `🆕 NEW` and `🗑️ REMOVED` functions, are listed in the [report reference](https://budgetgate.github.io/docs/core/api-reference#report).
+
+### Files core writes
+
+`--output-json` is written atomically: core writes a temporary file next to it, flushes it to disk and renames it over the target, so an interrupted run or a full disk leaves the old file whole, and no temporary file behind. Missing folders in the path are created. The file ends with a newline, keeps the permissions of the file it replaces (a new file gets `0644` less the umask, as before), and two runs writing the same path leave one complete file. A path that is a folder, a read-only file or a disk that fills up exits `2` with a message naming the path and the cause. The tests run on Windows in the `Windows tests` workflow.
 
 ### Exit codes
 

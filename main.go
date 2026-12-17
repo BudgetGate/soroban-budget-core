@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"time"
 
@@ -28,9 +29,11 @@ const (
 )
 
 // version is the release this binary was built from. The release workflow sets it at link time
-// (-ldflags "-X main.version=<tag>"); a plain go build reports "dev". It is written once, before
-// main starts, and only read afterwards, so it is not mutable state at run time.
-var version = "dev"
+// (-ldflags "-X main.version=<tag>", or "dev" for a build that is not a tag). It is empty in every
+// other build, and then currentVersion works it out from the build information Go records (see
+// version.go). It is written once, before main starts, and only read afterwards, so it is not
+// mutable state at run time.
+var version = ""
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -61,7 +64,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	capWarningPct := fs.Float64("cap-warning-pct", 80.0, "Warn when a metric exceeds this percentage of its network cap (0 disables)")
 	failOnCapWarning := fs.Bool("fail-on-cap-warning", false, "Exit 1 when any metric has a cap warning")
 	showVersion := fs.Bool("version", false, "Print the version and exit")
+	verbose := fs.Bool("verbose", false, "With --version: also print the Go version, platform and commit, for bug reports")
 	execute := fs.Bool("execute", false, "After measuring, submit each fixture call signed with $"+secretKeyEnv+" and exit 1 if one fails (changes ledger state; not on the public network)")
+	var executeOnly stringList
+	fs.Var(&executeOnly, "execute-only", "With --execute: submit only the fixture call with this name (repeat the flag for several); the others are measured and shown as NOT RUN")
 	maxIncrease := map[string]*int64{
 		"CPUInstructions": fs.Int64("max-cpu-increase", 0, "Regression when CPU instructions rise by more than this (0 disables)"),
 		"ReadBytes":       fs.Int64("max-read-bytes-increase", 0, "Regression when read bytes rise by more than this (0 disables)"),
@@ -78,8 +84,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if *rpcURL == "" {
 		*rpcURL = envOrDefault(rpcURLEnv, defaultRPCURL)
 	}
+	if *verbose && !*showVersion {
+		fmt.Fprintln(stderr, "--verbose only works with --version.")
+		return exitError
+	}
 	if *showVersion {
-		fmt.Fprintf(stdout, "budget-core %s\n", version)
+		if *verbose {
+			fmt.Fprint(stdout, verboseVersion())
+		} else {
+			fmt.Fprintf(stdout, "budget-core %s\n", currentVersion())
+		}
 		return exitOK
 	}
 
@@ -117,6 +131,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return exitError
 	}
 	var executor *Executor
+	if len(executeOnly) > 0 && !*execute {
+		fmt.Fprintln(stderr, "--execute-only needs --execute.")
+		return exitError
+	}
 	if *execute {
 		if *fixturePath == "" {
 			fmt.Fprintln(stderr, "--execute needs --fixture.")
@@ -180,6 +198,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return exitError
 		}
 
+		// Checked before anything is measured or submitted: a typo must not run the wrong calls. An
+		// "execute" value is checked even without --execute, but only --execute makes use of it.
+		skips, err := executionSkips(fixtures, executeOnly)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return exitError
+		}
+
 		if executor != nil {
 			if caps.Passphrase == network.PublicNetworkPassphrase {
 				fmt.Fprintln(stderr, "--execute does not run on the public network: it submits every fixture call and changes ledger state.")
@@ -232,6 +258,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		// Every call is measured before any runs, so execution never changes the measured state.
 		if executor != nil {
 			for _, f := range fixtures {
+				if reason, skip := skips[f.Name]; skip {
+					execResults = append(execResults, ExecResult{Name: f.Name, NotRun: reason})
+					continue
+				}
 				fmt.Fprintf(stderr, "Executing %s...\n", f.Name)
 				res, err := executor.Execute(context.Background(), f)
 				if err != nil {
@@ -239,6 +269,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 					return exitError
 				}
 				execResults = append(execResults, res)
+			}
+			if !slices.ContainsFunc(execResults, func(r ExecResult) bool { return r.TxHash != "" }) {
+				fmt.Fprintln(stderr, "Warning: nothing was executed: no call was submitted (see NOT RUN in the table).")
 			}
 		}
 	} else {
@@ -283,7 +316,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// The report above still shows any regression.
 	if *outputJson != "" {
 		if err := writeSnapshot(*outputJson, newSnapshot); err != nil {
-			fmt.Fprintf(stderr, "Error writing --output-json %s: %v\n", *outputJson, err)
+			fmt.Fprintf(stderr, "Error writing --output-json: %v\n", err)
 			return exitError
 		}
 	}
@@ -318,16 +351,16 @@ func snapshotNetwork(s *Snapshot) string {
 	return s.Network
 }
 
-// writeSnapshot writes s as indented JSON.
+// writeSnapshot writes s as indented JSON, ending with a newline, atomically (see writeFileAtomic).
 func writeSnapshot(path string, s *Snapshot) error {
 	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode snapshot: %w", err)
 	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		return fmt.Errorf("write file: %w", err)
-	}
-	return nil
+	return writeFileAtomic(path, func(w io.Writer) error {
+		_, err := w.Write(append(data, '\n'))
+		return err
+	})
 }
 
 // readSnapshot opens and parses a snapshot file. On failure it prints the error to stderr and
