@@ -15,20 +15,59 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    
+      with:
+        fetch-depth: 0
+
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: go.mod
-        
+
     - name: Check formatting
       run: test -z "$(gofmt -l .)"
 
     - name: Vet
       run: go vet ./...
 
+    # Findings show as annotations on the changed lines. The matcher is a file in the repository, so
+    # this needs no token and works for pull requests from forks. The versions are pinned; the
+    # rules are in staticcheck.conf and .github/errcheck-excludes.txt.
+    - name: Staticcheck
+      run: |
+        echo "::add-matcher::.github/problem-matchers/lint.json"
+        go run honnef.co/go/tools/cmd/staticcheck@2026.2.2 ./...
+
+    - name: Unchecked errors (errcheck)
+      run: |
+        echo "::add-matcher::.github/problem-matchers/lint.json"
+        go run github.com/kisielk/errcheck@v1.30.0 -exclude .github/errcheck-excludes.txt ./...
+
     - name: Build
       run: go build -v ./...
-      
+
     - name: Test
-      run: go test -v ./...
+      run: go test -v -coverprofile=cover.out -covermode=atomic ./...
+
+    # The same tests on the base branch, so the summary can show what this pull request changed.
+    # A failure here only drops the comparison; it never fails the build.
+    - name: Coverage of the base branch
+      if: github.event_name == 'pull_request'
+      continue-on-error: true
+      run: |
+        git worktree add "$RUNNER_TEMP/base" "origin/${{ github.base_ref }}"
+        (cd "$RUNNER_TEMP/base" && go test -coverprofile="$GITHUB_WORKSPACE/base-cover.out" -covermode=atomic ./...)
+
+    # Per file and total coverage go to the job summary; a total under .github/coverage-floor.txt
+    # fails the build. No external service or token is involved.
+    - name: Coverage report and floor
+      run: python3 .github/scripts/check_coverage.py cover.out --base base-cover.out
+
+    - name: Test the CI scripts
+      run: |
+        python3 .github/scripts/test_check_coverage.py
+        python3 .github/scripts/test_check_readme_version.py
+
+    # Fails when the install steps in README.md name an older release than the newest entry in
+    # CHANGELOG.md, so the version is updated at every release.
+    - name: README names the latest release
+      run: python3 .github/scripts/check_readme_version.py

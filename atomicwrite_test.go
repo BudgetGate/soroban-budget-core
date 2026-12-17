@@ -56,7 +56,7 @@ func TestWriteFileAtomic(t *testing.T) {
 	t.Run("a failure while writing leaves the old file and no temporary file", func(t *testing.T) {
 		// A disk that fills up part way through.
 		full := func(w io.Writer) error {
-			io.WriteString(w, "partial")
+			_, _ = io.WriteString(w, "partial")
 			return syscall.ENOSPC
 		}
 		path := filepath.Join(t.TempDir(), "snapshot.json")

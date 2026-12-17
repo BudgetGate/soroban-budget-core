@@ -1,0 +1,45 @@
+name: Feature request
+description: Suggest a change to what core measures or how it reports.
+title: "[FEATURE] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describe the problem first; the solution can follow. Before you write, look at what core is for and the decisions already made in [ARCHITECTURE.md](https://github.com/BudgetGate/soroban-budget-core/blob/main/ARCHITECTURE.md#key-decisions) and the [roadmap](https://github.com/BudgetGate/soroban-budget-core/blob/main/roadmap.md), because a request that was decided against there will be closed with a pointer to them.
+        For a question or an idea that is not formed yet, use [Discussions](https://github.com/BudgetGate/soroban-budget-core/discussions).
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do, and what stops you? Say who hits this and how often.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: What you do today
+      description: The workaround, if any, and why it is not enough.
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: The solution you would like
+    validations:
+      required: false
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+    validations:
+      required: false
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope
+      options:
+        - label: I read ARCHITECTURE.md and the roadmap, and this is not something they rule out.
+          required: true
+        - label: It does not need a made-up or estimated number (core never falls back to one).
+          required: true

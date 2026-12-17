@@ -43,7 +43,8 @@ func writeFileAtomic(path string, write func(io.Writer) error) (err error) {
 	defer func() {
 		if err != nil {
 			tmp.Close()
-			os.Remove(tmp.Name())
+			// Best effort: the write already failed, and that error is the one reported.
+			_ = os.Remove(tmp.Name())
 		}
 	}()
 	if err = write(tmp); err != nil {

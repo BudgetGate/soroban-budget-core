@@ -1,0 +1,17 @@
+# Calls whose error errcheck is told to ignore, one per line, each with the reason. Everything
+# else must handle its error. See "Static analysis" in CONTRIBUTING.md.
+
+# A failed write of a message to stdout or stderr cannot be reported anywhere else.
+fmt.Fprint
+fmt.Fprintf
+fmt.Fprintln
+
+# Closing a file or response body that was only read from: the data has already been read, so a
+# failure to close loses nothing. Files that are written go through writeFileAtomic, which checks
+# every step.
+(*os.File).Close
+(io.ReadCloser).Close
+
+# The fake RPC servers in the tests: if writing a canned response fails, the test fails on what it
+# receives instead.
+(net/http.ResponseWriter).Write
