@@ -47,6 +47,21 @@ func envOrDefault(key, fallback string) string {
 // run executes the CLI and returns its exit code. stdout carries only the Markdown report, so
 // callers can use it as-is; progress and error messages go to stderr.
 func run(args []string, stdout, stderr io.Writer) int {
+	var server runServer
+	code := runWith(args, stdout, stderr, &server)
+	// The server's version matters most when a run fails, so it is also reported then.
+	if code == exitError && server.Version.Line() != "" {
+		fmt.Fprintln(stderr, server.Version.Line())
+	}
+	return code
+}
+
+// runServer carries what run learned about the RPC server, for the report footer and for errors.
+type runServer struct {
+	Version RPCVersion
+}
+
+func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	fs := flag.NewFlagSet("budget-core", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	baselinePath := fs.String("baseline", "", "Path to baseline snapshot JSON")
@@ -60,6 +75,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	maxDeltaPct := fs.Float64("max-delta-pct", 10.0, "Maximum allowed percentage increase in resource usage (0 disables)")
 	capWarningPct := fs.Float64("cap-warning-pct", 80.0, "Warn when a metric exceeds this percentage of its network cap (0 disables)")
 	failOnCapWarning := fs.Bool("fail-on-cap-warning", false, "Exit 1 when any metric has a cap warning")
+	inclusionFee := fs.Int64("inclusion-fee", minInclusionFee, "With --execute: fee in stroops paid on top of each call's resource fee (at least 100, the network minimum)")
+	maxTotalFee := fs.Int64("max-total-fee", 0, "With --execute: stop before a call that could take the run's fees above this many stroops (0 disables)")
 	showVersion := fs.Bool("version", false, "Print the version and exit")
 	execute := fs.Bool("execute", false, "After measuring, submit each fixture call signed with $"+secretKeyEnv+" and exit 1 if one fails (changes ledger state; not on the public network)")
 	maxIncrease := map[string]*int64{
@@ -103,6 +120,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		thresholds.MaxIncrease[metric] = *v
 	}
+	feeFlags := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { feeFlags[f.Name] = true })
+	if !*execute && (feeFlags["inclusion-fee"] || feeFlags["max-total-fee"]) {
+		fmt.Fprintln(stderr, "--inclusion-fee and --max-total-fee only apply with --execute.")
+		return exitError
+	}
+	if *inclusionFee < minInclusionFee || *inclusionFee > maxTxFee {
+		fmt.Fprintf(stderr, "--inclusion-fee must be between %d (the network minimum) and %d stroops.\n", int64(minInclusionFee), int64(maxTxFee))
+		return exitError
+	}
+	if *maxTotalFee < 0 {
+		fmt.Fprintln(stderr, "--max-total-fee must not be negative.")
+		return exitError
+	}
 	if *failOnCapWarning && *capWarningPct == 0 {
 		fmt.Fprintln(stderr, "--fail-on-cap-warning needs --cap-warning-pct above 0.")
 		return exitError
@@ -127,7 +158,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, err)
 			return exitError
 		}
-		executor = &Executor{RPCURL: *rpcURL, Key: key, PollInterval: time.Second, Timeout: 90 * time.Second}
+		executor = &Executor{RPCURL: *rpcURL, Key: key, PollInterval: time.Second, Timeout: 90 * time.Second, InclusionFee: *inclusionFee}
+		if *maxTotalFee > 0 {
+			executor.Budget = &feeBudget{Limit: *maxTotalFee}
+		}
 	}
 
 	baseline, code := readSnapshot("baseline", *baselinePath, stderr)
@@ -148,6 +182,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	var caps NetworkCaps
 	if *fixturePath != "" || *capWarningPct > 0 {
 		fmt.Fprintf(stderr, "Reading network caps from %s...\n", redactURL(*rpcURL))
+		// Best effort, with its own short time limit: it never fails or slows the run.
+		if v, ok := FetchRPCVersion(context.Background(), *rpcURL); ok {
+			server.Version = v
+		}
 		var err error
 		caps, err = FetchNetworkCaps(context.Background(), *rpcURL)
 		if err != nil {
@@ -269,6 +307,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprint(stdout, networkNote)
 	if caps.Limits != nil {
 		fmt.Fprintf(stdout, "\n%% of Cap uses the network's per-transaction limits at protocol %d, ledger %d.\n", caps.ProtocolVersion, caps.Ledger)
+		if line := server.Version.Line(); line != "" {
+			fmt.Fprintln(stdout, line)
+		}
+		if note := server.Version.ProtocolNote(caps.ProtocolVersion); note != "" {
+			fmt.Fprintln(stdout, note)
+		}
 	}
 	execFailed := false
 	if executor != nil {

@@ -107,6 +107,11 @@ A simulation can succeed for a call that then fails on the network: the footprin
 - A call that needs a signature from an account other than the source is not run, and the report says so.
 - A table under the report shows each call as `✅ RAN`, `❌ FAILED` with the result code and the host's error message, or `➖ NOT RUN`, with the first 12 characters of the transaction hash.
 - A failed call exits `1`. A call that could not be tried (sequence lookup, simulation or submission errors, or no result within 90 seconds) exits `2`.
+- `--inclusion-fee` sets the fee, in whole stroops, that each call bids **on top of** the resource fee from its simulation (default `100`, the network minimum, which is also the lowest value accepted; the highest is `4294967295`, the most a transaction fee can hold). Raise it when the network is busy and submissions are rejected for the fee or never applied. A rejection because of the fee names the flag.
+- Each executed call shows the fee the network charged next to the highest fee offered, for example `fee charged 11185 stroops (0.0011185 XLM) of up to 11185 stroops (0.0011185 XLM) offered`. Amounts are whole stroops (1 XLM is 10,000,000 stroops); the XLM value is only for reading.
+- `--max-total-fee <stroops>` stops before a call whose highest fee could take the run past that total; that call and every later one show as `➖ NOT RUN`. `0`, the default, turns the limit off.
+- If the account holds less than the highest fee a call offers, the run exits `2` before submitting and the message gives the balance needed.
+- `--inclusion-fee` and `--max-total-fee` without `--execute` exit `2`.
 
 On OpenZeppelin `stellar-contracts` before its PR #994 (2026-12-02, testnet, protocol 30, `fungible-votes` example deployed fresh for the run), every call measured, then `transfer` failed when executed, in two runs out of two (exit `1`):
 
@@ -124,6 +129,14 @@ That is the failure OpenZeppelin fixed in #994 (issue #991: a vote checkpoint's 
 
 It changes ledger state and spends fees from that account, so use it only on contracts deployed for the run (as the Action's `examples/build-fixture.sh` does), with a throwaway testnet key. It refuses to run on the public network. Measured numbers are unaffected: every call is measured before any runs.
 
+### Troubleshooting RPC errors
+
+Every answer from the RPC is checked before core uses it. A message such as `getNetwork: unusable response from rpc.example.com: ...` quotes a short piece of what the server sent, names the method and the host, and never prints the rest of the URL (it may hold an API key). The run exits `2`. The three most likely causes:
+
+1. **A proxy, gateway or rate limiter answers instead of the RPC.** The response is an HTML page, an empty body, or cut off in the middle. Check the status page of your provider, your plan's request limits, and whether a corporate proxy sits in the way.
+2. **The URL is not a Soroban RPC endpoint.** The server answers `{}`, plain text such as `Unsupported path`, or a response to another request (a different `id`). Check the URL's path (some providers need one) and that it is the JSON-RPC endpoint, not a Horizon or website address.
+3. **The server software does not match the network.** An old or non-standard RPC may answer with another `jsonrpc` version or leave out fields core needs (`transactionData`, `minResourceFee`, `latestLedger`). The report footer names the RPC server version when the server reports it, and on a failed run it is printed on stderr; compare it with a public endpoint such as `https://soroban-testnet.stellar.org`.
+
 ### Network caps
 
 The caps are read from the network on every run, from `--rpc-url`, so they match that network and its current protocol version. Nothing is hardcoded. The report ends with the protocol version and ledger they came from.
@@ -136,7 +149,7 @@ The caps are read from the network on every run, from `--rpc-url`, so they match
 | ReadEntries | `txMaxFootprintEntries` (all footprint entries, matching how `read_entries` is counted) |
 | WriteEntries | `txMaxWriteLedgerEntries` |
 
-If the caps can't be read, the run exits `2`. A `--new` run with `--cap-warning-pct 0` skips the lookup and works offline; `% of Cap` then shows `n/a`.
+The footer also names the RPC server's version (from `getVersionInfo`) when the server reports it, for example `RPC server version 30.0.1-6b6ec60c8bde5a93984b6290065d3882d384b25d.`; a server without that method just leaves the line out. When the server software is built for another protocol than the one the limits were read at, the footer says so. If the caps can't be read, the run exits `2`. A `--new` run with `--cap-warning-pct 0` skips the lookup and works offline; `% of Cap` then shows `n/a`.
 
 `testdata/fixture.json` targets soroban-testnet, and `testdata/snapshot_testnet.json` is a snapshot core measured from it. After a testnet reset, regenerate the fixture with `go run ./cmd/genfixture > testdata/fixture.json` (see [`testdata/README.md`](./testdata/README.md)).
 
@@ -176,7 +189,7 @@ A row turns `❌ REGRESSION` when a metric breaks its percentage or absolute lim
 |------|---------|
 | `0` | No regression. Also `-h`. |
 | `1` | At least one metric regressed, a cap warning with `--fail-on-cap-warning`, or a call failed on the network with `--execute`. |
-| `2` | The run could not compare: bad or missing flags, unreadable or invalid files, an unsupported `schema_version`, a fixture or `--new` snapshot that repeats a function name, an RPC failure, a call whose simulation would restore archived contract state (its cost would not be the call's own), a `--output-json` file that could not be written, or, with `--execute`, a missing or invalid key, a fixture transaction from another account, the public network, or a call that could not be submitted or was not applied in time. |
+| `2` | The run could not compare: bad or missing flags (including `--inclusion-fee` outside 100 to 4294967295, or `--inclusion-fee` and `--max-total-fee` without `--execute`), an RPC response that does not answer the request, unreadable or invalid files, an unsupported `schema_version`, a fixture or `--new` snapshot that repeats a function name, an RPC failure, a call whose simulation would restore archived contract state (its cost would not be the call's own), a `--output-json` file that could not be written, or, with `--execute`, a missing or invalid key, a fixture transaction from another account, the public network, or a call that could not be submitted or was not applied in time. |
 
 stdout carries only the Markdown report, so it can be redirected or posted as-is. Usage, progress and error messages go to stderr; on an error, stdout is empty, except when only writing `--output-json` failed: the report is printed first, then the run exits `2`.
 

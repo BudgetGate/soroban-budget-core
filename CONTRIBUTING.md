@@ -25,6 +25,18 @@ Line endings are fixed to LF by `.gitattributes`, so `gofmt -l .` works on Windo
 - **Snapshot schema:** `SCHEMA.md` is the contract with the Action and the dashboard. Changing a field's name, type or meaning bumps `schema_version` and needs a note on the impact in the PR.
 - **Never commit a binary.** `/budget-core` is ignored.
 
+## Benchmarks
+
+`diff_bench_test.go` benchmarks `CompareSnapshots`, `FormatDiffs` and `ParseSnapshot` with 10, 100 and 1,000 invented functions. Run them, with memory figures, and compare two runs with `benchstat`:
+
+```bash
+go test -run '^$' -bench . -benchmem -count 10 . | tee new.txt
+go install golang.org/x/perf/cmd/benchstat@latest
+benchstat old.txt new.txt     # old.txt: the same command on the base commit
+```
+
+`TestReportBuildingIsLinear` fails when report building grows faster than linearly; it counts allocated bytes, not time, so it does not depend on the machine. `testdata/invented_snapshot_1000.json` is generated invented data (regenerate with `UPDATE_INVENTED=1 go test -run TestInventedSnapshotFile`).
+
 ## Releases (maintainers)
 
 Pushing a version tag publishes a release:

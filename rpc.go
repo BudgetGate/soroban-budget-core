@@ -75,10 +75,83 @@ func hideURL(err error) error {
 	return err
 }
 
+// requestID is the id of every request core sends; a response must carry it back.
+const requestID = 1
+
 // postJSONRPC sends one JSON-RPC request and returns the response body. A non-200 status is an
-// error; decoding the body, including any JSON-RPC error, is left to the caller.
+// error, and so is a body that does not answer this request (checkEnvelope), so every method
+// core calls gets the same check. Decoding the result, including any JSON-RPC error, is left to
+// the caller. Errors name the method and the RPC's host, never the rest of the URL.
 func postJSONRPC(ctx context.Context, rpcURL, method string, params interface{}) ([]byte, error) {
-	payload, err := json.Marshal(JSONRPCRequest{JSONRPC: "2.0", ID: 1, Method: method, Params: params})
+	body, err := postRaw(ctx, rpcURL, method, params)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", method, err)
+	}
+	if err := checkEnvelope(body); err != nil {
+		return nil, fmt.Errorf("%s: unusable response from %s: %w", method, rpcHost(rpcURL), err)
+	}
+	return body, nil
+}
+
+// rpcHost returns the host of an RPC URL, for messages.
+func rpcHost(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "[invalid URL]"
+	}
+	return u.Host
+}
+
+// checkEnvelope verifies that body is a complete JSON-RPC 2.0 response to the request with
+// requestID, carrying a result or an error. It says nothing about the result's contents.
+func checkEnvelope(body []byte) error {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		return errors.New("the response body is empty")
+	}
+	if trimmed[0] == '<' {
+		return fmt.Errorf("the response is an HTML page, not JSON (a proxy, gateway or wrong URL): %s", bodySnippet(body))
+	}
+	var env struct {
+		JSONRPC *string         `json:"jsonrpc"`
+		ID      json.RawMessage `json:"id"`
+		Result  json.RawMessage `json:"result"`
+		Error   json.RawMessage `json:"error"`
+	}
+	if err := json.Unmarshal(trimmed, &env); err != nil {
+		var syn *json.SyntaxError
+		if errors.As(err, &syn) && strings.Contains(syn.Error(), "unexpected end") {
+			return fmt.Errorf("the response is cut off in the middle (%d bytes received): %s", len(trimmed), bodySnippet(body))
+		}
+		return fmt.Errorf("the response is not a JSON-RPC object (%v): %s", err, bodySnippet(body))
+	}
+	hasResult := len(env.Result) > 0 && string(env.Result) != "null"
+	hasError := len(env.Error) > 0 && string(env.Error) != "null"
+	if env.JSONRPC == nil || *env.JSONRPC != "2.0" {
+		got := "missing"
+		if env.JSONRPC != nil {
+			got = strconv.Quote(truncate(*env.JSONRPC, 20))
+		}
+		return fmt.Errorf("jsonrpc version is %s, expected \"2.0\": %s", got, bodySnippet(body))
+	}
+	// A server that cannot read the request answers an error with a null id.
+	if string(env.ID) != strconv.Itoa(requestID) && !(hasError && (len(env.ID) == 0 || string(env.ID) == "null")) {
+		got := "missing"
+		if len(env.ID) > 0 {
+			got = truncate(string(env.ID), 20)
+		}
+		return fmt.Errorf("the response has id %s, but the request had id %d, so it answers another request: %s", got, requestID, bodySnippet(body))
+	}
+	if !hasResult && !hasError {
+		return fmt.Errorf("the response has neither a result nor an error: %s", bodySnippet(body))
+	}
+	return nil
+}
+
+// postRaw sends one JSON-RPC request and returns the response body, or an error for a transport
+// problem or a status other than 200.
+func postRaw(ctx context.Context, rpcURL, method string, params interface{}) ([]byte, error) {
+	payload, err := json.Marshal(JSONRPCRequest{JSONRPC: "2.0", ID: requestID, Method: method, Params: params})
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
 	}
@@ -150,6 +223,22 @@ func simulateTransaction(ctx context.Context, rpcURL string, txXDR string, leewa
 
 	if simResp.Result.Error != "" {
 		return nil, fmt.Errorf("simulation failed: %s", simResp.Result.Error)
+	}
+
+	// Fields core relies on must be present: a missing one would otherwise count as zero.
+	var missing []string
+	if simResp.Result.TransactionData == "" {
+		missing = append(missing, "transactionData")
+	}
+	if simResp.Result.MinResourceFee == "" {
+		missing = append(missing, "minResourceFee")
+	}
+	if simResp.Result.LatestLedger <= 0 {
+		missing = append(missing, "latestLedger")
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("simulateTransaction: the response from %s lacks result.%s: %s",
+			rpcHost(rpcURL), strings.Join(missing, ", result."), bodySnippet(bodyBytes))
 	}
 
 	return &simResp, nil

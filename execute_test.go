@@ -68,6 +68,8 @@ type execRPC struct {
 	sends    []string
 	gets     []string
 	network  []byte
+	account  []byte // overrides the captured account entry
+	sendBody []byte // overrides the captured sendTransaction answers
 	mu       sync.Mutex
 	nSend    int
 	nGet     int
@@ -99,10 +101,16 @@ func (f *execRPC) serve() *httptest.Server {
 		case "getLedgerEntries":
 			// Account keys start with LedgerEntryType 0; the cap lookup asks for config settings.
 			if len(req.Params.Keys) == 1 && strings.HasPrefix(req.Params.Keys[0], "AAAAAAAAAA") {
+				if f.account != nil {
+					w.Write(f.account)
+					return
+				}
 				w.Write(capturedFile(f.t, "getledgerentries_account.json"))
 				return
 			}
 			w.Write(capturedFile(f.t, "getledgerentries_config.json"))
+		case "getVersionInfo":
+			w.Write(capturedFile(f.t, "getversioninfo_testnet.json"))
 		case "getNetwork":
 			if f.network != nil {
 				w.Write(f.network)
@@ -115,13 +123,17 @@ func (f *execRPC) serve() *httptest.Server {
 					Instructions: xdr.Uint32(218_663 + leeway), DiskReadBytes: 144, WriteBytes: 368,
 				}})
 				assert.NoError(f.t, err)
-				w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"transactionData":"` + txData + `"}}`))
+				w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"transactionData":"` + txData + `","minResourceFee":"1000","latestLedger":1}}`))
 				return
 			}
 			f.simDraft = append(f.simDraft, req.Params.Transaction)
 			w.Write(f.sim)
 		case "sendTransaction":
 			f.sent = append(f.sent, req.Params.Transaction)
+			if f.sendBody != nil {
+				w.Write(f.sendBody)
+				return
+			}
 			w.Write(pick(f.sends, &f.nSend))
 		case "getTransaction":
 			w.Write(pick(f.gets, &f.nGet))
@@ -191,14 +203,15 @@ func TestExecute(t *testing.T) {
 			sim:   sim,
 			sends: []string{"sendtransaction_pending.json"},
 			gets:  []string{"gettransaction_not_found.json", "gettransaction_success.json"},
-			want:  ExecResult{Name: "transfer", Ran: true, TxHash: "af658c97db2372f88b678c204a0cb8e13a404317da01a823b8e0b20f24e620fb"},
+			want: ExecResult{Name: "transfer", Ran: true, TxHash: "af658c97db2372f88b678c204a0cb8e13a404317da01a823b8e0b20f24e620fb",
+				MaxFee: 11185, FeeCharged: 6276, FeeKnown: true},
 		},
 		{
 			name:  "failed while applying",
 			sim:   sim,
 			sends: []string{"sendtransaction_pending.json"},
 			gets:  []string{"gettransaction_failed.json"},
-			want: ExecResult{Name: "transfer", TxHash: "af658c97db2372f88b678c204a0cb8e13a404317da01a823b8e0b20f24e620fb",
+			want: ExecResult{Name: "transfer", TxHash: "af658c97db2372f88b678c204a0cb8e13a404317da01a823b8e0b20f24e620fb", MaxFee: 11185, FeeCharged: 5728, FeeKnown: true,
 				Failure: "ResourceLimitExceeded: Budget(ExceededLimit) operation instructions exceeds amount specified 7840 1000"},
 		},
 		{
@@ -355,15 +368,15 @@ func TestLoadSecretKey(t *testing.T) {
 
 func TestFormatExecutions(t *testing.T) {
 	got := FormatExecutions("testnet", []ExecResult{
-		{Name: "a", Ran: true, TxHash: "af658c97db2372f88b678c204a0cb8e13a404317da01a823b8e0b20f24e620fb"},
-		{Name: "b|c", Failure: "Trapped: Storage(ExceededLimit) | <b>x</b>", TxHash: "620d334be2d168f3"},
+		{Name: "a", Ran: true, TxHash: "af658c97db2372f88b678c204a0cb8e13a404317da01a823b8e0b20f24e620fb", MaxFee: 11185, FeeCharged: 6276, FeeKnown: true},
+		{Name: "b|c", Failure: "Trapped: Storage(ExceededLimit) | <b>x</b>", TxHash: "620d334be2d168f3", MaxFee: 20000},
 		{Name: "d", NotRun: "needs a signature from GABC"},
 	})
 	assert.Equal(t, "\nExecuted on testnet after measuring, in fixture order:\n\n"+
 		"| Function | Execution |\n"+
 		"|----------|-----------|\n"+
-		"| a | ✅ RAN (tx `af658c97db23`) |\n"+
-		"| b\\|c | ❌ FAILED: Trapped: Storage(ExceededLimit) \\| &lt;b&gt;x&lt;/b&gt; (tx `620d334be2d1`) |\n"+
+		"| a | ✅ RAN (tx `af658c97db23`), fee charged 6276 stroops (0.0006276 XLM) of up to 11185 stroops (0.0011185 XLM) offered |\n"+
+		"| b\\|c | ❌ FAILED: Trapped: Storage(ExceededLimit) \\| &lt;b&gt;x&lt;/b&gt; (tx `620d334be2d1`), fee offered up to 20000 stroops (0.0020000 XLM) |\n"+
 		"| d | ➖ NOT RUN: needs a signature from GABC |\n"+
 		"\nA call that simulates but fails when it runs usually has a footprint or resource estimate that is wrong for the ledger state it runs on.\n", got)
 
@@ -389,7 +402,7 @@ func TestRunExecute(t *testing.T) {
 		wantErr  string
 	}{
 		{name: "ran", args: []string{"--fixture", fixture}, key: kp.Seed(), gets: []string{"gettransaction_success.json"},
-			wantCode: exitOK, wantOut: "| transfer | ✅ RAN (tx `af658c97db23`) |"},
+			wantCode: exitOK, wantOut: "| transfer | ✅ RAN (tx `af658c97db23`), fee charged 6276 stroops"},
 		{name: "failed", args: []string{"--fixture", fixture}, key: kp.Seed(), gets: []string{"gettransaction_failed.json"},
 			wantCode: exitRegression, wantOut: "| transfer | ❌ FAILED: ResourceLimitExceeded", wantErr: "a fixture call failed when executed"},
 		{name: "needs --fixture", args: []string{"--new", base}, key: kp.Seed(), wantCode: exitError, wantErr: "--execute needs --fixture"},

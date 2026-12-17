@@ -19,8 +19,30 @@ import (
 // of process listings and out of CI logs that print the command line.
 const secretKeyEnv = "BUDGET_GATE_SECRET_KEY"
 
-// inclusionFee is the fee bid above the resource fee, in stroops (the network minimum base fee).
-const inclusionFee = 100
+// minInclusionFee is the network's minimum base fee in stroops, and the default inclusion fee.
+// The inclusion fee is paid on top of the resource fee from the simulation.
+const minInclusionFee = 100
+
+// maxTxFee is the largest fee a transaction can carry: the fee field is a uint32 of stroops.
+const maxTxFee = math.MaxUint32
+
+const stroopsPerXLM = 10_000_000
+
+// formatStroops renders whole stroops with their value in XLM, using integers only.
+func formatStroops(s int64) string {
+	sign := ""
+	if s < 0 {
+		sign, s = "-", -s
+	}
+	return fmt.Sprintf("%s%d stroops (%s%d.%07d XLM)", sign, s, sign, s/stroopsPerXLM, s%stroopsPerXLM)
+}
+
+// feeBudget tracks the stroops a run may still spend (--max-total-fee). It is created per run.
+type feeBudget struct {
+	Limit   int64
+	Spent   int64
+	Stopped bool // a call did not fit, so no later call runs
+}
 
 // executeTimeBound bounds how long a submitted transaction stays valid. A fixture's own time
 // bounds are replaced, since a fixture built minutes earlier may already have expired.
@@ -35,6 +57,17 @@ type Executor struct {
 	// transaction to be applied. Testnet closes a ledger about every 5 seconds.
 	PollInterval time.Duration
 	Timeout      time.Duration
+	// InclusionFee is the fee in stroops added to each call's resource fee; 0 means minInclusionFee.
+	InclusionFee int64
+	// Budget, when set with a Limit, stops the run before a call that could exceed it.
+	Budget *feeBudget
+}
+
+func (e Executor) inclusion() int64 {
+	if e.InclusionFee == 0 {
+		return minInclusionFee
+	}
+	return e.InclusionFee
 }
 
 // ExecResult is the outcome of executing one fixture call.
@@ -45,6 +78,11 @@ type ExecResult struct {
 	Failure string // why the network rejected the call while applying it
 	NotRun  string // why the call was not submitted
 	TxHash  string
+	// MaxFee is the highest fee offered for the call, in stroops; FeeCharged is what the network
+	// charged, known when the result could be decoded.
+	MaxFee     int64
+	FeeCharged int64
+	FeeKnown   bool
 }
 
 // Failed reports whether the call was submitted and failed.
@@ -55,6 +93,10 @@ func (r ExecResult) Failed() bool { return r.Failure != "" }
 // tried (RPC, sequence or submission problems); a call the network applied and failed is a result.
 func (e Executor) Execute(ctx context.Context, f FixtureEntry) (ExecResult, error) {
 	res := ExecResult{Name: f.Name}
+	if e.Budget != nil && e.Budget.Stopped {
+		res.NotRun = "an earlier call stopped the run at --max-total-fee"
+		return res, nil
+	}
 
 	var env xdr.TransactionEnvelope
 	if err := xdr.SafeUnmarshalBase64(f.XDR, &env); err != nil {
@@ -72,7 +114,7 @@ func (e Executor) Execute(ctx context.Context, f FixtureEntry) (ExecResult, erro
 		return res, fmt.Errorf("the fixture's transaction is from %s, but %s is the key for %s", addr, secretKeyEnv, e.Key.Address())
 	}
 
-	seq, err := accountSequence(ctx, e.RPCURL, source)
+	seq, balance, err := accountState(ctx, e.RPCURL, source)
 	if err != nil {
 		return res, err
 	}
@@ -85,7 +127,7 @@ func (e Executor) Execute(ctx context.Context, f FixtureEntry) (ExecResult, erro
 	op.SourceAccount = nil
 	tx.Operations = []xdr.Operation{op}
 	tx.SeqNum = xdr.SequenceNumber(seq + 1)
-	tx.Fee = inclusionFee
+	tx.Fee = xdr.Uint32(e.inclusion())
 	tx.Ext = xdr.TransactionExt{V: 0}
 	tx.Cond = xdr.NewPreconditionsWithTimeBounds(&xdr.TimeBounds{
 		MinTime: 0,
@@ -124,10 +166,20 @@ func (e Executor) Execute(ctx context.Context, f FixtureEntry) (ExecResult, erro
 	if err != nil || resourceFee < 0 {
 		return res, fmt.Errorf("invalid minResourceFee %q", sim.Result.MinResourceFee)
 	}
-	if resourceFee > math.MaxUint32-inclusionFee {
-		return res, fmt.Errorf("resource fee %d does not fit in a transaction fee", resourceFee)
+	if resourceFee > maxTxFee-e.inclusion() {
+		return res, fmt.Errorf("resource fee %d plus --inclusion-fee %d does not fit in a transaction fee (at most %d stroops)", resourceFee, e.inclusion(), int64(maxTxFee))
 	}
-	tx.Fee = xdr.Uint32(inclusionFee + resourceFee)
+	res.MaxFee = e.inclusion() + resourceFee
+	if balance < res.MaxFee {
+		return res, insufficientBalance(source.Address(), balance, res.MaxFee, resourceFee, e.inclusion())
+	}
+	if b := e.Budget; b != nil && b.Limit > 0 && b.Spent+res.MaxFee > b.Limit {
+		b.Stopped = true
+		res.NotRun = fmt.Sprintf("offering up to %s would take the run past --max-total-fee %s (%s spent so far)",
+			formatStroops(res.MaxFee), formatStroops(b.Limit), formatStroops(b.Spent))
+		return res, nil
+	}
+	tx.Fee = xdr.Uint32(res.MaxFee)
 	tx.Ext = xdr.TransactionExt{V: 1, SorobanData: &txData}
 	env = xdr.TransactionEnvelope{Type: xdr.EnvelopeTypeEnvelopeTypeTx, V1: &xdr.TransactionV1Envelope{Tx: tx}}
 
@@ -145,13 +197,24 @@ func (e Executor) Execute(ctx context.Context, f FixtureEntry) (ExecResult, erro
 		return res, fmt.Errorf("failed to encode the signed transaction: %w", err)
 	}
 
-	res.TxHash, err = e.send(ctx, signed)
+	res.TxHash, err = e.send(ctx, signed, balance, res.MaxFee, resourceFee)
 	if err != nil {
 		return res, err
+	}
+	// Until the charge is known, a submitted call counts at the most it could cost.
+	if e.Budget != nil {
+		e.Budget.Spent += res.MaxFee
 	}
 	got, err := e.wait(ctx, res.TxHash)
 	if err != nil {
 		return res, err
+	}
+	var result xdr.TransactionResult
+	if xdr.SafeUnmarshalBase64(got.ResultXDR, &result) == nil {
+		res.FeeCharged, res.FeeKnown = int64(result.FeeCharged), true
+		if e.Budget != nil {
+			e.Budget.Spent += res.FeeCharged - res.MaxFee
+		}
 	}
 	switch got.Status {
 	case "SUCCESS":
@@ -164,15 +227,21 @@ func (e Executor) Execute(ctx context.Context, f FixtureEntry) (ExecResult, erro
 	return res, nil
 }
 
-// accountSequence reads an account's current sequence number with getLedgerEntries.
-func accountSequence(ctx context.Context, rpcURL string, account xdr.AccountId) (int64, error) {
+// insufficientBalance explains that the account cannot pay the highest fee the call offers.
+func insufficientBalance(address string, balance, maxFee, resourceFee, inclusion int64) error {
+	return fmt.Errorf("account %s holds %s, but the call offers up to %s (resource fee %d + --inclusion-fee %d) and needs at least that much; fund the account on testnet or lower --inclusion-fee",
+		address, formatStroops(balance), formatStroops(maxFee), resourceFee, inclusion)
+}
+
+// accountState reads an account's current sequence number and balance (stroops) with getLedgerEntries.
+func accountState(ctx context.Context, rpcURL string, account xdr.AccountId) (int64, int64, error) {
 	key, err := xdr.LedgerKey{Type: xdr.LedgerEntryTypeAccount, Account: &xdr.LedgerKeyAccount{AccountId: account}}.MarshalBinaryBase64()
 	if err != nil {
-		return 0, fmt.Errorf("failed to encode the account key: %w", err)
+		return 0, 0, fmt.Errorf("failed to encode the account key: %w", err)
 	}
 	body, err := postJSONRPC(ctx, rpcURL, "getLedgerEntries", map[string]interface{}{"keys": []string{key}})
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	var resp struct {
 		Result struct {
@@ -183,26 +252,26 @@ func accountSequence(ctx context.Context, rpcURL string, account xdr.AccountId) 
 		Error *rpcError `json:"error"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
-		return 0, fmt.Errorf("failed to decode getLedgerEntries response: %w", err)
+		return 0, 0, fmt.Errorf("failed to decode getLedgerEntries response: %w", err)
 	}
 	if resp.Error != nil {
-		return 0, resp.Error
+		return 0, 0, resp.Error
 	}
 	if len(resp.Result.Entries) != 1 {
-		return 0, fmt.Errorf("account %s not found on the network", account.Address())
+		return 0, 0, fmt.Errorf("account %s not found on the network", account.Address())
 	}
 	var data xdr.LedgerEntryData
 	if err := xdr.SafeUnmarshalBase64(resp.Result.Entries[0].XDR, &data); err != nil {
-		return 0, fmt.Errorf("failed to decode the account entry: %w", err)
+		return 0, 0, fmt.Errorf("failed to decode the account entry: %w", err)
 	}
 	if data.Account == nil {
-		return 0, fmt.Errorf("ledger entry for %s is not an account", account.Address())
+		return 0, 0, fmt.Errorf("ledger entry for %s is not an account", account.Address())
 	}
-	return int64(data.Account.SeqNum), nil
+	return int64(data.Account.SeqNum), int64(data.Account.Balance), nil
 }
 
 // sendTransaction submits a signed transaction. TRY_AGAIN_LATER is retried until the timeout.
-func (e Executor) send(ctx context.Context, signed string) (string, error) {
+func (e Executor) send(ctx context.Context, signed string, balance, maxFee, resourceFee int64) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, e.Timeout)
 	defer cancel()
 	for {
@@ -230,7 +299,14 @@ func (e Executor) send(ctx context.Context, signed string) (string, error) {
 		case "ERROR":
 			// Rejected before it reached a ledger (bad sequence, fee, malformed): a problem with the
 			// submission, not with the contract code.
-			return "", fmt.Errorf("the network rejected the transaction: %s", describeFailure(resp.Result.ErrorResultXDR, nil))
+			why := describeFailure(resp.Result.ErrorResultXDR, nil)
+			switch {
+			case strings.Contains(why, "InsufficientFee"):
+				why += fmt.Sprintf("; the fee offered was %s, with --inclusion-fee %d; raise --inclusion-fee", formatStroops(maxFee), e.inclusion())
+			case strings.Contains(why, "InsufficientBalance"):
+				return "", insufficientBalance(e.Key.Address(), balance, maxFee, resourceFee, e.inclusion())
+			}
+			return "", fmt.Errorf("the network rejected the transaction: %s", why)
 		case "TRY_AGAIN_LATER":
 		default:
 			return "", fmt.Errorf("sendTransaction returned status %q", resp.Result.Status)
@@ -253,7 +329,7 @@ func (e Executor) wait(ctx context.Context, hash string) (txStatus, error) {
 	defer cancel()
 	for {
 		if err := sleep(ctx, e.PollInterval); err != nil {
-			return txStatus{}, fmt.Errorf("transaction %s was not applied in time: %w", hash, err)
+			return txStatus{}, fmt.Errorf("transaction %s was not applied in time (on a busy network, a higher --inclusion-fee helps): %w", hash, err)
 		}
 		body, err := postJSONRPC(ctx, e.RPCURL, "getTransaction", map[string]interface{}{"hash": hash})
 		if err != nil {
@@ -271,6 +347,9 @@ func (e Executor) wait(ctx context.Context, hash string) (txStatus, error) {
 		}
 		if resp.Error != nil {
 			return txStatus{}, resp.Error
+		}
+		if resp.Result.Status == "" {
+			return txStatus{}, fmt.Errorf("getTransaction response has no status")
 		}
 		if resp.Result.Status != "NOT_FOUND" {
 			return resp.Result, nil
@@ -370,10 +449,10 @@ func FormatExecutions(network string, results []ExecResult) string {
 		var cell string
 		switch {
 		case r.Ran:
-			cell = fmt.Sprintf("✅ RAN (tx `%s`)", shortHash(r.TxHash))
+			cell = fmt.Sprintf("✅ RAN (tx `%s`)%s", shortHash(r.TxHash), feeText(r))
 		case r.Failed():
 			failed = true
-			cell = fmt.Sprintf("❌ FAILED: %s (tx `%s`)", escapeCell(truncate(r.Failure, 300)), shortHash(r.TxHash))
+			cell = fmt.Sprintf("❌ FAILED: %s (tx `%s`)%s", escapeCell(truncate(r.Failure, 300)), shortHash(r.TxHash), feeText(r))
 		default:
 			cell = "➖ NOT RUN: " + escapeCell(r.NotRun)
 		}
@@ -383,6 +462,17 @@ func FormatExecutions(network string, results []ExecResult) string {
 		b.WriteString("\nA call that simulates but fails when it runs usually has a footprint or resource estimate that is wrong for the ledger state it runs on.\n")
 	}
 	return b.String()
+}
+
+// feeText states the fee the network charged next to the highest fee offered, in whole stroops.
+func feeText(r ExecResult) string {
+	if r.MaxFee == 0 {
+		return ""
+	}
+	if !r.FeeKnown {
+		return fmt.Sprintf(", fee offered up to %s", formatStroops(r.MaxFee))
+	}
+	return fmt.Sprintf(", fee charged %s of up to %s offered", formatStroops(r.FeeCharged), formatStroops(r.MaxFee))
 }
 
 // shortHash returns the first 12 characters of a hex transaction hash, or "?" if it is not hex.
