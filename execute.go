@@ -334,7 +334,7 @@ func (e Executor) wait(ctx context.Context, hash string) (txStatus, error) {
 		body, err := postJSONRPC(ctx, e.RPCURL, "getTransaction", map[string]interface{}{"hash": hash})
 		if err != nil {
 			if ctx.Err() != nil {
-				return txStatus{}, fmt.Errorf("transaction %s was not applied in time: %w", hash, ctx.Err())
+				return txStatus{}, fmt.Errorf("transaction %s was not applied in time (on a busy network, a higher --inclusion-fee helps): %w", hash, ctx.Err())
 			}
 			return txStatus{}, err
 		}
