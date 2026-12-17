@@ -1,0 +1,61 @@
+name: Wrong measurement
+description: A cost that core reports does not match the network.
+title: "[MEASUREMENT] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this when core exits normally but a number looks wrong: CPU instructions, memory, ledger reads or writes, a footprint, or a cap percentage. A crash or a wrong exit code is a "Bug report".
+        **Do not paste an RPC key or a secret key.**
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `budget-core --version`.
+    validations:
+      required: true
+  - type: dropdown
+    id: network
+    attributes:
+      label: Network
+      options:
+        - testnet
+        - futurenet
+        - local network (quickstart)
+        - public network
+    validations:
+      required: true
+  - type: textarea
+    id: fixture
+    attributes:
+      label: Fixture
+      description: The fixture entry (or the whole file if it is small), with the contract id or a link to its source. Remove keys.
+      render: json
+    validations:
+      required: true
+  - type: input
+    id: metric
+    attributes:
+      label: Which metric
+      placeholder: cpu_insn, mem_byte, read_bytes, write_bytes, footprint entries, ...
+    validations:
+      required: true
+  - type: input
+    id: reported
+    attributes:
+      label: Cost core reported
+    validations:
+      required: true
+  - type: input
+    id: expected
+    attributes:
+      label: Cost you expected, and where it comes from
+      description: A transaction hash with its explorer link, an `stellar contract invoke --cost` result, or another simulation.
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Did the number change between runs? Does it depend on the ledger? Does a later version agree with you?

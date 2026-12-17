@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Question or idea to discuss
+    url: https://github.com/BudgetGate/soroban-budget-core/discussions
+    about: Ask how to use core, or talk through an idea first, in Discussions.
+  - name: Report a security problem privately
+    url: https://github.com/BudgetGate/soroban-budget-core/security/advisories/new
+    about: Never open a public issue for a vulnerability. Use private reporting.

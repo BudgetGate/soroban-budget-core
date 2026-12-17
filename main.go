@@ -55,7 +55,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// The default is resolved after parsing, not set here: flag prints a default in -h, and a URL
 	// from SOROBAN_RPC_URL may carry an API token.
 	rpcURL := fs.String("rpc-url", "", "Soroban RPC URL (default: $"+rpcURLEnv+" if set, else "+defaultRPCURL+")")
-	outputJson := fs.String("output-json", "", "Path to write the new snapshot JSON to")
+	outputJSON := fs.String("output-json", "", "Path to write the new snapshot JSON to")
 	commitSHA := fs.String("commit-sha", "", "Commit of the contract code being measured, recorded in the snapshot (fixture runs)")
 	maxDeltaPct := fs.Float64("max-delta-pct", 10.0, "Maximum allowed percentage increase in resource usage (0 disables)")
 	capWarningPct := fs.Float64("cap-warning-pct", 80.0, "Warn when a metric exceeds this percentage of its network cap (0 disables)")
@@ -281,9 +281,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// A snapshot that was asked for but not written fails the run, even after a regression: a
 	// caller that saves it as the next baseline must not continue with a missing or stale file.
 	// The report above still shows any regression.
-	if *outputJson != "" {
-		if err := writeSnapshot(*outputJson, newSnapshot); err != nil {
-			fmt.Fprintf(stderr, "Error writing --output-json %s: %v\n", *outputJson, err)
+	if *outputJSON != "" {
+		if err := writeSnapshot(*outputJSON, newSnapshot); err != nil {
+			fmt.Fprintf(stderr, "Error writing --output-json %s: %v\n", *outputJSON, err)
 			return exitError
 		}
 	}
