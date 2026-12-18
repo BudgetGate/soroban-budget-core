@@ -132,15 +132,46 @@ go build -o budget-core .
 | Flag | Default | Effect |
 |------|---------|--------|
 | `--max-delta-pct` | `10` | Regression when a metric rises by more than this percentage. |
+| `--warn-delta-pct` | `0` | `⚠️ WARNING` when a metric rises by more than this percentage, below `--max-delta-pct`. `0` turns it off. |
+| `--improvement-pct` | `5` | `📉 IMPROVED` when a metric falls by at least this percentage. `0` turns the percentage check off. |
 | `--max-cpu-increase` | `0` | Regression when CPU instructions rise by more than this many. |
 | `--max-read-bytes-increase` | `0` | Same for read bytes. |
 | `--max-write-bytes-increase` | `0` | Same for write bytes. |
 | `--max-read-entries-increase` | `0` | Same for read entries. |
 | `--max-write-entries-increase` | `0` | Same for write entries. |
+| `--warn-cpu-increase` | `0` | `⚠️ WARNING` when CPU instructions rise by more than this many, below `--max-cpu-increase`. |
+| `--warn-read-bytes-increase` | `0` | Same for read bytes. |
+| `--warn-write-bytes-increase` | `0` | Same for write bytes. |
+| `--warn-read-entries-increase` | `0` | Same for read entries. |
+| `--warn-write-entries-increase` | `0` | Same for write entries. |
+| `--min-cpu-decrease` | `0` | `📉 IMPROVED` when CPU instructions fall by at least this many, even below `--improvement-pct`. |
+| `--min-read-bytes-decrease` | `0` | Same for read bytes. |
+| `--min-write-bytes-decrease` | `0` | Same for write bytes. |
+| `--min-read-entries-decrease` | `0` | Same for read entries. |
+| `--min-write-entries-decrease` | `0` | Same for write entries. |
 | `--cap-warning-pct` | `80` | `⚠️ CAP WARNING` when a metric is above this percentage of the network's per-transaction cap. |
-| `--fail-on-cap-warning` | off | Exit `1` when any metric has a cap warning. Without it, a warning never fails the run. Needs `--cap-warning-pct` above `0`. |
+| `--fail-on-cap-warning` | off | Exit `1` when any metric has a cap warning. Without it, a cap warning never fails the run. Needs `--cap-warning-pct` above `0`. |
+| `--fail-on-warning` | off | Exit `1` when any metric has a `⚠️ WARNING` row. Cap warnings still need `--fail-on-cap-warning`. |
+| `--ascii` | off | Print statuses as plain words without emoji, align the columns and escape non-ASCII text (see [Statuses and ASCII mode](#statuses-and-ascii-mode)). Also enabled by `BUDGET_GATE_ASCII`; the flag wins. |
 
-A metric regresses if it breaks either its percentage or its absolute limit.
+A metric regresses if it breaks either its percentage or its absolute limit. `--warn-delta-pct` must be below `--max-delta-pct`, and a per-metric warning limit must be below its regression limit; otherwise core exits `2`, since that warning could never show. A warning never changes the exit code unless `--fail-on-warning` is set.
+
+#### Warning table
+
+The status and exit code for each combination of change and limits (a rise above its limits, or a fall at least `--improvement-pct` for an improvement):
+
+<!-- warn-table-start -->
+| Case | Status | Exit (default) | Exit with `--fail-on-warning` |
+|------|--------|----------------|-------------------------------|
+| ok | ✅ OK | `0` | `0` |
+| warning | ⚠️ WARNING | `0` | `1` |
+| regression | ❌ REGRESSION | `1` | `1` |
+| warning and cap | ⚠️ WARNING & ⚠️ CAP WARNING | `0` | `1` |
+| regression and cap | ❌ REGRESSION & ⚠️ CAP WARNING | `1` | `1` |
+| cap only | ⚠️ CAP WARNING | `0` | `0` |
+<!-- warn-table-end -->
+
+The `ok` row means a fall below the improvement limit or a small rise at or below `--warn-delta-pct`; `warning` is a rise above `--warn-delta-pct` and at or below `--max-delta-pct`; `regression` is a rise above `--max-delta-pct` or a per-metric `--max-*-increase`; `*-cap` rows add a cap warning to the same metric; `cap only` is a cap warning with no notable rise. An improvement shows `📉 IMPROVED`, or `📉 IMPROVED & ⚠️ CAP WARNING` when the same row is over its cap, and never changes the exit code. Removed or not-reported rows never count as improvements.
 
 ### Executing the calls (`--execute`)
 
@@ -196,9 +227,29 @@ The result code from the network is next to the link: `RAN: SUCCESS`, or `FAILED
 
 It changes ledger state and spends fees from that account, so use it only on contracts deployed for the run (as the Action's `examples/build-fixture.sh` does), with a throwaway testnet key. It refuses to run on the public network. Measured numbers are unaffected: every call is measured before any runs.
 
+### Fixture JSON Schema
+
+Fixtures follow [`schema/fixture.schema.json`](./schema/fixture.schema.json), a JSON Schema (draft 2020-12, version `1.0`) with a stable address at `https://raw.githubusercontent.com/BudgetGate/soroban-budget-core/main/schema/fixture.schema.json`. Check any fixture with:
+
+```bash
+go run ./cmd/validate-fixture testdata/fixture.json
+```
+
+The command validates against the schema, checks the unique-name rule JSON Schema cannot express, and prints the entry and field that is wrong (exit `1` for an invalid fixture, `2` for a missing file or schema). To get completion and errors in VS Code, add this to `.vscode/settings.json`:
+
+```json
+{
+  "json.schemas": [
+    { "fileMatch": ["*fixture*.json"], "url": "./schema/fixture.schema.json" }
+  ]
+}
+```
+
+A later breaking change to the fixture format is published as a new versioned schema (for example `schema/fixture-2.0.schema.json`) while `schema/fixture.schema.json` and its `$id` keep serving the current version. Unknown fields are ignored by core and allowed by the schema, so tools can add metadata without breaking validation. See [SCHEMA.md](./SCHEMA.md#fixture-schema-input) for every field and for the rules JSON Schema cannot express.
+
 ### Help
 
-`budget-core --help` (or `-h`) prints a description, three examples that work, every flag in groups (inputs, thresholds, network, output, execution), the exit codes and the environment variables, in under 80 columns and without colour. It goes to stdout and exits `0`. After a usage error core prints the error to stderr and exits `2`; a misspelt flag names the closest real one, and all problems with the options are listed in one message. The text is generated from the flag definitions, and a test fails when a flag is missing from the groups or from this README. The flags not described elsewhere in this file: `--baseline` (required), `--new`, `--fixture` (wins over `--new`), `--output-json`, `--commit-sha`, `--rpc-url`, `--version` and `--verbose` (with `--version`: Go version, platform and commit).
+`budget-core --help` (or `-h`) prints a description, three examples that work, every flag in groups (inputs, thresholds, network, output, execution), the exit codes and the environment variables, in under 80 columns and without colour. It goes to stdout and exits `0`. After a usage error core prints the error to stderr and exits `2`; a misspelt flag names the closest real one, and all problems with the options are listed in one message. The text is generated from the flag definitions, and a test fails when a flag is missing from the groups or from this README. The flags not described elsewhere in this file: `--baseline` (required), `--new`, `--fixture` (wins over `--new`), `--output-json`, `--commit-sha`, `--rpc-url`, `--version` and `--verbose` (with `--version`: Go version, platform and commit). The ASCII mode can also be turned on with the `BUDGET_GATE_ASCII` environment variable (`1`, `true`, `yes` or `on`); the flag wins when given.
 
 ### Troubleshooting RPC errors
 
@@ -254,6 +305,14 @@ Output of the example above on 2026-10-27 (exit code 0; the costs had not change
 
 A row turns `❌ REGRESSION` when a metric breaks its percentage or absolute limit, and the CLI then exits `1`. When a metric rises from a baseline of `0` there is no percentage to report, so `% Change` shows `from 0`; the row is still a regression whenever the rise exceeds `--max-delta-pct` or an absolute limit. Function names are escaped in the table (`|`, line breaks, HTML, `[`, `]` and backticks), so a name from a fixture cannot add rows, links or images to a PR comment. If the baseline was measured on a different network than the new snapshot (both snapshots' `network`), every function is compared as new, with a note under the table and a warning on stderr. All statuses, including `🆕 NEW` and `🗑️ REMOVED` functions, are listed in the [report reference](https://budgetgate.github.io/docs/core/api-reference#report).
 
+### Statuses and ASCII mode
+
+The status column can be `✅ OK`, `❌ REGRESSION`, `⚠️ WARNING` (a rise above the warning limits but still allowed), `📉 IMPROVED` (a fall of at least `--improvement-pct`, or at least a per-metric `--min-*-decrease`), `⚠️ CAP WARNING`, `🆕 NEW`, `🗑️ REMOVED`, or `➖ NOT REPORTED`. Problems combine with ` & ` on the same row, in that order of severity: an improvement never hides a cap warning, and a regression never hides one either.
+
+When a function improves and none got worse, the report suggests a command that saves the new snapshot over the baseline, so the gain is protected. The hint is text only: core never changes a file here. stderr has a closing line with the number of improved functions, and another with the number of warning rows when there are any.
+
+With `--ascii` (or `BUDGET_GATE_ASCII=1`, if the flag is not given), statuses use plain words (`OK`, `REGRESSION`, `WARNING`, `IMPROVED`, `CAP WARNING`, `NEW`, `REMOVED`, `NOT REPORTED`, `RAN`, `FAILED`, `NOT RUN`), the removed-row dash is `-`, the truncation suffix is `...`, and the tables are padded so their columns line up when read as plain text. Non-ASCII text in a function name, network name or error message is written as `\uXXXX` (or `\UXXXXXXXX`), which keeps it ASCII and still distinguishable; all of stdout and stderr is ASCII in this mode when the input is ASCII. Emoji output is the default and is byte-for-byte unchanged without the flag or variable.
+
 ### Files core writes
 
 `--output-json` is written atomically: core writes a temporary file next to it, flushes it to disk and renames it over the target, so an interrupted run or a full disk leaves the old file whole, and no temporary file behind. Missing folders in the path are created. The file ends with a newline, keeps the permissions of the file it replaces (a new file gets `0644` less the umask, as before), and two runs writing the same path leave one complete file. A path that is a folder, a read-only file or a disk that fills up exits `2` with a message naming the path and the cause. The tests run on Windows in the `Windows tests` workflow.
@@ -263,7 +322,7 @@ A row turns `❌ REGRESSION` when a metric breaks its percentage or absolute lim
 | Code | Meaning |
 |------|---------|
 | `0` | No regression. Also `-h`. |
-| `1` | At least one metric regressed, a cap warning with `--fail-on-cap-warning`, or a call failed on the network with `--execute`. |
+| `1` | At least one metric regressed, a warning with `--fail-on-warning`, a cap warning with `--fail-on-cap-warning`, or a call failed on the network with `--execute`. |
 | `2` | The run could not compare: bad or missing flags (including `--inclusion-fee` outside 100 to 4294967295, or `--inclusion-fee` and `--max-total-fee` without `--execute`), an RPC response that does not answer the request, unreadable or invalid files, an unsupported `schema_version`, a fixture or `--new` snapshot that repeats a function name, an RPC failure, a call whose simulation would restore archived contract state (its cost would not be the call's own), a `--output-json` file that could not be written, or, with `--execute`, a missing or invalid key, a fixture transaction from another account, the public network, or a call that could not be submitted or was not applied in time. |
 
 stdout carries only the Markdown report, so it can be redirected or posted as-is. Usage, progress and error messages go to stderr; on an error, stdout is empty, except when only writing `--output-json` failed: the report is printed first, then the run exits `2`.

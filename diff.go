@@ -5,13 +5,17 @@ import (
 	"strings"
 )
 
-// Thresholds decide which metric changes are regressions or cap warnings. A zero value
-// disables that check.
+// Thresholds decide which metric changes are regressions, warnings, improvements or cap
+// warnings. A zero value disables that check.
 type Thresholds struct {
-	MaxDeltaPct   float64          // regression when a metric rises by more than this percentage
-	CapWarningPct float64          // warning when a metric exceeds this percentage of its cap
-	MaxIncrease   map[string]int64 // per metric name: regression when it rises by more than this
-	NetworkCaps   map[string]int64 // per metric name: the network's per-transaction limit; nil when not read
+	MaxDeltaPct    float64          // regression when a metric rises by more than this percentage
+	WarnDeltaPct   float64          // warning when a metric rises by more than this percentage, below the regression limit
+	ImprovementPct float64          // improved when a metric falls by at least this percentage
+	CapWarningPct  float64          // warning when a metric exceeds this percentage of its cap
+	MaxIncrease    map[string]int64 // per metric name: regression when it rises by more than this
+	WarnIncrease   map[string]int64 // per metric name: warning when it rises by more than this
+	MinDecrease    map[string]int64 // per metric name: improved when it falls by at least this
+	NetworkCaps    map[string]int64 // per metric name: the network's per-transaction limit; nil when not read
 }
 
 type DiffResult struct {
@@ -25,6 +29,8 @@ type DiffResult struct {
 	AbsoluteCapPct float64
 	HasCap         bool // the network cap for this metric is known, so AbsoluteCapPct is meaningful
 	Regression     bool
+	Warning        bool // a rise above the warning limit that is still below the regression limit
+	Improved       bool // a fall of at least the improvement limit
 	CapWarning     bool
 	Unavailable    bool // metric missing from the baseline or the new snapshot
 	Added          bool // function is not in the baseline; only NewValue and the cap figures apply
@@ -128,6 +134,26 @@ func compareMetric(funcName, metric string, baseVal, newVal int64, thresholds Th
 		regression = true
 	}
 
+	warning := false
+	if !regression && delta > 0 {
+		if thresholds.WarnDeltaPct > 0 && deltaPct > thresholds.WarnDeltaPct {
+			warning = true
+		}
+		if limit := thresholds.WarnIncrease[metric]; limit > 0 && delta > limit {
+			warning = true
+		}
+	}
+
+	improved := false
+	if delta < 0 {
+		if thresholds.ImprovementPct > 0 && deltaPct <= -thresholds.ImprovementPct {
+			improved = true
+		}
+		if limit := thresholds.MinDecrease[metric]; limit > 0 && -delta >= limit {
+			improved = true
+		}
+	}
+
 	absCapPct, hasCap, capWarning := capUsage(metric, newVal, thresholds)
 
 	return DiffResult{
@@ -141,6 +167,8 @@ func compareMetric(funcName, metric string, baseVal, newVal int64, thresholds Th
 		AbsoluteCapPct: absCapPct,
 		HasCap:         hasCap,
 		Regression:     regression,
+		Warning:        warning,
+		Improved:       improved,
 		CapWarning:     capWarning,
 	}
 }
@@ -193,6 +221,74 @@ func formatChangePct(res DiffResult) string {
 	return fmt.Sprintf("%.2f%%", res.DeltaPct)
 }
 
+// statusPart is one status word with its emoji form and its plain ASCII form. Every status text
+// core prints is defined here once and used by both report formatters.
+type statusPart struct{ emoji, ascii string }
+
+func (p statusPart) render(ascii bool) string {
+	if ascii {
+		return p.ascii
+	}
+	return p.emoji
+}
+
+var (
+	statusOK          = statusPart{"✅ OK", "OK"}
+	statusRegression  = statusPart{"❌ REGRESSION", "REGRESSION"}
+	statusWarning     = statusPart{"⚠️ WARNING", "WARNING"}
+	statusImproved    = statusPart{"📉 IMPROVED", "IMPROVED"}
+	statusCapWarning  = statusPart{"⚠️ CAP WARNING", "CAP WARNING"}
+	statusNew         = statusPart{"🆕 NEW", "NEW"}
+	statusRemoved     = statusPart{"🗑️ REMOVED", "REMOVED"}
+	statusNotReported = statusPart{"➖ NOT REPORTED", "NOT REPORTED"}
+	statusDash        = statusPart{"—", "-"}
+	statusRan         = statusPart{"✅ RAN", "RAN"}
+	statusFailed      = statusPart{"❌ FAILED", "FAILED"}
+	statusNotRun      = statusPart{"➖ NOT RUN", "NOT RUN"}
+)
+
+// joinStatus joins status parts with " & ", in the order given.
+func joinStatus(ascii bool, parts ...statusPart) string {
+	rendered := make([]string, len(parts))
+	for i, p := range parts {
+		rendered[i] = p.render(ascii)
+	}
+	return strings.Join(rendered, " & ")
+}
+
+// rowStatus returns the status parts for a compared row. A regression wins over a warning, and a
+// warning wins over an improvement; a cap warning is always appended when present.
+func rowStatus(res DiffResult) []statusPart {
+	var parts []statusPart
+	switch {
+	case res.Regression:
+		parts = append(parts, statusRegression)
+	case res.Warning:
+		parts = append(parts, statusWarning)
+	case res.Improved:
+		parts = append(parts, statusImproved)
+	}
+	if res.CapWarning {
+		parts = append(parts, statusCapWarning)
+	}
+	if len(parts) == 0 {
+		parts = append(parts, statusOK)
+	}
+	return parts
+}
+
+// improvedFunctions returns the number of distinct functions with at least one improved metric.
+// Removed and not-reported rows can never be improved.
+func improvedFunctions(results []DiffResult) int {
+	seen := make(map[string]bool)
+	for _, r := range results {
+		if r.Improved && !r.Removed && !r.Unavailable && !r.Added {
+			seen[r.FunctionName] = true
+		}
+	}
+	return len(seen)
+}
+
 // cellEscaper makes text safe inside a Markdown table cell. Function names come from the fixture,
 // which a pull request can edit, and the report is posted as a PR comment: a "|" or a line break
 // would split the row, and HTML or link syntax would render, so a name could fake rows, badges
@@ -216,44 +312,131 @@ func escapeCell(s string) string {
 	return cellEscaper.Replace(s)
 }
 
-func FormatDiffs(results []DiffResult) string {
-	// A strings.Builder appends in place; adding to a string in a loop copied the whole report for
-	// every row, which is quadratic in the number of functions.
-	var markdown strings.Builder
-	markdown.WriteString("| Function | Metric | Baseline | New | Delta | % Change | % of Cap | Status |\n")
-	markdown.WriteString("|----------|--------|----------|-----|-------|----------|----------|--------|\n")
+// asciiEscape returns s with every rune above 127 written as a \uXXXX or \UXXXXXXXX escape, so
+// the text contains only ASCII bytes and stays distinguishable. \uXXXX is documented in README.
+func asciiEscape(s string) string {
+	ascii := true
+	for _, r := range s {
+		if r > 127 {
+			ascii = false
+			break
+		}
+	}
+	if ascii {
+		return s
+	}
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r < 128:
+			b.WriteRune(r)
+		case r <= 0xFFFF:
+			fmt.Fprintf(&b, "\\u%04x", r)
+		default:
+			fmt.Fprintf(&b, "\\U%08x", r)
+		}
+	}
+	return b.String()
+}
 
+// asciiWriter turns every non-ASCII rune written through it into a \uXXXX escape. It is used for
+// stdout and stderr in --ascii mode, so data such as a network name or an RPC error is safe too.
+type asciiWriter struct {
+	w interface{ Write([]byte) (int, error) }
+}
+
+func (a asciiWriter) Write(p []byte) (int, error) {
+	if _, err := fmt.Fprint(a.w, asciiEscape(string(p))); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+// tableCell renders one cell: Markdown-escaped, and ASCII-escaped when ascii is on.
+func tableCell(s string, ascii bool) string {
+	c := escapeCell(s)
+	if ascii {
+		c = asciiEscape(c)
+	}
+	return c
+}
+
+// renderTable renders a Markdown table. With ascii false it produces the same bytes as the
+// original formatter (cells joined by " | "). With ascii true every column is padded to its widest
+// cell, so the table also lines up when read as plain text.
+func renderTable(header []string, rows [][]string, defaultSeparator string, ascii bool) string {
+	var b strings.Builder
+	if !ascii {
+		b.WriteString("| " + strings.Join(header, " | ") + " |\n")
+		b.WriteString(defaultSeparator)
+		for _, row := range rows {
+			b.WriteString("| " + strings.Join(row, " | ") + " |\n")
+		}
+		return b.String()
+	}
+
+	widths := make([]int, len(header))
+	for i, cell := range header {
+		widths[i] = len([]rune(cell))
+	}
+	for _, row := range rows {
+		for i, cell := range row {
+			if n := len([]rune(cell)); n > widths[i] {
+				widths[i] = n
+			}
+		}
+	}
+	writeRow := func(cells []string) {
+		b.WriteString("|")
+		for i, cell := range cells {
+			pad := widths[i] - len([]rune(cell))
+			b.WriteString(" " + cell + strings.Repeat(" ", pad) + " |")
+		}
+		b.WriteString("\n")
+	}
+	writeRow(header)
+	b.WriteString("|")
+	for _, w := range widths {
+		b.WriteString(strings.Repeat("-", w+2) + "|")
+	}
+	b.WriteString("\n")
+	for _, row := range rows {
+		writeRow(row)
+	}
+	return b.String()
+}
+
+func FormatDiffs(results []DiffResult) string {
+	return FormatDiffsMode(results, false)
+}
+
+// FormatDiffsMode renders the comparison report. With ascii true, statuses are plain words,
+// columns are padded to line up, and non-ASCII function names are escaped (see asciiEscape).
+func FormatDiffsMode(results []DiffResult, ascii bool) string {
+	header := []string{"Function", "Metric", "Baseline", "New", "Delta", "% Change", "% of Cap", "Status"}
+	rows := make([][]string, 0, len(results))
 	for _, res := range results {
+		name := tableCell(res.FunctionName, ascii)
 		if res.Removed {
-			fmt.Fprintf(&markdown, "| %s | — | n/a | n/a | n/a | n/a | n/a | 🗑️ REMOVED |\n", escapeCell(res.FunctionName))
+			rows = append(rows, []string{name, statusDash.render(ascii), "n/a", "n/a", "n/a", "n/a", "n/a", statusRemoved.render(ascii)})
 			continue
 		}
 		if res.Unavailable {
-			fmt.Fprintf(&markdown, "| %s | %s | n/a | n/a | n/a | n/a | n/a | ➖ NOT REPORTED |\n", escapeCell(res.FunctionName), res.Metric)
+			rows = append(rows, []string{name, tableCell(res.Metric, ascii), "n/a", "n/a", "n/a", "n/a", "n/a", statusNotReported.render(ascii)})
 			continue
 		}
 		if res.Added {
-			status := "🆕 NEW"
+			parts := []statusPart{statusNew}
 			if res.CapWarning {
-				status = "🆕 NEW & ⚠️ CAP WARNING"
+				parts = append(parts, statusCapWarning)
 			}
-			fmt.Fprintf(&markdown, "| %s | %s | n/a | %d | n/a | n/a | %s | %s |\n",
-				escapeCell(res.FunctionName), res.Metric, res.NewValue, formatCapPct(res), status)
+			rows = append(rows, []string{name, tableCell(res.Metric, ascii), "n/a", fmt.Sprint(res.NewValue), "n/a", "n/a", formatCapPct(res), joinStatus(ascii, parts...)})
 			continue
 		}
-
-		status := "✅ OK"
-		if res.Regression && res.CapWarning {
-			status = "❌ REGRESSION & ⚠️ CAP WARNING"
-		} else if res.Regression {
-			status = "❌ REGRESSION"
-		} else if res.CapWarning {
-			status = "⚠️ CAP WARNING"
-		}
-
-		fmt.Fprintf(&markdown, "| %s | %s | %d | %d | %d | %s | %s | %s |\n",
-			escapeCell(res.FunctionName), res.Metric, res.BaselineValue, res.NewValue, res.Delta, formatChangePct(res), formatCapPct(res), status)
+		rows = append(rows, []string{
+			name, tableCell(res.Metric, ascii), fmt.Sprint(res.BaselineValue), fmt.Sprint(res.NewValue), fmt.Sprint(res.Delta),
+			formatChangePct(res), formatCapPct(res), joinStatus(ascii, rowStatus(res)...),
+		})
 	}
-
-	return markdown.String()
+	return renderTable(header, rows, "|----------|--------|----------|-----|-------|----------|----------|--------|\n", ascii)
 }
