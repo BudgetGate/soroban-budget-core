@@ -64,6 +64,11 @@ jobs:
         python3 .github/scripts/test_check_coverage.py
         python3 .github/scripts/test_check_readme_version.py
 
+    - name: ShellCheck
+      uses: ludeeus/action-shellcheck@00cae500b08a931fb5698e11e79bfbd38e613338 # 2.0.0
+      with:
+        version: v0.10.0
+
     # Fails when the install steps in README.md name an older release than the newest entry in
     # CHANGELOG.md, so the version is updated at every release.
     - name: README names the latest release
