@@ -1,0 +1,17 @@
+| Function | Metric | Baseline | New | Delta | % Change | % of Cap | Status |
+|----------|--------|----------|-----|-------|----------|----------|--------|
+| bump | CPUInstructions | 291573 | 449005 | 157432 | 53.99% | 0.11% | ❌ REGRESSION |
+| bump | ReadBytes | 0 | 0 | 0 | 0.00% | 0.00% | ✅ OK |
+| bump | WriteBytes | 80 | 380 | 300 | 375.00% | 0.29% | ❌ REGRESSION |
+| bump | ReadEntries | 3 | 6 | 3 | 100.00% | 1.50% | ❌ REGRESSION |
+| bump | WriteEntries | 1 | 4 | 3 | 300.00% | 2.00% | ❌ REGRESSION |
+
+Regression reasons:
+- bump CPUInstructions: +53.99% > 10% (--max-delta-pct)
+- bump WriteBytes: +375.00% > 10% (--max-delta-pct)
+- bump ReadEntries: +100.00% > 10% (--max-delta-pct)
+- bump WriteEntries: +300.00% > 10% (--max-delta-pct)
+
+% of Cap uses the network's per-transaction limits at protocol 29, ledger 5406471.
+
+Limits in force: --max-delta-pct 10%, --max-cpu-increase off, --max-read-bytes-increase off, --max-write-bytes-increase off, --max-read-entries-increase off, --max-write-entries-increase off, --cap-warning-pct 80%, --fail-on-cap-warning off.

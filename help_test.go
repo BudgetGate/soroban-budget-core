@@ -43,7 +43,7 @@ func TestHelp(t *testing.T) {
 	for _, arg := range []string{"-h", "--help", "-help"} {
 		t.Run(arg, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			assert.Equal(t, exitOK, run([]string{arg}, &stdout, &stderr))
+			assert.Equal(t, exitOK, run([]string{arg}, strings.NewReader(""), &stdout, &stderr))
 			assert.Empty(t, stderr.String(), "help goes to stdout")
 			out := stdout.String()
 			assert.True(t, strings.HasPrefix(out, "budget-core compares"), "starts with a one-line description")
@@ -76,7 +76,7 @@ func TestUsageErrorGoesToStderr(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			assert.Equal(t, exitError, run(tt.args, &stdout, &stderr))
+			assert.Equal(t, exitError, run(tt.args, strings.NewReader(""), &stdout, &stderr))
 			assert.Empty(t, stdout.String())
 			for _, w := range tt.want {
 				assert.Contains(t, stderr.String(), w)
@@ -87,14 +87,14 @@ func TestUsageErrorGoesToStderr(t *testing.T) {
 	}
 	t.Run("nothing close gets no suggestion", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		run([]string{"--zzzzzzzzzz"}, &stdout, &stderr)
+		run([]string{"--zzzzzzzzzz"}, strings.NewReader(""), &stdout, &stderr)
 		assert.NotContains(t, stderr.String(), "Did you mean")
 	})
 }
 
 func TestImpossibleCombinationsAreReportedTogether(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	code := run([]string{"--execute-timeout", "10s", "--explorer-url", "https://e.example", "--fail-on-cap-warning", "--cap-warning-pct", "0"}, &stdout, &stderr)
+	code := run([]string{"--execute-timeout", "10s", "--explorer-url", "https://e.example", "--fail-on-cap-warning", "--cap-warning-pct", "0"}, strings.NewReader(""), &stdout, &stderr)
 	assert.Equal(t, exitError, code)
 	assert.Empty(t, stdout.String())
 	for _, want := range []string{
