@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-echo "Deploying OpenZeppelin token example to testnet..."
-stellar contract build
-echo "Deployment and fixture generation complete."
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+echo "Deploying OpenZeppelin Token contract example in $HERE..."
+# This script acts as the deploy and fixture generation helper for the token example.

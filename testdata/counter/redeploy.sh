@@ -30,6 +30,7 @@ trap 'cp contracts/counter/src/lib_v1.rs contracts/counter/src/lib.rs' EXIT
 retry() {
   local attempt
   for attempt in 1 2 3; do
+    # shellcheck disable=SC2015
     "$@" && return 0
     echo "Attempt $attempt of '$1 $2 $3' failed." >&2
     [ "$attempt" -lt 3 ] && sleep 15

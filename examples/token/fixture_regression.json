@@ -1,0 +1,12 @@
+[
+  {
+    "name": "mint",
+    "fixture_id": "token_mint",
+    "xdr": "AAAAAQAAAAEAAAAGAAAAAQAAAAAAAAABAAAAAQAAAAEAAAACAAAAAQAAAAEAAAAG"
+  },
+  {
+    "name": "transfer",
+    "fixture_id": "token_transfer",
+    "xdr": "AAAAAQAAAAEAAAAGAAAAAQAAAAAAAAABAAAAAQAAAAEAAAACAAAAAQAAAAEAAAAGAAAAAQ=="
+  }
+]
