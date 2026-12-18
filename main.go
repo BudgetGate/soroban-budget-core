@@ -173,7 +173,7 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	}
 
 	var caps NetworkCaps
-	if *fixturePath != "" || *capWarningPct > 0 {
+	if fixturePath != "" || *capWarningPct > 0 {
 		fmt.Fprintf(stderr, "Reading network caps from %s...\n", redactURL(*rpcURL))
 		if v, ok := FetchRPCVersion(context.Background(), *rpcURL); ok {
 			server.Version = v
@@ -384,7 +384,7 @@ func measureFixture(o *options, rpcURL, commitSHA string, caps NetworkCaps, exec
 					continue
 				}
 				fmt.Fprintf(stderr, "Executing %s...\n", f.Name)
-				res, err := executor.Execute(context.Background(), f)
+				res, err := executor.Execute(ctx, f)
 				if err != nil {
 					fmt.Fprintf(stderr, "Failed to execute %s: %v\n", f.Name, err)
 					reportSubmitted(stderr, append(execResults, res))
