@@ -185,7 +185,7 @@ func TestFormatDiffs_EscapesMentionsAndLinks(t *testing.T) {
 	assert.Contains(t, report, "&#64;org/team")
 	assert.Contains(t, report, "&#35;123")
 	assert.Contains(t, report, "&#71;H-123")
-	assert.Contains(t, report, "https&#58;//void.example.com")
+	assert.Contains(t, report, "https&#58;//example.com")
 }
 
 func TestFormatDiffs(t *testing.T) {
