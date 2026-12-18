@@ -53,7 +53,7 @@ func envOrDefault(key, fallback string) string {
 type options struct {
 	baseline, newPath, fixture, rpcURL, outputJSON, commitSHA, explorerURL *string
 	maxDeltaPct, capWarningPct                                             *float64
-	failOnCapWarning, showVersion, verbose, execute                        *bool
+	failOnCapWarning, showVersion, verbose, quiet, execute                 *bool
 	executeTimeout                                                         *time.Duration
 	inclusionFee, maxTotalFee                                              *int64
 	executeOnly                                                            *stringList
@@ -76,7 +76,8 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	o.capWarningPct = fs.Float64("cap-warning-pct", 80.0, "Warn when a metric exceeds this percentage of its network cap. At 0, a --new run needs no network.")
 	o.failOnCapWarning = fs.Bool("fail-on-cap-warning", false, "Exit 1 when any metric has a cap warning. Needs --cap-warning-pct above 0.")
 	o.showVersion = fs.Bool("version", false, "Print the version and exit.")
-	o.verbose = fs.Bool("verbose", false, "With --version: also print the Go version, platform and commit, for bug reports.")
+	o.verbose = fs.Bool("verbose", false, "Add one line per RPC request with method, duration and ledger.")
+	o.quiet = fs.Bool("quiet", false, "Drop progress lines and keep warnings and errors.")
 	o.execute = fs.Bool("execute", false, "After measuring, submit each fixture call signed with $"+secretKeyEnv+" and exit 1 if one fails. Changes ledger state; refuses the public network.")
 	o.executeTimeout = fs.Duration("execute-timeout", defaultExecuteTimeout, "With --execute: how long to wait for each call to be applied (default 90s, at most 5m). One call can take up to twice this.")
 	o.inclusionFee = fs.Int64("inclusion-fee", minInclusionFee, "With --execute: fee in stroops paid on top of each call's resource fee (at least 100, the network minimum).")
@@ -131,21 +132,21 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	maxDeltaPct, capWarningPct := o.maxDeltaPct, o.capWarningPct
 	failOnCapWarning, showVersion, execute := o.failOnCapWarning, o.showVersion, o.execute
 	maxIncrease := o.maxIncrease
-	inclusionFee, maxTotalFee, verbose, executeOnly := o.inclusionFee, o.maxTotalFee, o.verbose, *o.executeOnly
+	inclusionFee, maxTotalFee, verbose, quiet, executeOnly := o.inclusionFee, o.maxTotalFee, o.verbose, *o.quiet, *o.executeOnly
 	if *rpcURL == "" {
 		*rpcURL = envOrDefault(rpcURLEnv, defaultRPCURL)
 	}
-	if *verbose && !*showVersion {
-		fmt.Fprintln(stderr, "--verbose only works with --version.")
-		return exitError
+	if *verbose && *showVersion {
+		fmt.Fprint(stdout, verboseVersion())
+		return exitOK
 	}
 	if *showVersion {
-		if *verbose {
-			fmt.Fprint(stdout, verboseVersion())
-		} else {
-			fmt.Fprintf(stdout, "budget-core %s\n", currentVersion())
-		}
+		fmt.Fprintf(stdout, "budget-core %s\n", currentVersion())
 		return exitOK
+	}
+	if quiet && verbose {
+		fmt.Fprintln(stderr, "Cannot use both --quiet and --verbose.")
+		return exitError
 	}
 
 	// Every problem with the options is collected and printed together, so fixing one does not
@@ -242,6 +243,16 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		}
 	}
 
+	progressWriter := io.Discard
+	if !quiet {
+		progressWriter = stderr
+	}
+	rpcVerbose := io.Discard
+	if verbose {
+		rpcVerbose = stderr
+	}
+	setRPCVerboseWriter(rpcVerbose)
+
 	baseline, code := readSnapshot("baseline", *baselinePath, stderr)
 	if code != exitOK {
 		return code
@@ -259,7 +270,7 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	// cap warnings are off, so it can work offline; % of Cap then shows n/a.
 	var caps NetworkCaps
 	if *fixturePath != "" || *capWarningPct > 0 {
-		fmt.Fprintf(stderr, "Reading network caps from %s...\n", redactURL(*rpcURL))
+		fmt.Fprintf(progressWriter, "Reading network caps from %s...\n", redactURL(*rpcURL))
 		// Best effort, with its own short time limit: it never fails or slows the run.
 		if v, ok := FetchRPCVersion(context.Background(), *rpcURL); ok {
 			server.Version = v
@@ -277,7 +288,7 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	var execResults []ExecResult
 
 	if *fixturePath != "" {
-		fmt.Fprintf(stderr, "Simulating transactions from fixture via %s...\n", redactURL(*rpcURL))
+		fmt.Fprintf(progressWriter, "Simulating transactions from fixture via %s...\n", redactURL(*rpcURL))
 
 		fixtureFile, err := os.Open(*fixturePath)
 		if err != nil {
@@ -363,7 +374,7 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 					execResults = append(execResults, ExecResult{Name: f.Name, NotRun: reason})
 					continue
 				}
-				fmt.Fprintf(stderr, "Executing %s...\n", f.Name)
+				fmt.Fprintf(progressWriter, "Executing %s...\n", f.Name)
 				res, err := executor.Execute(ctx, f)
 				if err != nil {
 					fmt.Fprintf(stderr, "Failed to execute %s: %v\n", f.Name, err)

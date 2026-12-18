@@ -18,7 +18,66 @@
 
 > **Status:** early-stage. Not audited and not production-ready. Latest release: [v0.2.5](https://github.com/BudgetGate/soroban-budget-core/releases/tag/v0.2.5) (Linux, macOS and Windows; x86-64 and arm64).
 
-## 🚀 Features
+## ⚡ Quick Start: Measure your own contract in 5 minutes
+
+Got a Soroban contract deployed on testnet? Let's measure its resource cost, save it as a baseline, make a change, and see the cost move.
+
+### 1. Build your first transaction fixture
+Use the Stellar CLI to generate a transaction invocation in dry-run/build-only mode:
+
+```bash
+stellar contract invoke \
+  --id C0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789A \
+  --source alice \
+  --network testnet \
+  --build-only \
+  -- increment
+```
+*(Replace the contract ID with your deployed testnet contract and `increment` with your function name).*
+
+Save the resulting transaction envelope into a file named `fixture.json` structured as a JSON array:
+
+```json
+[
+  {
+    "name": "increment",
+    "transaction": "AAAAAgAAAA..."
+  }
+]
+```
+
+### 2. Generate a baseline and measure
+Download [Budget Core](#-installation) or build it from source. Initialize an empty baseline and run core against your fixture:
+
+```bash
+echo '{"schema_version":"2.0","functions":[]}' > empty.json
+./budget-core --baseline empty.json --fixture fixture.json --output-json baseline.json
+```
+
+Real output of a run:
+
+```markdown
+| Function | Metric | Baseline | New | Delta | % Change | % of Cap | Status |
+|----------|--------|----------|-----|-------|----------|----------|--------|
+| increment | CPUInstructions | 0 | 114250 | 114250 | from 0 | 0.03% | 🆕 NEW |
+| increment | ReadBytes | 0 | 144 | 144 | from 0 | 0.07% | 🆕 NEW |
+| increment | WriteBytes | 0 | 368 | 368 | from 0 | 0.28% | 🆕 NEW |
+| increment | ReadEntries | 0 | 3 | 3 | from 0 | 0.75% | 🆕 NEW |
+| increment | WriteEntries | 0 | 2 | 2 | from 0 | 1.00% | 🆕 NEW |
+
+% of Cap uses the network's per-transaction limits at protocol 22, ledger 5406551.
+```
+
+### 3. Make a small change and see the cost move
+Update your contract code, redeploy or upgrade it on testnet, regenerate `fixture.json`, and compare it against your `baseline.json` snapshot:
+
+```bash
+./budget-core --baseline baseline.json --fixture fixture.json
+```
+
+If the CPU instructions or memory footprint change, you will see the delta, percentage change, and regression status instantly in the Markdown output. For complete details on flags, thresholds, and execution, see [Usage](#️-usage) and the [reference documentation](https://budgetgate.github.io/docs/core/).
+
+
 
 - **Resource Tracking:** Compares CPU instructions, read/write bytes, and the number of ledger entries read and written. Memory is not compared: current Soroban RPC versions no longer report it from `simulateTransaction`.
 - **Regression Detection:** Flags a metric that rises by more than a percentage (10% by default) or by more than an absolute amount you set. Functions added to or removed from the fixture are reported too.
@@ -44,6 +103,15 @@ curl -sSLO https://github.com/BudgetGate/soroban-budget-core/releases/download/$
 curl -sSLO https://github.com/BudgetGate/soroban-budget-core/releases/download/$V/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS      # macOS: shasum -a 256 -c --ignore-missing SHA256SUMS
 chmod +x $ASSET && mv $ASSET budget-core
+```
+
+To download and read the Software Bill of Materials (SBOM):
+
+```bash
+V=v0.2.8
+curl -sSLO https://github.com/BudgetGate/soroban-budget-core/releases/download/$V/budget-core.spdx.json
+# Inspect dependencies and versions:
+jq '.packages[]?.name' budget-core.spdx.json
 ```
 
 Windows (PowerShell; the comparison must print `True`):

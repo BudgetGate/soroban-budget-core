@@ -76,6 +76,9 @@ func TestRunExitCodes(t *testing.T) {
 		wantStderr string
 	}{
 		{name: "help", args: []string{"-h"}, want: exitOK},
+		{name: "quiet drops progress", args: []string{"--baseline", base, "--fixture", fixture, "--rpc-url", rpcOK.URL, "--quiet"}, want: exitOK, wantStderr: ""},
+		{name: "verbose adds rpc line", args: []string{"--baseline", base, "--fixture", fixture, "--rpc-url", rpcOK.URL, "--verbose"}, want: exitOK, wantStderr: "simulateTransaction"},
+		{name: "quiet and verbose together", args: []string{"--baseline", base, "--new", same, "--quiet", "--verbose"}, want: exitError, wantStderr: "Cannot use both --quiet and --verbose"},
 		{name: "no change", args: []string{"--baseline", base, "--new", same}, want: exitOK, wantStdout: "| f | CPUInstructions | 1000 | 1000 |"},
 		{name: "regression", args: []string{"--baseline", base, "--new", regressed}, want: exitRegression, wantStdout: "❌ REGRESSION"},
 		{name: "function added", args: []string{"--baseline", base, "--new", withExtra}, want: exitOK, wantStdout: "| g | ReadEntries | n/a | 2 | n/a | n/a | 0.50% | 🆕 NEW |"},
