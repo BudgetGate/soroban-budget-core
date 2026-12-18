@@ -144,7 +144,7 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		fmt.Fprintf(stdout, "budget-core %s\n", currentVersion())
 		return exitOK
 	}
-	if quiet && verbose {
+	if quiet && *verbose {
 		fmt.Fprintln(stderr, "Cannot use both --quiet and --verbose.")
 		return exitError
 	}
