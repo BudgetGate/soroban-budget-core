@@ -54,9 +54,11 @@ type options struct {
 	baseline, newPath, fixture, rpcURL, outputJSON, commitSHA, explorerURL *string
 	maxDeltaPct, capWarningPct                                             *float64
 	failOnCapWarning, showVersion, verbose, execute                        *bool
+	failOnRemoved, fullTable                                               *bool
 	executeTimeout                                                         *time.Duration
 	inclusionFee, maxTotalFee                                              *int64
-	executeOnly                                                            *stringList
+	executeOnly, allowRemoved                                              *stringList
+	userAgentSuffix                                                        *string
 	maxIncrease                                                            map[string]*int64
 }
 
@@ -81,6 +83,11 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	o.executeTimeout = fs.Duration("execute-timeout", defaultExecuteTimeout, "With --execute: how long to wait for each call to be applied (default 90s, at most 5m). One call can take up to twice this.")
 	o.inclusionFee = fs.Int64("inclusion-fee", minInclusionFee, "With --execute: fee in stroops paid on top of each call's resource fee (at least 100, the network minimum).")
 	o.maxTotalFee = fs.Int64("max-total-fee", 0, "With --execute: stop before a call that could take the run's fees above this many stroops (0 disables).")
+	o.fullTable = fs.Bool("full-table", false, "Show every row in one table instead of folding unchanged rows into a details block, for places that do not render HTML.")
+	o.failOnRemoved = fs.Bool("fail-on-removed", false, "Exit 1 when a baseline function is missing from the new snapshot.")
+	o.allowRemoved = &stringList{}
+	fs.Var(o.allowRemoved, "allow-removed", "With --fail-on-removed: accept the removal of this function (repeat the flag for several).")
+	o.userAgentSuffix = fs.String("user-agent-suffix", "", "Add a short token (letters, digits, '.', '_', '-') to the User-Agent so an organisation can recognise its own traffic.")
 	o.executeOnly = &stringList{}
 	fs.Var(o.executeOnly, "execute-only", "With --execute: submit only the fixture call with this name (repeat the flag for several); the others are measured and shown as NOT RUN.")
 	o.explorerURL = fs.String("explorer-url", "", "With --execute: https address that a transaction hash is appended to, for the links in the report. Replaces the built-in explorer.")
@@ -130,8 +137,11 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	outputJSON, commitSHA := o.outputJSON, o.commitSHA
 	maxDeltaPct, capWarningPct := o.maxDeltaPct, o.capWarningPct
 	failOnCapWarning, showVersion, execute := o.failOnCapWarning, o.showVersion, o.execute
+	failOnRemoved, fullTable := o.failOnRemoved, o.fullTable
 	maxIncrease := o.maxIncrease
 	inclusionFee, maxTotalFee, verbose, executeOnly := o.inclusionFee, o.maxTotalFee, o.verbose, *o.executeOnly
+	allowRemoved := *o.allowRemoved
+	userAgentSuffix := *o.userAgentSuffix
 	if *rpcURL == "" {
 		*rpcURL = envOrDefault(rpcURLEnv, defaultRPCURL)
 	}
@@ -181,6 +191,20 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	}
 	if *failOnCapWarning && *capWarningPct == 0 {
 		problems = append(problems, "--fail-on-cap-warning needs --cap-warning-pct above 0.")
+	}
+	if len(allowRemoved) > 0 && !*failOnRemoved {
+		problems = append(problems, "--allow-removed needs --fail-on-removed.")
+	}
+	for _, name := range allowRemoved {
+		if strings.TrimSpace(name) == "" {
+			problems = append(problems, "--allow-removed needs a function name.")
+			break
+		}
+	}
+	if userAgentSuffix != "" {
+		if err := validateUserAgentSuffix(userAgentSuffix); err != nil {
+			problems = append(problems, err.Error()+".")
+		}
 	}
 	if *baselinePath == "" {
 		problems = append(problems, "--baseline is required.")
@@ -242,15 +266,19 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		}
 	}
 
+	ctx := withUserAgentSuffix(context.Background(), userAgentSuffix)
+
 	baseline, code := readSnapshot("baseline", *baselinePath, stderr)
 	if code != exitOK {
 		return code
 	}
+	var reportNotes []string
 	// A baseline written before names had to be unique may repeat one. Comparing against either
 	// entry would be a guess, so those functions get no baseline and show as new; the next
 	// baseline saved from this run no longer has the duplicate.
 	if dups := duplicateNames(baseline.Functions, functionName); len(dups) > 0 {
 		fmt.Fprintf(stderr, "Warning: the baseline has more than one function named %s; comparing them as new functions.\n", quotedList(dups))
+		reportNotes = append(reportNotes, fmt.Sprintf("The baseline had more than one function named %s; those functions are compared as new.", escapeCell(quotedList(dups))))
 		baseline.Functions = withoutNames(baseline.Functions, dups)
 	}
 
@@ -261,11 +289,11 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	if *fixturePath != "" || *capWarningPct > 0 {
 		fmt.Fprintf(stderr, "Reading network caps from %s...\n", redactURL(*rpcURL))
 		// Best effort, with its own short time limit: it never fails or slows the run.
-		if v, ok := FetchRPCVersion(context.Background(), *rpcURL); ok {
+		if v, ok := FetchRPCVersion(ctx, *rpcURL); ok {
 			server.Version = v
 		}
 		var err error
-		caps, err = FetchNetworkCaps(context.Background(), *rpcURL)
+		caps, err = FetchNetworkCaps(ctx, *rpcURL)
 		if err != nil {
 			fmt.Fprintf(stderr, "Error reading network caps from %s: %v\n", redactURL(*rpcURL), err)
 			return exitError
@@ -314,7 +342,7 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 
 		var funcs []FunctionCost
 		for _, f := range fixtures {
-			res, simResp, err := MeasureResources(context.Background(), *rpcURL, f.XDR)
+			res, simResp, err := MeasureResources(ctx, *rpcURL, f.XDR)
 			if err != nil {
 				fmt.Fprintf(stderr, "Failed to measure resources for %s: %v\n", f.Name, err)
 				return exitError
@@ -356,7 +384,7 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		// Every call is measured before any runs, so execution never changes the measured state.
 		if executor != nil {
 			// Ctrl-C stops the wait; the hashes of what was already submitted are printed below.
-			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+			execCtx, stop := signal.NotifyContext(ctx, os.Interrupt)
 			defer stop()
 			for _, f := range fixtures {
 				if reason, skip := skips[f.Name]; skip {
@@ -364,7 +392,7 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 					continue
 				}
 				fmt.Fprintf(stderr, "Executing %s...\n", f.Name)
-				res, err := executor.Execute(ctx, f)
+				res, err := executor.Execute(execCtx, f)
 				if err != nil {
 					fmt.Fprintf(stderr, "Failed to execute %s: %v\n", f.Name, err)
 					reportSubmitted(stderr, append(execResults, res))
@@ -387,21 +415,79 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		}
 	}
 
+	header := FormatReportHeader(baseline, newSnapshot, caps.ProtocolVersion)
+
 	// Costs measured on another network are not comparable. Like a repeated name, this compares
 	// every function as new instead of failing, so a caller that saves this run's snapshot as the
 	// next baseline (the Action on the default branch) recovers on its own.
 	networkNote := ""
+	baselineCleared := false
 	if base, cur := snapshotNetwork(baseline), snapshotNetwork(newSnapshot); base != "" && cur != "" && base != cur {
 		fmt.Fprintf(stderr, "Warning: the baseline was measured on %s and the new snapshot on %s; comparing every function as new.\n", strconv.Quote(base), strconv.Quote(cur))
 		networkNote = fmt.Sprintf("\nThe baseline was measured on %s, not %s, so every function is compared as new.\n", escapeCell(base), escapeCell(cur))
 		baseline.Functions = nil
+		baselineCleared = true
 	}
 
 	results := CompareSnapshots(baseline, newSnapshot, thresholds)
 
+	// Mark removals that --allow-removed accepts and, when --fail-on-removed is set, those that
+	// fail the run. The report uses these to tell the two apart.
+	allowed := map[string]bool{}
+	for _, name := range allowRemoved {
+		allowed[name] = true
+	}
+	var removedNames []string
+	for i := range results {
+		if !results[i].Removed {
+			continue
+		}
+		removedNames = append(removedNames, results[i].FunctionName)
+		switch {
+		case allowed[results[i].FunctionName]:
+			results[i].RemovalAllowed = true
+		case *failOnRemoved:
+			results[i].RemovalFailed = true
+		}
+	}
+	for _, name := range allowRemoved {
+		if !slices.Contains(removedNames, name) {
+			fmt.Fprintf(stderr, "Warning: --allow-removed names %s, which was not removed.\n", strconv.Quote(name))
+		}
+	}
+
+	// An empty new snapshot or one where nothing matches the baseline makes a green run look like
+	// a real comparison. Say so on stderr and under the table.
+	if len(newSnapshot.Functions) == 0 {
+		msg := "Warning: the new snapshot has no functions; nothing was compared."
+		fmt.Fprintln(stderr, msg)
+		reportNotes = append(reportNotes, msg)
+	} else if len(baseline.Functions) > 0 && !baselineCleared {
+		matched := false
+		for _, d := range results {
+			if !d.Added && !d.Removed {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			msg := "Warning: no function in the new snapshot matches the baseline; nothing was compared."
+			fmt.Fprintln(stderr, msg)
+			reportNotes = append(reportNotes, msg)
+		}
+	}
+
 	markdown := FormatDiffs(results)
+	if *fullTable {
+		markdown = FormatDiffsFull(results)
+	}
+	fmt.Fprint(stdout, header)
+	fmt.Fprint(stdout, "\n")
 	fmt.Fprint(stdout, markdown)
 	fmt.Fprint(stdout, networkNote)
+	for _, note := range reportNotes {
+		fmt.Fprintf(stdout, "\n%s\n", note)
+	}
 	if caps.Limits != nil {
 		fmt.Fprintf(stdout, "\n%% of Cap uses the network's per-transaction limits at protocol %d, ledger %d.\n", caps.ProtocolVersion, caps.Ledger)
 		if line := server.Version.Line(); line != "" {
@@ -413,7 +499,11 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	}
 	execFailed := false
 	if executor != nil {
-		fmt.Fprint(stdout, FormatExecutions(newSnapshot.Network, *o.explorerURL, execResults))
+		if *fullTable {
+			fmt.Fprint(stdout, FormatExecutionsFull(newSnapshot.Network, *o.explorerURL, execResults))
+		} else {
+			fmt.Fprint(stdout, FormatExecutions(newSnapshot.Network, *o.explorerURL, execResults))
+		}
 		for _, r := range execResults {
 			execFailed = execFailed || r.Failed()
 		}
@@ -433,10 +523,20 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		fmt.Fprintln(stderr, "Failing: a fixture call failed when executed.")
 		return exitRegression
 	}
+	var failedRemovals []string
+	for _, d := range results {
+		if d.RemovalFailed {
+			failedRemovals = append(failedRemovals, d.FunctionName)
+		}
+	}
+	if len(failedRemovals) > 0 {
+		fmt.Fprintf(stderr, "Failing: functions removed: %s and --fail-on-removed is set.\n", quotedList(failedRemovals))
+	}
 	capWarnings := 0
+	regressed := false
 	for _, d := range results {
 		if d.Regression {
-			return exitRegression
+			regressed = true
 		}
 		if d.CapWarning {
 			capWarnings++
@@ -444,6 +544,9 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	}
 	if *failOnCapWarning && capWarnings > 0 {
 		fmt.Fprintf(stderr, "Failing: %d cap warning(s) and --fail-on-cap-warning is set.\n", capWarnings)
+		return exitRegression
+	}
+	if regressed || len(failedRemovals) > 0 {
 		return exitRegression
 	}
 	return exitOK
