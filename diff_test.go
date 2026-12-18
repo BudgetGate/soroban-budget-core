@@ -260,7 +260,7 @@ func TestFormatDiffs(t *testing.T) {
 		{
 			name: "name with HTML and an image",
 			res:  DiffResult{FunctionName: "<!-- x --><img src=y>![p](https://e/b.svg)", Removed: true},
-			want: "| &lt;!-- x --&gt;&lt;img src=y&gt;!\\[p\\](https://e/b.svg) | — |",
+			want: "| &lt;!-- x --&gt;&lt;img src=y&gt;!\[p\](https&#58;//e/b.svg) | — |",
 		},
 		{
 			name: "name with code span and escapes",
