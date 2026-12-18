@@ -134,10 +134,9 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		return code
 	}
 
-	baselinePath, newPath, fixturePath, rpcURL := o.baseline, o.newPath, o.fixture, o.rpcURL
-	outputJSON, commitSHA := o.outputJSON, o.commitSHA
+	baselinePath, fixturePath, rpcURL := o.baseline, o.fixture, o.rpcURL
+	commitSHA := o.commitSHA
 	capWarningPct := o.capWarningPct
-	failOnCapWarning := o.failOnCapWarning
 	maxIncrease := o.maxIncrease
 	inclusionFee, maxTotalFee, executeOnly := o.inclusionFee, o.maxTotalFee, *o.executeOnly
 	maxDeltaPct := *o.maxDeltaPct
@@ -188,22 +187,12 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		thresholds.NetworkCaps = caps.Limits
 	}
 
-	newSnapshot, execResults, code := measureFixture(o, *rpcURL, commitSHA, caps, executor, executeOnly, stderr)
+	newSnapshot, execResults, code := measureFixture(o, *rpcURL, *commitSHA, caps, executor, executeOnly, stderr)
 	if code != exitOK {
 		return code
 	}
 
-	// Costs measured on another network are not comparable. Like a repeated name, this compares
-	// every function as new instead of failing, so a caller that saves this run's snapshot as the
-	// next baseline (the Action on the default branch) recovers on its own.
-	networkNote := ""
-	if base, cur := snapshotNetwork(baseline), snapshotNetwork(newSnapshot); base != "" && cur != "" && base != cur {
-		fmt.Fprintf(stderr, "Warning: the baseline was measured on %s and the new snapshot on %s; comparing every function as new.\n", strconv.Quote(base), strconv.Quote(cur))
-		networkNote = fmt.Sprintf("\nThe baseline was measured on %s, not %s, so every function is compared as new.\n", escapeCell(base), escapeCell(cur))
-		baseline.Functions = nil
-	}
-
-	return compareAndReport(baseline, newSnapshot, thresholds, caps, server, executor, o, execResults, stdout, stderr)
+	return compareAndReport(baseline, newSnapshot, thresholds, caps, *server, executor, o, execResults, stdout, stderr)
 }
 
 func parseFlags(fs *flag.FlagSet, o *options, stdout, stderr io.Writer) (int, bool) {
@@ -316,7 +305,7 @@ func measureFixture(o *options, rpcURL, commitSHA string, caps NetworkCaps, exec
 	if fixturePath != "" {
 		fmt.Fprintf(stderr, "Simulating transactions from fixture via %s...\n", redactURL(rpcURL))
 
-		fixtureFile, err := os.Open(fixturePath)
+		fixtureFile, err := os.Open(*fixturePath)
 		if err != nil {
 			fmt.Fprintf(stderr, "Error opening fixture: %v\n", err)
 			return nil, nil, exitError
@@ -408,7 +397,7 @@ func measureFixture(o *options, rpcURL, commitSHA string, caps NetworkCaps, exec
 			}
 		}
 	} else {
-		newSnapshot, code = readSnapshot("new snapshot", newPath, stderr)
+		newSnapshot, code = readSnapshot("new snapshot", *newPath, stderr)
 		if code != exitOK {
 			return nil, nil, code
 		}
