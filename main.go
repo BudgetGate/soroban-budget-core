@@ -145,22 +145,9 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		thresholds.MaxIncrease[metric] = *v
 	}
 
-	var executor *Executor
-	if len(executeOnly) > 0 && !*execute {
-		fmt.Fprintln(stderr, "--execute-only needs --execute.")
-		return exitError
-	}
-	if *execute {
-		key, err := loadSecretKey(os.Getenv)
-		if err != nil {
-			fmt.Fprintln(stderr, err)
-			return exitError
-		}
-		executor = &Executor{RPCURL: *rpcURL, Key: key, PollInterval: time.Second, Timeout: *o.executeTimeout, InclusionFee: *inclusionFee,
-			OnSubmit: func(name, hash string) { fmt.Fprintf(stderr, "Submitted %s: tx %s\n", name, hash) }}
-		if *maxTotalFee > 0 {
-			executor.Budget = &feeBudget{Limit: *maxTotalFee}
-		}
+	executor, code := setupExecutor(o, rpcURL, inclusionFee, maxTotalFee, stderr)
+	if code != exitOK {
+		return code
 	}
 
 	baseline, code := readSnapshot("baseline", *baselinePath, stderr)
@@ -172,19 +159,9 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		baseline.Functions = withoutNames(baseline.Functions, dups)
 	}
 
-	var caps NetworkCaps
-	if fixturePath != "" || *capWarningPct > 0 {
-		fmt.Fprintf(stderr, "Reading network caps from %s...\n", redactURL(*rpcURL))
-		if v, ok := FetchRPCVersion(context.Background(), *rpcURL); ok {
-			server.Version = v
-		}
-		var err error
-		caps, err = FetchNetworkCaps(context.Background(), *rpcURL)
-		if err != nil {
-			fmt.Fprintf(stderr, "Error reading network caps from %s: %v\n", redactURL(*rpcURL), err)
-			return exitError
-		}
-		thresholds.NetworkCaps = caps.Limits
+	caps, code := loadCaps(server, fixturePath, *capWarningPct, *rpcURL, stderr, &thresholds)
+	if code != exitOK {
+		return code
 	}
 
 	newSnapshot, execResults, code := measureFixture(o, *rpcURL, *commitSHA, caps, executor, executeOnly, stderr)
@@ -195,6 +172,35 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	return compareAndReport(baseline, newSnapshot, thresholds, caps, *server, executor, o, execResults, stdout, stderr)
 }
 
+func fetchCaps(server *runServer, rpcURL string, stderr io.Writer) (NetworkCaps, int, error) {
+	fmt.Fprintf(stderr, "Reading network caps from %s...\n", redactURL(rpcURL))
+	if v, ok := FetchRPCVersion(context.Background(), rpcURL); ok {
+		server.Version = v
+	}
+	caps, err := FetchNetworkCaps(context.Background(), rpcURL)
+	if err != nil {
+		return caps, exitError, err
+	}
+	return caps, exitOK, nil
+}
+
+func loadCaps(server *runServer, fixturePath string, capWarningPct float64, rpcURL string, stderr io.Writer, thresholds *Thresholds) (NetworkCaps, int) {
+	var caps NetworkCaps
+	if fixturePath != "" || capWarningPct > 0 {
+		var code int
+		var err error
+		caps, code, err = fetchCaps(server, rpcURL, stderr)
+		if code != exitOK {
+			return caps, code
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "Error reading network caps from %s: %v\n", redactURL(rpcURL), err)
+			return caps, exitError
+		}
+		thresholds.NetworkCaps = caps.Limits
+	}
+	return caps, exitOK
+}
 func parseFlags(fs *flag.FlagSet, o *options, stdout, stderr io.Writer) (int, bool) {
 	rpcURL := o.rpcURL
 	showVersion, verbose := o.showVersion, o.verbose
