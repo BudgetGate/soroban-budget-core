@@ -158,7 +158,7 @@ func TestReadSnapshot_HTTPSURL(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(snapshotJSON))
 	}))
-	defer t.Close()
+	defer ts.Close()
 
 	client := ts.Client()
 	// Replace default transport/client if needed or use ts.URL

@@ -518,7 +518,7 @@ func readSnapshot(label, path string, stderr io.Writer) (*Snapshot, int) {
 			fmt.Fprintf(stderr, "Error reading %s from %s: status %d\n", label, redactURL(path), resp.StatusCode)
 			return nil, exitError
 		}
-		r = io.NopCloser(io.LimitReader(resp.Body, maxRPCResponseBytes))
+		r = io.NopCloser(io.LimitReader(resp.Body, maxRPCBytes))
 	} else if strings.HasPrefix(path, "http://") {
 		fmt.Fprintf(stderr, "Error reading %s %s: plain http is not allowed\n", label, redactURL(path))
 		return nil, exitError
