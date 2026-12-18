@@ -44,6 +44,8 @@ type SimulateTransactionResponse struct {
 		LatestLedger int64 `json:"latestLedger"`
 		// Error is set when the simulation itself failed (e.g. a contract panic).
 		Error string `json:"error"`
+		// Events are base64 DiagnosticEvent XDR; after a failure they carry the host's message.
+		Events []string `json:"events"`
 	} `json:"result,omitempty"`
 	Error *rpcError `json:"error,omitempty"`
 }
@@ -222,6 +224,9 @@ func simulateTransaction(ctx context.Context, rpcURL string, txXDR string, leewa
 	}
 
 	if simResp.Result.Error != "" {
+		if advice := simulationAdvice(simResp.Result.Error, simResp.Result.Events); advice != "" {
+			return nil, fmt.Errorf("simulation failed: %s\nHint: %s", simResp.Result.Error, advice)
+		}
 		return nil, fmt.Errorf("simulation failed: %s", simResp.Result.Error)
 	}
 
