@@ -91,7 +91,7 @@ func TestExecute_InclusionFee(t *testing.T) {
 	assert.Positive(t, got.FeeCharged)
 	assert.LessOrEqual(t, got.FeeCharged, got.MaxFee)
 
-	out := FormatExecutions("testnet", []ExecResult{got})
+	out := FormatExecutions("testnet", "", []ExecResult{got})
 	assert.Contains(t, out, fmt.Sprintf("fee charged %s of up to %s offered", formatStroops(got.FeeCharged), formatStroops(got.MaxFee)))
 }
 

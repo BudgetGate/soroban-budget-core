@@ -23,11 +23,10 @@ jobs:
       with:
         go-version-file: go.mod
 
-    - name: Check formatting
-      run: test -z "$(gofmt -l .)"
-
-    - name: Vet
-      run: go vet ./...
+    # The same entry point a contributor runs locally (make check): gofmt, vet, build, tests, and
+    # the malware scan's file checks, in that order. Network checks are in audit.yml.
+    - name: Checks
+      run: go run ./cmd/check
 
     # Findings show as annotations on the changed lines. The matcher is a file in the repository, so
     # this needs no token and works for pull requests from forks. The versions are pinned; the
@@ -42,11 +41,9 @@ jobs:
         echo "::add-matcher::.github/problem-matchers/lint.json"
         go run github.com/kisielk/errcheck@v1.30.0 -exclude .github/errcheck-excludes.txt ./...
 
-    - name: Build
-      run: go build -v ./...
-
-    - name: Test
-      run: go test -v -coverprofile=cover.out -covermode=atomic ./...
+    # cmd/check has already run the tests; this run only writes the coverage profile.
+    - name: Test with coverage
+      run: go test -coverprofile=cover.out -covermode=atomic ./...
 
     # The same tests on the base branch, so the summary can show what this pull request changed.
     # A failure here only drops the comparison; it never fails the build.

@@ -76,12 +76,12 @@ func TestRunExecuteOptOut(t *testing.T) {
 		wantErr  []string
 	}{
 		{name: "one call opts out", fixture: fixtureWith(optOut, ""), execute: true, wantCode: exitOK, wantSent: 2,
-			wantOut: []string{"| first | ✅ RAN (tx ", `| second | ➖ NOT RUN: the fixture entry sets "execute": false |`, "| third | ✅ RAN (tx "}},
+			wantOut: []string{"| first | ✅ RAN: SUCCESS (tx ", `| second | ➖ NOT RUN: the fixture entry sets "execute": false |`, "| third | ✅ RAN: SUCCESS (tx "}},
 		{name: "execute-only", fixture: fixtureWith("", ""), args: []string{"--execute-only", "second"}, execute: true, wantCode: exitOK, wantSent: 1,
-			wantOut: []string{"| first | ➖ NOT RUN: not named in --execute-only |", "| second | ✅ RAN (tx ", "| third | ➖ NOT RUN: not named in --execute-only |"}},
+			wantOut: []string{"| first | ➖ NOT RUN: not named in --execute-only |", "| second | ✅ RAN: SUCCESS (tx ", "| third | ➖ NOT RUN: not named in --execute-only |"}},
 		{name: "execute-only repeated, and a fixture opt-out together", fixture: fixtureWith(optOut, ""),
 			args: []string{"--execute-only", "first", "--execute-only", "second"}, execute: true, wantCode: exitOK, wantSent: 1,
-			wantOut: []string{"| first | ✅ RAN (tx ", `| second | ➖ NOT RUN: the fixture entry sets "execute": false |`, "| third | ➖ NOT RUN: not named in --execute-only |"}},
+			wantOut: []string{"| first | ✅ RAN: SUCCESS (tx ", `| second | ➖ NOT RUN: the fixture entry sets "execute": false |`, "| third | ➖ NOT RUN: not named in --execute-only |"}},
 		{name: "every call opts out", fixture: fixtureWith(optOut, optOut), args: []string{"--execute-only", "first"}, execute: true, wantCode: exitOK, wantSent: 1},
 		{name: "unknown execute-only name submits nothing", fixture: fixtureWith("", ""), args: []string{"--execute-only", "secnd"}, execute: true,
 			wantCode: exitError, wantErr: []string{`--execute-only names "secnd"`}},

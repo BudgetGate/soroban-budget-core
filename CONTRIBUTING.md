@@ -4,12 +4,14 @@
 
 1. Install Go 1.26.12 or later (`go.mod` requires it: it is the first release with fixes for every standard-library vulnerability `govulncheck` reports for core).
 2. Clone the repository and run `go mod download`.
-3. Check your environment:
+3. Check your environment with the one command CI runs:
    ```bash
-   gofmt -l .        # must print nothing
-   go vet ./...
-   go test ./...
+   make check                  # or, without make (Windows): go run ./cmd/check
    ```
+   It runs `gofmt`, `go vet`, `go build`, `go test` and the file checks of the malware scan (they need Python 3), in CI's order, and ends with a table of each check and its state. It keeps going after a failure, so one run shows every problem, and it exits `1` when any check failed (`2` when a tool is missing, which it tells you before running anything). A formatting failure lists the files and the fix, `gofmt -w .` (`make fmt`).
+
+   Before each commit, `make check-fast` (`go run ./cmd/check -fast`) runs only `gofmt`, `go vet` and the file check, in a few seconds. `make check-network` (`go run ./cmd/check -network`) runs the two checks that need the network and are separate on purpose: `go mod verify` and `govulncheck` (the `Audit` workflow runs them too). `make check-all` runs everything.
+
    The tests need no network: they use responses captured from soroban-testnet, stored in `testdata/`.
 
 ## Coverage
