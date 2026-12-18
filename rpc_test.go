@@ -72,7 +72,7 @@ func TestSimulateTransaction(t *testing.T) {
 			name:   "legacy cost field",
 			status: http.StatusOK,
 			body: func(t *testing.T) []byte {
-				return []byte(`{"jsonrpc":"2.0","id":1,"result":{"transactionData":"` + capturedTxData(t, "balance_check") + `","cost":{"cpuInsns":"150000","memBytes":"2048"}}}`)
+				return []byte(`{"jsonrpc":"2.0","id":1,"result":{"transactionData":"` + capturedTxData(t, "balance_check") + `","minResourceFee":"100","latestLedger":5,"cost":{"cpuInsns":"150000","memBytes":"2048"}}}`)
 			},
 			check: func(t *testing.T, resp *SimulateTransactionResponse) {
 				require.NotNil(t, resp.Result.Cost)
@@ -171,7 +171,10 @@ func TestPostJSONRPC_ResponseSize(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Write(bytes.Repeat([]byte(" "), int(tt.size)))
+				// A valid response padded with whitespace to the size under test.
+				const envelope = `{"jsonrpc":"2.0","id":1,"result":{}}`
+				w.Write([]byte(envelope))
+				w.Write(bytes.Repeat([]byte(" "), int(tt.size)-len(envelope)))
 			}))
 			defer ts.Close()
 
@@ -267,7 +270,7 @@ func paddingRPC(t *testing.T, actual, minPad int64) *httptest.Server {
 		}
 		b64, err := xdr.MarshalBase64(txData)
 		assert.NoError(t, err)
-		w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"transactionData":"` + b64 + `"}}`))
+		w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"transactionData":"` + b64 + `","minResourceFee":"1000","latestLedger":1}}`))
 	}))
 }
 
@@ -425,7 +428,7 @@ func ledgerRPC(t *testing.T, sims [][2]int64) (*httptest.Server, *int) {
 			Instructions: xdr.Uint32(s[1] + req.Params.ResourceConfig.InstructionLeeway),
 		}})
 		assert.NoError(t, err)
-		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":1,"result":{"transactionData":%q,"latestLedger":%d}}`, txData, s[0])
+		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":1,"result":{"transactionData":%q,"minResourceFee":"1000","latestLedger":%d}}`, txData, s[0])
 	})), &calls
 }
 

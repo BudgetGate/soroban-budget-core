@@ -217,16 +217,19 @@ func escapeCell(s string) string {
 }
 
 func FormatDiffs(results []DiffResult) string {
-	markdown := "| Function | Metric | Baseline | New | Delta | % Change | % of Cap | Status |\n"
-	markdown += "|----------|--------|----------|-----|-------|----------|----------|--------|\n"
+	// A strings.Builder appends in place; adding to a string in a loop copied the whole report for
+	// every row, which is quadratic in the number of functions.
+	var markdown strings.Builder
+	markdown.WriteString("| Function | Metric | Baseline | New | Delta | % Change | % of Cap | Status |\n")
+	markdown.WriteString("|----------|--------|----------|-----|-------|----------|----------|--------|\n")
 
 	for _, res := range results {
 		if res.Removed {
-			markdown += fmt.Sprintf("| %s | — | n/a | n/a | n/a | n/a | n/a | 🗑️ REMOVED |\n", escapeCell(res.FunctionName))
+			fmt.Fprintf(&markdown, "| %s | — | n/a | n/a | n/a | n/a | n/a | 🗑️ REMOVED |\n", escapeCell(res.FunctionName))
 			continue
 		}
 		if res.Unavailable {
-			markdown += fmt.Sprintf("| %s | %s | n/a | n/a | n/a | n/a | n/a | ➖ NOT REPORTED |\n", escapeCell(res.FunctionName), res.Metric)
+			fmt.Fprintf(&markdown, "| %s | %s | n/a | n/a | n/a | n/a | n/a | ➖ NOT REPORTED |\n", escapeCell(res.FunctionName), res.Metric)
 			continue
 		}
 		if res.Added {
@@ -234,7 +237,7 @@ func FormatDiffs(results []DiffResult) string {
 			if res.CapWarning {
 				status = "🆕 NEW & ⚠️ CAP WARNING"
 			}
-			markdown += fmt.Sprintf("| %s | %s | n/a | %d | n/a | n/a | %s | %s |\n",
+			fmt.Fprintf(&markdown, "| %s | %s | n/a | %d | n/a | n/a | %s | %s |\n",
 				escapeCell(res.FunctionName), res.Metric, res.NewValue, formatCapPct(res), status)
 			continue
 		}
@@ -248,9 +251,9 @@ func FormatDiffs(results []DiffResult) string {
 			status = "⚠️ CAP WARNING"
 		}
 
-		markdown += fmt.Sprintf("| %s | %s | %d | %d | %d | %s | %s | %s |\n",
+		fmt.Fprintf(&markdown, "| %s | %s | %d | %d | %d | %s | %s | %s |\n",
 			escapeCell(res.FunctionName), res.Metric, res.BaselineValue, res.NewValue, res.Delta, formatChangePct(res), formatCapPct(res), status)
 	}
 
-	return markdown
+	return markdown.String()
 }
