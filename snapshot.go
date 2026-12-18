@@ -98,6 +98,7 @@ type Snapshot struct {
 	Network       string         `json:"network"`
 	GeneratedAt   string         `json:"generated_at"`
 	CommitSHA     string         `json:"commit_sha"`
+	CreatedAt     string         `json:"created_at"`
 	Functions     []FunctionCost `json:"functions"`
 }
 

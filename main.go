@@ -427,19 +427,7 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	markdown := FormatDiffs(results)
 	fmt.Fprint(stdout, markdown)
 	if reference != nil {
-		refName := "reference"
-		if reference.CommitSHA != "" {
-			refName = reference.CommitSHA
-		}
-		if len(refName) > 7 {
-			refName = refName[:7]
-		}
-		gen := reference.GeneratedAt
-		if gen == "" {
-			gen = "unknown date"
-		}
-		fmt.Fprintf(stdout, "\n### Change since reference %s (%s)\n\n", refName, gen)
-		fmt.Fprint(stdout, FormatDiffs(refResults))
+		fmt.Fprint(stdout, "\n\n"+FormatReferenceDiffs(reference, refResults))
 	}
 	fmt.Fprint(stdout, networkNote)
 	if caps.Limits != nil {
