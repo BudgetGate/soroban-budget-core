@@ -51,19 +51,22 @@ func envOrDefault(key, fallback string) string {
 
 // options holds the value of every flag of one run.
 type options struct {
-	baseline, newPath, fixture, rpcURL, outputJSON, commitSHA, explorerURL *string
-	maxDeltaPct, capWarningPct                                             *float64
-	failOnCapWarning, showVersion, verbose, execute                        *bool
-	executeTimeout                                                         *time.Duration
-	inclusionFee, maxTotalFee                                              *int64
-	executeOnly                                                            *stringList
-	maxIncrease                                                            map[string]*int64
+	configPath, baseline, newPath, fixture, rpcURL, outputJSON, commitSHA, explorerURL *string
+	maxDeltaPct, capWarningPct                                                         *float64
+	failOnCapWarning, showVersion, verbose, execute                                    *bool
+	executeTimeout                                                                     *time.Duration
+	inclusionFee, maxTotalFee                                                          *int64
+	executeOnly                                                                        *stringList
+	maxIncrease                                                                        map[string]*int64
 }
 
 // newFlagSet defines every flag. The usage text of each flag is what --help prints (see help.go).
+const defaultConfigFile = ".budgetgate.json"
+
 func newFlagSet() (*flag.FlagSet, *options) {
 	fs := flag.NewFlagSet("budget-core", flag.ContinueOnError)
 	o := &options{}
+	o.configPath = fs.String("config", "", "Path to a JSON config file (keys are flag names). If unset, "+defaultConfigFile+" is used when present.")
 	o.baseline = fs.String("baseline", "", "Path to baseline snapshot JSON (required).")
 	o.newPath = fs.String("new", "", "Path to new snapshot JSON. Not needed with --fixture.")
 	o.fixture = fs.String("fixture", "", "Path to fixture JSON with the calls to simulate. Wins over --new.")
@@ -126,26 +129,39 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		fmt.Fprintln(stderr, shortUsage)
 		return exitError
 	}
-	baselinePath, newPath, fixturePath, rpcURL := o.baseline, o.newPath, o.fixture, o.rpcURL
-	outputJSON, commitSHA := o.outputJSON, o.commitSHA
-	maxDeltaPct, capWarningPct := o.maxDeltaPct, o.capWarningPct
-	failOnCapWarning, showVersion, execute := o.failOnCapWarning, o.showVersion, o.execute
-	maxIncrease := o.maxIncrease
-	inclusionFee, maxTotalFee, verbose, executeOnly := o.inclusionFee, o.maxTotalFee, o.verbose, *o.executeOnly
-	if *rpcURL == "" {
-		*rpcURL = envOrDefault(rpcURLEnv, defaultRPCURL)
-	}
-	if *verbose && !*showVersion {
+	configFlag := fs.Lookup("config").Value.String()
+	if *o.verbose && !*o.showVersion {
 		fmt.Fprintln(stderr, "--verbose only works with --version.")
 		return exitError
 	}
-	if *showVersion {
-		if *verbose {
+	if *o.showVersion {
+		if *o.verbose {
 			fmt.Fprint(stdout, verboseVersion())
 		} else {
 			fmt.Fprintf(stdout, "budget-core %s\n", currentVersion())
 		}
 		return exitOK
+	}
+	configSrc, hasConfig, err := resolveConfigPath(fs, configFlag)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		fmt.Fprintln(stderr, shortUsage)
+		return exitError
+	}
+	if hasConfig {
+		if err := applyConfig(fs, configSrc, stderr); err != nil {
+			fmt.Fprintln(stderr, err)
+			return exitError
+		}
+	}
+	baselinePath, newPath, fixturePath, rpcURL := o.baseline, o.newPath, o.fixture, o.rpcURL
+	outputJSON, commitSHA := o.outputJSON, o.commitSHA
+	maxDeltaPct, capWarningPct := o.maxDeltaPct, o.capWarningPct
+	failOnCapWarning, execute := o.failOnCapWarning, o.execute
+	maxIncrease := o.maxIncrease
+	inclusionFee, maxTotalFee, executeOnly := o.inclusionFee, o.maxTotalFee, *o.executeOnly
+	if *rpcURL == "" {
+		*rpcURL = envOrDefault(rpcURLEnv, defaultRPCURL)
 	}
 
 	// Every problem with the options is collected and printed together, so fixing one does not

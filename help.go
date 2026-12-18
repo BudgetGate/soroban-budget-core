@@ -25,7 +25,7 @@ type helpGroup struct {
 // newFlagSet is missing here, or listed here but not defined.
 func helpGroups() []helpGroup {
 	return []helpGroup{
-		{"Inputs", []helpFlag{{"baseline", "file"}, {"new", "file"}, {"fixture", "file"}, {"commit-sha", "sha"}}},
+		{"Inputs", []helpFlag{{"config", "file"}, {"baseline", "file"}, {"new", "file"}, {"fixture", "file"}, {"commit-sha", "sha"}}},
 		{"Thresholds (0 disables a check)", []helpFlag{
 			{"max-delta-pct", "pct"}, {"max-cpu-increase", "n"}, {"max-read-bytes-increase", "n"},
 			{"max-write-bytes-increase", "n"}, {"max-read-entries-increase", "n"}, {"max-write-entries-increase", "n"},
@@ -65,7 +65,13 @@ const helpEnv = `Environment:
                           (default https://soroban-testnet.stellar.org).
                           May contain an API key; it is never printed.
   BUDGET_GATE_SECRET_KEY  Secret key (S...) that --execute signs with. Read only
-                          from the environment; never printed.`
+                          from the environment; never printed.
+
+Config file:
+  --config reads JSON whose keys are flag names (for example "max-delta-pct").
+  When --config is not given, .budgetgate.json in the current directory is used
+  if it exists. Precedence: flag > config file > default. The secret key is
+  never read from the config file.`
 
 // writeHelp prints the help text: description, examples, grouped flags, exit codes, environment.
 // Each flag's description comes from the flag itself, so the text cannot drift from the code.

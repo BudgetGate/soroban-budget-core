@@ -131,6 +131,7 @@ go build -o budget-core .
 
 | Flag | Default | Effect |
 |------|---------|--------|
+| `--config` | `.budgetgate.json` (if present) | Read options from a JSON file whose keys are flag names. A flag on the command line wins over the file. |
 | `--max-delta-pct` | `10` | Regression when a metric rises by more than this percentage. |
 | `--max-cpu-increase` | `0` | Regression when CPU instructions rise by more than this many. |
 | `--max-read-bytes-increase` | `0` | Same for read bytes. |
@@ -141,6 +142,19 @@ go build -o budget-core .
 | `--fail-on-cap-warning` | off | Exit `1` when any metric has a cap warning. Without it, a warning never fails the run. Needs `--cap-warning-pct` above `0`. |
 
 A metric regresses if it breaks either its percentage or its absolute limit.
+
+Config file example (`.budgetgate.json`):
+
+```json
+{
+  "baseline": "baseline.json",
+  "fixture": "fixture.json",
+  "max-delta-pct": 5,
+  "cap-warning-pct": 80
+}
+```
+
+Precedence is flag, then config file, then default. An unknown key or a wrong value type exits `2` and names the key. The secret key is never read from the config file; if `rpc-url` in the file contains credentials, core warns and suggests `SOROBAN_RPC_URL`.
 
 ### Executing the calls (`--execute`)
 
