@@ -11,7 +11,7 @@ import (
 )
 
 // CurrentSchemaVersion is the snapshot schema version core writes. See SCHEMA.md.
-const CurrentSchemaVersion = "2.0"
+const CurrentSchemaVersion = "2.1"
 
 // ErrUnsupportedSchema is returned by ParseSnapshot for a missing or unknown schema_version.
 var ErrUnsupportedSchema = errors.New("unsupported snapshot schema_version")
@@ -94,11 +94,14 @@ type FunctionCost struct {
 }
 
 type Snapshot struct {
-	SchemaVersion string         `json:"schema_version"`
-	Network       string         `json:"network"`
-	GeneratedAt   string         `json:"generated_at"`
-	CommitSHA     string         `json:"commit_sha"`
-	Functions     []FunctionCost `json:"functions"`
+	SchemaVersion   string           `json:"schema_version"`
+	ProtocolVersion int              `json:"protocol_version,omitempty"`
+	CapsLedger      int64            `json:"caps_ledger,omitempty"`
+	NetworkLimits   map[string]int64 `json:"network_limits,omitempty"`
+	Network         string           `json:"network"`
+	GeneratedAt     string           `json:"generated_at"`
+	CommitSHA       string           `json:"commit_sha"`
+	Functions       []FunctionCost   `json:"functions"`
 }
 
 func ParseSnapshot(r io.Reader) (*Snapshot, error) {
@@ -109,6 +112,22 @@ func ParseSnapshot(r io.Reader) (*Snapshot, error) {
 	}
 	if err := checkSchemaVersion(s.SchemaVersion); err != nil {
 		return nil, err
+	}
+	if s.SchemaVersion == "2.1" {
+		if s.ProtocolVersion <= 0 {
+			return nil, fmt.Errorf("snapshot 2.1: missing or invalid protocol_version")
+		}
+		if s.CapsLedger <= 0 {
+			return nil, fmt.Errorf("snapshot 2.1: missing or invalid caps_ledger")
+		}
+		if len(s.NetworkLimits) == 0 {
+			return nil, fmt.Errorf("snapshot 2.1: missing or zero network_limits")
+		}
+		for _, k := range []string{"cpu_instructions", "read_bytes", "write_bytes", "read_entries", "write_entries"} {
+			if _, ok := s.NetworkLimits[k]; !ok {
+				return nil, fmt.Errorf("snapshot 2.1: missing network_limits entry %s", k)
+			}
+		}
 	}
 	return &s, nil
 }
@@ -155,10 +174,10 @@ func quotedList(names []string) string {
 // read_entries/write_entries may be absent (reported as unavailable).
 func checkSchemaVersion(v string) error {
 	switch v {
-	case "1.0", CurrentSchemaVersion:
+	case "1.0", "2.0", "2.1":
 		return nil
 	case "":
 		return fmt.Errorf("%w: missing", ErrUnsupportedSchema)
 	}
-	return fmt.Errorf("%w: %q (this build reads 1.0 and %s)", ErrUnsupportedSchema, v, CurrentSchemaVersion)
+	return fmt.Errorf("%w: %q (this build reads 1.0, 2.0 and %s)", ErrUnsupportedSchema, v, CurrentSchemaVersion)
 }
