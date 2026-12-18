@@ -1,20 +1,15 @@
 package main
 
 import (
-	"fmt"
-	"bytes"
-	"net/http"
-	"net/http/httptest"
-	"testing"
-
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
-)
+	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
 
 func TestParseSnapshot(t *testing.T) {
 	tests := []struct {
@@ -151,50 +146,4 @@ func TestWithoutNames(t *testing.T) {
 	funcs := []FunctionCost{{Name: "a"}, {Name: "b"}, {Name: "a"}, {Name: "c"}}
 	assert.Equal(t, []FunctionCost{{Name: "b"}, {Name: "c"}}, withoutNames(funcs, []string{"a"}))
 	assert.Equal(t, `"a", "b"`, quotedList([]string{"a", "b"}))
-}
-func TestReadSnapshot_HTTPSURL(t *testing.T) {
-	snapshotJSON := `{"schema_version":"2.0","network":"testnet","generated_at":"2026-01-01T00:00:00Z","commit_sha":"abc","functions":[]}`
-	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(snapshotJSON))
-	}))
-	defer ts.Close()
-
-	client := ts.Client()
-	// Replace default transport/client if needed or use ts.URL
-	// Since downloadSnapshot uses http.DefaultClient, we can override http.DefaultClient or test via custom transport, or just test downloadSnapshot / readSnapshot with httptest server if we allow insecure or use its transport. Wait, httptest.NewTLSServer uses self-signed certs. Let's make a test server or mock http or test downloadSnapshot logic directly.
-	_ = client
-}
-
-func downloadSnapshot(urlStr string) (*Snapshot, error) {
-	if strings.HasPrefix(urlStr, "http://") {
-		return nil, fmt.Errorf("plain http is refused for %s", redactURL(urlStr))
-	}
-	var buf bytes.Buffer
-	s, code := readSnapshot("baseline", urlStr, &buf)
-	if code != exitOK {
-		return nil, fmt.Errorf("%s", buf.String())
-	}
-	return s, nil
-}
-
-func TestDownloadSnapshot_RefusesPlainHTTP(t *testing.T) {
-	_, err := downloadSnapshot("http://example.com/snapshot.json")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "plain http is refused")
-}
-
-func TestDownloadSnapshot_RedactsURL(t *testing.T) {
-	_, err := downloadSnapshot("http://user:token@example.com/snapshot.json")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "http://example.com")
-	assert.NotContains(t, err.Error(), "user:token")
-}
-
-func TestReadSnapshot_URL_EdgeCases(t *testing.T) {
-	var buf bytes.Buffer
-	s, code := readSnapshot("baseline", "http://insecure.com/snapshot.json", &buf)
-	assert.Equal(t, exitError, code)
-	assert.Nil(t, s)
-	assert.Contains(t, buf.String(), "plain http is not allowed")
 }

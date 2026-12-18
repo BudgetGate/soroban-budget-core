@@ -29,6 +29,7 @@ const (
 const (
 	defaultRPCURL = "https://soroban-testnet.stellar.org"
 	rpcURLEnv     = "SOROBAN_RPC_URL"
+	maxRPCBytes   = 10 << 20 // 10 MB limit for downloaded snapshots/RPC responses
 )
 
 // version is the release this binary was built from. The release workflow sets it at link time
@@ -72,7 +73,7 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	// from SOROBAN_RPC_URL may carry an API token.
 	o.rpcURL = fs.String("rpc-url", "", "Soroban RPC URL (default: $"+rpcURLEnv+" if set, else "+defaultRPCURL+").")
 	o.outputJSON = fs.String("output-json", "", "Write the new snapshot to this file.")
-	o.commitSHA = fs.String("commit-sha", "", "Commit of the contract code being measured, recorded in the snapshot (fixture runs). Use 'auto' to detect from Git.")
+	o.commitSHA = fs.String("commit-sha", "", "Commit of the contract code being measured, recorded in the snapshot (fixture runs).")
 	o.maxDeltaPct = fs.Float64("max-delta-pct", 10.0, "Regression when a metric rises by more than this percentage.")
 	o.capWarningPct = fs.Float64("cap-warning-pct", 80.0, "Warn when a metric exceeds this percentage of its network cap. At 0, a --new run needs no network.")
 	o.failOnCapWarning = fs.Bool("fail-on-cap-warning", false, "Exit 1 when any metric has a cap warning. Needs --cap-warning-pct above 0.")
@@ -345,21 +346,12 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 			funcs = append(funcs, fc)
 		}
 
-		resolvedCommitSHA := *commitSHA
-		if resolvedCommitSHA == "auto" {
-			sha, err := detectGitCommit(stderr)
-			if err != nil {
-				return exitError
-			}
-			resolvedCommitSHA = sha
-		}
-
 		// A fixture run always reads the network caps, so the network is known here.
 		newSnapshot = &Snapshot{
 			SchemaVersion: CurrentSchemaVersion,
 			Network:       networkName(caps.Passphrase),
 			GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
-			CommitSHA:     resolvedCommitSHA,
+			CommitSHA:     *commitSHA,
 			Functions:     funcs,
 		}
 
