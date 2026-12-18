@@ -42,8 +42,13 @@ type SimulateTransactionResponse struct {
 		MinResourceFee  string `json:"minResourceFee"`
 		// LatestLedger is the ledger the simulation ran against.
 		LatestLedger int64 `json:"latestLedger"`
+		// StateChanges lists the ledger entries the call would change. Servers leave it out when
+		// there are none, and older ones do not have it.
+		StateChanges []stateChange `json:"stateChanges"`
 		// Error is set when the simulation itself failed (e.g. a contract panic).
 		Error string `json:"error"`
+		// Events are diagnostic events (base64 DiagnosticEvent XDR); also sent with a failure.
+		Events []string `json:"events"`
 	} `json:"result,omitempty"`
 	Error *rpcError `json:"error,omitempty"`
 }
@@ -85,13 +90,20 @@ const requestID = 1
 func postJSONRPC(ctx context.Context, rpcURL, method string, params interface{}) ([]byte, error) {
 	body, err := postRaw(ctx, rpcURL, method, params)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", method, err)
+		return nil, &unusableRPCError{fmt.Errorf("%s: %w", method, err)}
 	}
 	if err := checkEnvelope(body); err != nil {
-		return nil, fmt.Errorf("%s: unusable response from %s: %w", method, rpcHost(rpcURL), err)
+		return nil, &unusableRPCError{fmt.Errorf("%s: unusable response from %s: %w", method, rpcHost(rpcURL), err)}
 	}
 	return body, nil
 }
+
+// unusableRPCError marks an error where the RPC gave no JSON-RPC answer at all (no connection, an
+// HTTP error, a proxy's page), as opposed to answering that the request failed.
+type unusableRPCError struct{ err error }
+
+func (e *unusableRPCError) Error() string { return e.err.Error() }
+func (e *unusableRPCError) Unwrap() error { return e.err }
 
 // rpcHost returns the host of an RPC URL, for messages.
 func rpcHost(raw string) string {
@@ -222,7 +234,7 @@ func simulateTransaction(ctx context.Context, rpcURL string, txXDR string, leewa
 	}
 
 	if simResp.Result.Error != "" {
-		return nil, fmt.Errorf("simulation failed: %s", simResp.Result.Error)
+		return nil, &simulationError{Message: simResp.Result.Error, Events: simResp.Result.Events}
 	}
 
 	// Fields core relies on must be present: a missing one would otherwise count as zero.
