@@ -74,3 +74,5 @@ The fixture JSON file contains an array of inputs for simulation:
 - `fixture_id`: A unique identifier for this fixture item.
 - `xdr`: The base64-encoded XDR of the transaction envelope.
 - `execute` (optional): `true` (the default) or `false`, as a JSON boolean. With `--execute`, an entry with `"execute": false` is still measured and written to the snapshot, but its call is not submitted; the execution table shows it as `NOT RUN` with the reason (`the fixture entry sets "execute": false`). Use it for a call that cannot run twice, or that would change the state later calls depend on. Without `--execute` the field has no effect. Any other value (a string, a number, `null`) is rejected with exit code `2` and a message naming the entry, whether or not `--execute` is set. If every entry opts out, core warns on stderr that nothing was executed. The snapshot does not record the field. The command line can narrow the same set from the other side: `--execute-only <name>` (repeatable) submits only the named calls.
+
+For step-by-step guides and examples on building fixtures for different contract interaction patterns, see the [Fixture Cookbook](COOKBOOK.md).

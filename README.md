@@ -14,7 +14,7 @@
 
 `soroban-budget-core` is the Go CLI at the heart of Budget Gate. It simulates Soroban contract calls with the RPC method `simulateTransaction`, compares the measured resource cost against a baseline snapshot, and prints a Markdown report.
 
-**Documentation:** [budgetgate.github.io/docs](https://budgetgate.github.io/docs/core/). This README covers building and running core; the docs site explains how the numbers are measured.
+**Documentation:** [budgetgate.github.io/docs](https://budgetgate.github.io/docs/core/) · [Fixture Cookbook](COOKBOOK.md). This README covers building and running core; the docs site explains how the numbers are measured.
 
 > **Status:** early-stage. Not audited and not production-ready. Latest release: [v0.2.5](https://github.com/BudgetGate/soroban-budget-core/releases/tag/v0.2.5) (Linux, macOS and Windows; x86-64 and arm64).
 
@@ -115,6 +115,16 @@ Ensure you have [Go](https://golang.org/dl/) 1.26.12 or later installed (`go.mod
 git clone https://github.com/BudgetGate/soroban-budget-core.git
 cd soroban-budget-core
 go build -o budget-core .
+```
+
+### Use the container image
+
+Pre-built multi-architecture container images (`linux/amd64` and `linux/arm64`) are published to GitHub Container Registry with each release (`ghcr.io/budgetgate/soroban-budget-core`). The image runs as a non-root user and contains the statically compiled binary and CA certificates.
+
+To run core using the container image with your local directory mounted (for example, to compare snapshots or run fixtures stored in your repository):
+
+```bash
+docker run --rm -v "$(pwd):/data" ghcr.io/budgetgate/soroban-budget-core:latest --baseline /data/baseline.json --fixture /data/fixture.json --output-json /data/snapshot.json
 ```
 
 ## 🛠️ Usage
