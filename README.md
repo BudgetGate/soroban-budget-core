@@ -297,3 +297,5 @@ Questions and ideas: [GitHub Discussions](https://github.com/BudgetGate/soroban-
 ## 🔒 Security
 
 Report vulnerabilities privately; see [`SECURITY.md`](./SECURITY.md).
+
+See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for a list of error messages and how to fix them.

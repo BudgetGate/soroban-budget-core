@@ -4,10 +4,10 @@ Exit code `2` indicates a usage or runtime error. Below are common messages and 
 
 ### Usage Errors
 
-- `"baseline" is required`: You did not provide the required `--baseline` flag. (Reproduced)
+- `baseline is required`: You did not provide the required `--baseline` flag. (Reproduced)
 - `negative thresholds`: You provided a negative value for a threshold flag. (Reproduced)
-- `"--inclusion-fee" and "--max-total-fee" without "--execute"`: These flags require `--execute` to be set. (Reproduced)
-- `"--execute-only" without "--execute"`: You named functions to execute but did not provide the `--execute` flag. (Reproduced)
+- `--inclusion-fee and --max-total-fee without --execute`: These flags require `--execute` to be set. (Reproduced)
+- `--execute-only without --execute`: You named functions to execute but did not provide the `--execute` flag. (Reproduced)
 
 ### Runtime Errors
 
