@@ -172,6 +172,22 @@ func TestCompareSnapshots(t *testing.T) {
 	}
 }
 
+func TestFormatDiffs_EscapesMentionsAndLinks(t *testing.T) {
+	results := []DiffResult{
+		{FunctionName: "@someone", Metric: "CPUInstructions", BaselineValue: 100, NewValue: 150, AbsoluteCapPct: 10, HasCap: true},
+		{FunctionName: "@org/team", Metric: "CPUInstructions", BaselineValue: 100, NewValue: 150, AbsoluteCapPct: 10, HasCap: true},
+		{FunctionName: "#123", Metric: "CPUInstructions", BaselineValue: 100, NewValue: 150, AbsoluteCapPct: 10, HasCap: true},
+		{FunctionName: "GH-123", Metric: "CPUInstructions", BaselineValue: 100, NewValue: 150, AbsoluteCapPct: 10, HasCap: true},
+		{FunctionName: "https://example.com", Metric: "CPUInstructions", BaselineValue: 100, NewValue: 150, AbsoluteCapPct: 10, HasCap: true},
+	}
+	report := FormatDiffs(results)
+	assert.Contains(t, report, "&#64;someone")
+	assert.Contains(t, report, "&#64;org/team")
+	assert.Contains(t, report, "&#35;123")
+	assert.Contains(t, report, "&#71;H-123")
+	assert.Contains(t, report, "https&#58;//void.example.com")
+}
+
 func TestFormatDiffs(t *testing.T) {
 	tests := []struct {
 		name string
