@@ -261,7 +261,7 @@ A row turns `❌ REGRESSION` when a metric breaks its percentage or absolute lim
 
 ### Exit codes
 
-See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for a list of error messages and how to fix them.
+See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for a complete list of error messages and how to fix them.
 
 | Code | Meaning |
 |------|---------|
