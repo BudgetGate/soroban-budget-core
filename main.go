@@ -28,6 +28,7 @@ const (
 const (
 	defaultRPCURL = "https://soroban-testnet.stellar.org"
 	rpcURLEnv     = "SOROBAN_RPC_URL"
+	asciiEnv      = "BUDGET_GATE_ASCII"
 )
 
 // version is the release this binary was built from. The release workflow sets it at link time
@@ -52,12 +53,14 @@ func envOrDefault(key, fallback string) string {
 // options holds the value of every flag of one run.
 type options struct {
 	baseline, newPath, fixture, rpcURL, outputJSON, commitSHA, explorerURL *string
-	maxDeltaPct, capWarningPct                                             *float64
-	failOnCapWarning, showVersion, verbose, execute                        *bool
+	maxDeltaPct, warnDeltaPct, improvementPct, capWarningPct               *float64
+	failOnCapWarning, failOnWarning, showVersion, verbose, execute, ascii  *bool
 	executeTimeout                                                         *time.Duration
 	inclusionFee, maxTotalFee                                              *int64
 	executeOnly                                                            *stringList
 	maxIncrease                                                            map[string]*int64
+	warnIncrease                                                           map[string]*int64
+	minDecrease                                                            map[string]*int64
 }
 
 // newFlagSet defines every flag. The usage text of each flag is what --help prints (see help.go).
@@ -73,8 +76,12 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	o.outputJSON = fs.String("output-json", "", "Write the new snapshot to this file.")
 	o.commitSHA = fs.String("commit-sha", "", "Commit of the contract code being measured, recorded in the snapshot (fixture runs).")
 	o.maxDeltaPct = fs.Float64("max-delta-pct", 10.0, "Regression when a metric rises by more than this percentage.")
+	o.warnDeltaPct = fs.Float64("warn-delta-pct", 0, "Warning when a metric rises by more than this percentage, below the regression limit. At 0, off.")
+	o.improvementPct = fs.Float64("improvement-pct", 5.0, "Improved when a metric falls by at least this percentage. At 0, only the absolute decrease flags count.")
 	o.capWarningPct = fs.Float64("cap-warning-pct", 80.0, "Warn when a metric exceeds this percentage of its network cap. At 0, a --new run needs no network.")
 	o.failOnCapWarning = fs.Bool("fail-on-cap-warning", false, "Exit 1 when any metric has a cap warning. Needs --cap-warning-pct above 0.")
+	o.failOnWarning = fs.Bool("fail-on-warning", false, "Exit 1 when any metric has a warning (not a cap warning; see --fail-on-cap-warning).")
+	o.ascii = fs.Bool("ascii", false, "Print statuses as plain words without emoji, and align the report columns. Also enabled by $"+asciiEnv+"; the flag wins.")
 	o.showVersion = fs.Bool("version", false, "Print the version and exit.")
 	o.verbose = fs.Bool("verbose", false, "With --version: also print the Go version, platform and commit, for bug reports.")
 	o.execute = fs.Bool("execute", false, "After measuring, submit each fixture call signed with $"+secretKeyEnv+" and exit 1 if one fails. Changes ledger state; refuses the public network.")
@@ -90,6 +97,20 @@ func newFlagSet() (*flag.FlagSet, *options) {
 		"WriteBytes":      fs.Int64("max-write-bytes-increase", 0, "Regression when write bytes rise by more than this."),
 		"ReadEntries":     fs.Int64("max-read-entries-increase", 0, "Regression when read entries rise by more than this."),
 		"WriteEntries":    fs.Int64("max-write-entries-increase", 0, "Regression when write entries rise by more than this."),
+	}
+	o.warnIncrease = map[string]*int64{
+		"CPUInstructions": fs.Int64("warn-cpu-increase", 0, "Warning when CPU instructions rise by more than this, below the regression limit."),
+		"ReadBytes":       fs.Int64("warn-read-bytes-increase", 0, "Warning when read bytes rise by more than this, below the regression limit."),
+		"WriteBytes":      fs.Int64("warn-write-bytes-increase", 0, "Warning when write bytes rise by more than this, below the regression limit."),
+		"ReadEntries":     fs.Int64("warn-read-entries-increase", 0, "Warning when read entries rise by more than this, below the regression limit."),
+		"WriteEntries":    fs.Int64("warn-write-entries-increase", 0, "Warning when write entries rise by more than this, below the regression limit."),
+	}
+	o.minDecrease = map[string]*int64{
+		"CPUInstructions": fs.Int64("min-cpu-decrease", 0, "Improved when CPU instructions fall by at least this many."),
+		"ReadBytes":       fs.Int64("min-read-bytes-decrease", 0, "Improved when read bytes fall by at least this many."),
+		"WriteBytes":      fs.Int64("min-write-bytes-decrease", 0, "Improved when write bytes fall by at least this many."),
+		"ReadEntries":     fs.Int64("min-read-entries-decrease", 0, "Improved when read entries fall by at least this many."),
+		"WriteEntries":    fs.Int64("min-write-entries-decrease", 0, "Improved when write entries fall by at least this many."),
 	}
 	return fs, o
 }
@@ -128,9 +149,25 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	}
 	baselinePath, newPath, fixturePath, rpcURL := o.baseline, o.newPath, o.fixture, o.rpcURL
 	outputJSON, commitSHA := o.outputJSON, o.commitSHA
-	maxDeltaPct, capWarningPct := o.maxDeltaPct, o.capWarningPct
-	failOnCapWarning, showVersion, execute := o.failOnCapWarning, o.showVersion, o.execute
-	maxIncrease := o.maxIncrease
+	maxDeltaPct, warnDeltaPct, improvementPct, capWarningPct := o.maxDeltaPct, o.warnDeltaPct, o.improvementPct, o.capWarningPct
+	failOnCapWarning, failOnWarning, showVersion, execute := o.failOnCapWarning, o.failOnWarning, o.showVersion, o.execute
+	maxIncrease, warnIncrease, minDecrease := o.maxIncrease, o.warnIncrease, o.minDecrease
+	// --ascii wins over BUDGET_GATE_ASCII; the flag is checked with Visit so an explicit
+	// --ascii=false turns the environment setting off.
+	asciiFlagSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "ascii" {
+			asciiFlagSet = true
+		}
+	})
+	ascii := *o.ascii
+	if !asciiFlagSet {
+		ascii = envEnabled(os.Getenv(asciiEnv))
+	}
+	if ascii {
+		stdout = asciiWriter{stdout}
+		stderr = asciiWriter{stderr}
+	}
 	inclusionFee, maxTotalFee, verbose, executeOnly := o.inclusionFee, o.maxTotalFee, o.verbose, *o.executeOnly
 	if *rpcURL == "" {
 		*rpcURL = envOrDefault(rpcURLEnv, defaultRPCURL)
@@ -151,22 +188,45 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	// Every problem with the options is collected and printed together, so fixing one does not
 	// reveal the next.
 	var problems []string
-	thresholds := Thresholds{MaxDeltaPct: *maxDeltaPct, CapWarningPct: *capWarningPct, MaxIncrease: map[string]int64{}}
+	thresholds := Thresholds{
+		MaxDeltaPct: *maxDeltaPct, WarnDeltaPct: *warnDeltaPct, ImprovementPct: *improvementPct,
+		CapWarningPct: *capWarningPct, MaxIncrease: map[string]int64{}, WarnIncrease: map[string]int64{}, MinDecrease: map[string]int64{},
+	}
 	// flag accepts NaN and Inf. Every comparison with NaN is false, so it would pass validation
 	// and then silently never report a regression.
-	for _, v := range []float64{*maxDeltaPct, *capWarningPct} {
+	for _, v := range []float64{*maxDeltaPct, *warnDeltaPct, *improvementPct, *capWarningPct} {
 		if math.IsNaN(v) || math.IsInf(v, 0) {
 			problems = append(problems, "Thresholds must be finite numbers (use 0 to disable a check).")
 			break
 		}
 	}
-	negative := *maxDeltaPct < 0 || *capWarningPct < 0
+	negative := *maxDeltaPct < 0 || *warnDeltaPct < 0 || *improvementPct < 0 || *capWarningPct < 0
 	for metric, v := range maxIncrease {
 		negative = negative || *v < 0
 		thresholds.MaxIncrease[metric] = *v
 	}
+	for metric, v := range warnIncrease {
+		negative = negative || *v < 0
+		thresholds.WarnIncrease[metric] = *v
+	}
+	for metric, v := range minDecrease {
+		negative = negative || *v < 0
+		thresholds.MinDecrease[metric] = *v
+	}
 	if negative {
 		problems = append(problems, "Thresholds must not be negative.")
+	}
+	if *warnDeltaPct > 0 && *maxDeltaPct > 0 && *warnDeltaPct >= *maxDeltaPct {
+		problems = append(problems, "--warn-delta-pct must be below --max-delta-pct; at or above it a warning can never show.")
+	}
+	metricFlagSuffixes := map[string]string{
+		"CPUInstructions": "cpu", "ReadBytes": "read-bytes", "WriteBytes": "write-bytes",
+		"ReadEntries": "read-entries", "WriteEntries": "write-entries",
+	}
+	for metric, suffix := range metricFlagSuffixes {
+		if w, m := thresholds.WarnIncrease[metric], thresholds.MaxIncrease[metric]; w > 0 && m > 0 && w >= m {
+			problems = append(problems, fmt.Sprintf("--warn-%s-increase must be below --max-%s-increase; at or above it a warning can never show.", suffix, suffix))
+		}
 	}
 	feeFlags := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { feeFlags[f.Name] = true })
@@ -291,6 +351,10 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 			fmt.Fprintf(stderr, "Error decoding fixture JSON: %v\n", err)
 			return exitError
 		}
+		if err := validateFixtureFields(fixtures); err != nil {
+			fmt.Fprintln(stderr, err)
+			return exitError
+		}
 		if dups := duplicateNames(fixtures, func(f FixtureEntry) string { return f.Name }); len(dups) > 0 {
 			fmt.Fprintf(stderr, "Fixture has more than one entry named %s; each name must be unique, since the baseline is matched by name.\n", quotedList(dups))
 			return exitError
@@ -399,9 +463,21 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 
 	results := CompareSnapshots(baseline, newSnapshot, thresholds)
 
-	markdown := FormatDiffs(results)
+	markdown := FormatDiffsMode(results, ascii)
 	fmt.Fprint(stdout, markdown)
 	fmt.Fprint(stdout, networkNote)
+	regressed := false
+	warnCount := 0
+	for _, d := range results {
+		regressed = regressed || d.Regression
+		if d.Warning {
+			warnCount++
+		}
+	}
+	improved := improvedFunctions(results)
+	if improved > 0 && !regressed {
+		fmt.Fprint(stdout, baselineUpdateHint(*baselinePath, *newPath, *fixturePath))
+	}
 	if caps.Limits != nil {
 		fmt.Fprintf(stdout, "\n%% of Cap uses the network's per-transaction limits at protocol %d, ledger %d.\n", caps.ProtocolVersion, caps.Ledger)
 		if line := server.Version.Line(); line != "" {
@@ -413,10 +489,16 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	}
 	execFailed := false
 	if executor != nil {
-		fmt.Fprint(stdout, FormatExecutions(newSnapshot.Network, *o.explorerURL, execResults))
+		fmt.Fprint(stdout, FormatExecutionsMode(newSnapshot.Network, *o.explorerURL, execResults, ascii))
 		for _, r := range execResults {
 			execFailed = execFailed || r.Failed()
 		}
+	}
+	if improved > 0 {
+		fmt.Fprintf(stderr, "Improved: %d function(s).\n", improved)
+	}
+	if warnCount > 0 {
+		fmt.Fprintf(stderr, "Warning: %d metric(s) rose above the warning limit.\n", warnCount)
 	}
 
 	// A snapshot that was asked for but not written fails the run, even after a regression: a
@@ -446,7 +528,32 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		fmt.Fprintf(stderr, "Failing: %d cap warning(s) and --fail-on-cap-warning is set.\n", capWarnings)
 		return exitRegression
 	}
+	if *failOnWarning && warnCount > 0 {
+		fmt.Fprintf(stderr, "Failing: %d warning(s) and --fail-on-warning is set.\n", warnCount)
+		return exitRegression
+	}
 	return exitOK
+}
+
+// envEnabled reports whether an environment variable's value turns an option on. Only 1, true,
+// yes and on turn it on; unset, empty, 0, false, no and off leave it off.
+func envEnabled(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
+// baselineUpdateHint suggests the command that saves this run's snapshot over the baseline, so
+// an improvement is protected by the next run. It is only text: core never changes a file here.
+func baselineUpdateHint(baselinePath, newPath, fixturePath string) string {
+	input := "--new " + escapeCell(newPath)
+	if fixturePath != "" {
+		input = "--fixture " + escapeCell(fixturePath)
+	}
+	return fmt.Sprintf("\nFunctions improved and none got worse. Update the baseline to keep the gain (this run does not change any file):\n\n`budget-core --baseline %s %s --output-json %s`\n",
+		escapeCell(baselinePath), input, escapeCell(baselinePath))
 }
 
 // reportSubmitted prints the full hash of every call that was submitted, so a run that stopped

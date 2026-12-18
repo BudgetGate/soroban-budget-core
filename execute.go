@@ -506,29 +506,49 @@ func loadSecretKey(getenv func(string) string) (*keypair.Full, error) {
 // explorer, when not empty, replaces the built-in choice. Read as plain text, the link is the
 // short hash in brackets followed by its address. Every submitted call's full hash is also on stderr.
 func FormatExecutions(network, explorer string, results []ExecResult) string {
+	return FormatExecutionsMode(network, explorer, results, false)
+}
+
+// FormatExecutionsMode renders the execution table. With ascii true it uses the plain status
+// words, ASCII-only text and padded columns (see FormatDiffsMode).
+func FormatExecutionsMode(network, explorer string, results []ExecResult, ascii bool) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "\nExecuted on %s after measuring, in fixture order:\n\n", escapeCell(network))
-	b.WriteString("| Function | Execution |\n")
-	b.WriteString("|----------|-----------|\n")
+	fmt.Fprintf(&b, "\nExecuted on %s after measuring, in fixture order:\n\n", tableCell(network, ascii))
 	failed := false
+	rows := make([][]string, 0, len(results))
 	for _, r := range results {
 		// Transaction hashes are hex from the RPC; the host's message and addresses are escaped.
 		var cell string
 		switch {
 		case r.Ran:
-			cell = fmt.Sprintf("✅ RAN: %s (tx %s)%s", escapeCell(truncate(cmp.Or(r.Status, "SUCCESS"), 40)), txRef(network, explorer, r.TxHash), feeText(r))
+			cell = fmt.Sprintf("%s: %s (tx %s)%s", statusRan.render(ascii), escapeCell(truncateFor(cmp.Or(r.Status, "SUCCESS"), 40, ascii)), txRef(network, explorer, r.TxHash), feeText(r))
 		case r.Failed():
 			failed = true
-			cell = fmt.Sprintf("❌ FAILED: %s (tx %s)%s", escapeCell(truncate(r.Failure, 300)), txRef(network, explorer, r.TxHash), feeText(r))
+			cell = fmt.Sprintf("%s: %s (tx %s)%s", statusFailed.render(ascii), escapeCell(truncateFor(r.Failure, 300, ascii)), txRef(network, explorer, r.TxHash), feeText(r))
 		default:
-			cell = "➖ NOT RUN: " + escapeCell(r.NotRun)
+			cell = statusNotRun.render(ascii) + ": " + escapeCell(r.NotRun)
 		}
-		fmt.Fprintf(&b, "| %s | %s |\n", escapeCell(r.Name), cell)
+		if ascii {
+			cell = asciiEscape(cell)
+		}
+		rows = append(rows, []string{tableCell(r.Name, ascii), cell})
 	}
+	b.WriteString(renderTable([]string{"Function", "Execution"}, rows, "|----------|-----------|\n", ascii))
 	if failed {
 		b.WriteString("\nA call that simulates but fails when it runs usually has a footprint or resource estimate that is wrong for the ledger state it runs on.\n")
 	}
 	return b.String()
+}
+
+// truncateFor is truncate with a plain "..." suffix in ASCII mode instead of the ellipsis rune.
+func truncateFor(s string, maxRunes int, ascii bool) string {
+	if r := []rune(s); len(r) > maxRunes {
+		if ascii {
+			return string(r[:maxRunes]) + "..."
+		}
+		return string(r[:maxRunes]) + "…"
+	}
+	return s
 }
 
 // feeText states the fee the network charged next to the highest fee offered, in whole stroops.

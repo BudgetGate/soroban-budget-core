@@ -27,12 +27,14 @@ func helpGroups() []helpGroup {
 	return []helpGroup{
 		{"Inputs", []helpFlag{{"baseline", "file"}, {"new", "file"}, {"fixture", "file"}, {"commit-sha", "sha"}}},
 		{"Thresholds (0 disables a check)", []helpFlag{
-			{"max-delta-pct", "pct"}, {"max-cpu-increase", "n"}, {"max-read-bytes-increase", "n"},
-			{"max-write-bytes-increase", "n"}, {"max-read-entries-increase", "n"}, {"max-write-entries-increase", "n"},
-			{"cap-warning-pct", "pct"}, {"fail-on-cap-warning", ""},
+			{"max-delta-pct", "pct"}, {"warn-delta-pct", "pct"}, {"improvement-pct", "pct"},
+			{"max-cpu-increase", "n"}, {"max-read-bytes-increase", "n"}, {"max-write-bytes-increase", "n"}, {"max-read-entries-increase", "n"}, {"max-write-entries-increase", "n"},
+			{"warn-cpu-increase", "n"}, {"warn-read-bytes-increase", "n"}, {"warn-write-bytes-increase", "n"}, {"warn-read-entries-increase", "n"}, {"warn-write-entries-increase", "n"},
+			{"min-cpu-decrease", "n"}, {"min-read-bytes-decrease", "n"}, {"min-write-bytes-decrease", "n"}, {"min-read-entries-decrease", "n"}, {"min-write-entries-decrease", "n"},
+			{"cap-warning-pct", "pct"}, {"fail-on-cap-warning", ""}, {"fail-on-warning", ""},
 		}},
 		{"Network", []helpFlag{{"rpc-url", "url"}}},
-		{"Output", []helpFlag{{"output-json", "file"}}},
+		{"Output", []helpFlag{{"output-json", "file"}, {"ascii", ""}}},
 		{"Execution (changes ledger state; needs --fixture)", []helpFlag{{"execute", ""}, {"execute-only", "name"}, {"execute-timeout", "duration"}, {"inclusion-fee", "stroops"}, {"max-total-fee", "stroops"}, {"explorer-url", "url"}}},
 		{"Other", []helpFlag{{"version", ""}, {"verbose", ""}}},
 	}
@@ -65,7 +67,8 @@ const helpEnv = `Environment:
                           (default https://soroban-testnet.stellar.org).
                           May contain an API key; it is never printed.
   BUDGET_GATE_SECRET_KEY  Secret key (S...) that --execute signs with. Read only
-                          from the environment; never printed.`
+                          from the environment; never printed.
+  BUDGET_GATE_ASCII       Set to 1 to turn on --ascii; the flag wins when given.`
 
 // writeHelp prints the help text: description, examples, grouped flags, exit codes, environment.
 // Each flag's description comes from the flag itself, so the text cannot drift from the code.
