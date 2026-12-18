@@ -138,7 +138,7 @@ func TestRunExitCodes(t *testing.T) {
 			case tt.want == exitError:
 				assert.Empty(t, stdout.String())
 			default:
-				assert.True(t, strings.HasPrefix(stdout.String(), "| Function | Metric |"), "stdout: %q", stdout.String())
+				assert.True(t, strings.HasPrefix(stdout.String(), "**Baseline:**"), "stdout: %q", stdout.String())
 			}
 		})
 	}
@@ -383,7 +383,7 @@ func TestRunOutputJSON(t *testing.T) {
 			assert.Equal(t, tt.want, got, "stderr: %s", stderr.String())
 			assert.Contains(t, stderr.String(), tt.wantStderr)
 			// The report is printed before the snapshot is written, so it is there either way.
-			assert.True(t, strings.HasPrefix(stdout.String(), "| Function | Metric |"), "stdout: %q", stdout.String())
+			assert.True(t, strings.HasPrefix(stdout.String(), "**Baseline:**"), "stdout: %q", stdout.String())
 			if tt.want != exitOK {
 				return
 			}

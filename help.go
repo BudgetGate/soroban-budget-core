@@ -30,9 +30,10 @@ func helpGroups() []helpGroup {
 			{"max-delta-pct", "pct"}, {"max-cpu-increase", "n"}, {"max-read-bytes-increase", "n"},
 			{"max-write-bytes-increase", "n"}, {"max-read-entries-increase", "n"}, {"max-write-entries-increase", "n"},
 			{"cap-warning-pct", "pct"}, {"fail-on-cap-warning", ""},
+			{"fail-on-removed", ""}, {"allow-removed", "name"},
 		}},
-		{"Network", []helpFlag{{"rpc-url", "url"}}},
-		{"Output", []helpFlag{{"output-json", "file"}}},
+		{"Network", []helpFlag{{"rpc-url", "url"}, {"user-agent-suffix", "token"}}},
+		{"Output", []helpFlag{{"output-json", "file"}, {"full-table", ""}}},
 		{"Execution (changes ledger state; needs --fixture)", []helpFlag{{"execute", ""}, {"execute-only", "name"}, {"execute-timeout", "duration"}, {"inclusion-fee", "stroops"}, {"max-total-fee", "stroops"}, {"explorer-url", "url"}}},
 		{"Other", []helpFlag{{"version", ""}, {"verbose", ""}}},
 	}

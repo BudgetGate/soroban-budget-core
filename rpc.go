@@ -78,6 +78,50 @@ func hideURL(err error) error {
 // requestID is the id of every request core sends; a response must carry it back.
 const requestID = 1
 
+// projectURL is the repository URL sent in the User-Agent, so providers can tell this tool from
+// other scripts and contact the project.
+const projectURL = "https://github.com/BudgetGate/soroban-budget-core"
+
+// defaultUserAgent identifies core to RPC providers. It carries nothing about the user,
+// repository or machine.
+func defaultUserAgent() string {
+	return "soroban-budget-core/" + currentVersion() + " (+" + projectURL + ")"
+}
+
+type userAgentSuffixKey struct{}
+
+// withUserAgentSuffix stores an optional short suffix for the User-Agent in ctx.
+func withUserAgentSuffix(ctx context.Context, suffix string) context.Context {
+	return context.WithValue(ctx, userAgentSuffixKey{}, suffix)
+}
+
+// userAgent returns the User-Agent for a request, with the optional suffix added as one token.
+func userAgent(ctx context.Context) string {
+	ua := defaultUserAgent()
+	if suffix, _ := ctx.Value(userAgentSuffixKey{}).(string); suffix != "" {
+		return ua + " " + suffix
+	}
+	return ua
+}
+
+// validateUserAgentSuffix checks the --user-agent-suffix value. It is one token of letters,
+// digits, '.', '_' or '-', so it cannot contain spaces or header syntax and inject another header.
+func validateUserAgentSuffix(s string) error {
+	if len(s) == 0 || len(s) > 32 {
+		return errors.New("--user-agent-suffix must be 1 to 32 characters of letters, digits, '.', '_' or '-', starting with a letter or digit")
+	}
+	for i, r := range s {
+		ok := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-'
+		if i == 0 {
+			ok = r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'
+		}
+		if !ok {
+			return errors.New("--user-agent-suffix must be 1 to 32 characters of letters, digits, '.', '_' or '-', starting with a letter or digit")
+		}
+	}
+	return nil
+}
+
 // postJSONRPC sends one JSON-RPC request and returns the response body. A non-200 status is an
 // error, and so is a body that does not answer this request (checkEnvelope), so every method
 // core calls gets the same check. Decoding the result, including any JSON-RPC error, is left to
@@ -161,6 +205,7 @@ func postRaw(ctx context.Context, rpcURL, method string, params interface{}) ([]
 		return nil, fmt.Errorf("failed to build request: %w", hideURL(err))
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", userAgent(ctx))
 
 	client := &http.Client{Timeout: rpcTimeout}
 	resp, err := client.Do(req)
