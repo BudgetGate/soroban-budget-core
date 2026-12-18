@@ -74,3 +74,59 @@ The fixture JSON file contains an array of inputs for simulation:
 - `fixture_id`: A unique identifier for this fixture item.
 - `xdr`: The base64-encoded XDR of the transaction envelope.
 - `execute` (optional): `true` (the default) or `false`, as a JSON boolean. With `--execute`, an entry with `"execute": false` is still measured and written to the snapshot, but its call is not submitted; the execution table shows it as `NOT RUN` with the reason (`the fixture entry sets "execute": false`). Use it for a call that cannot run twice, or that would change the state later calls depend on. Without `--execute` the field has no effect. Any other value (a string, a number, `null`) is rejected with exit code `2` and a message naming the entry, whether or not `--execute` is set. If every entry opts out, core warns on stderr that nothing was executed. The snapshot does not record the field. The command line can narrow the same set from the other side: `--execute-only <name>` (repeatable) submits only the named calls.
+
+## Report Schema (Output)
+
+`--output-report-json <path>` writes the diff results as versioned JSON, for tools that would otherwise parse the Markdown table. This is a separate contract from the snapshot schema and has its own `schema_version`.
+
+```json
+{
+  "schema_version": "1.0",
+  "network": "testnet",
+  "protocol_version": 29,
+  "caps_ledger": 5406471,
+  "generated_at": "2026-12-18T12:00:00Z",
+  "rows": [
+    {
+      "function": "bump",
+      "metric": "CPUInstructions",
+      "baseline": 291573,
+      "new": 449005,
+      "delta": 157432,
+      "delta_pct": 53.99,
+      "cap_pct": 0.11225125,
+      "regression": true,
+      "cap_warning": false,
+      "unavailable": false,
+      "added": false,
+      "removed": false
+    }
+  ]
+}
+```
+
+### Fields
+- `schema_version`: Required. The version of this report format (see [Report Versions](#report-versions)).
+- `network`: The network of the new snapshot, from its `network` field. May be `""` when the snapshot has no network metadata.
+- `protocol_version`: The protocol version the network caps were read at. `0` when caps were not read (for example an offline `--new` run with `--cap-warning-pct 0`).
+- `caps_ledger`: The latest ledger when the caps were read. `0` when caps were not read.
+- `generated_at`: When the report was written, RFC 3339 in UTC.
+- `rows`: One object per comparison row, in the same order as the Markdown table.
+- `rows[].function`: The function name.
+- `rows[].metric`: The metric name (`CPUInstructions`, `ReadBytes`, `WriteBytes`, `ReadEntries`, `WriteEntries`), or `""` for a removed function.
+- `rows[].baseline`, `rows[].new`, `rows[].delta`: The baseline value, new value and their difference. `null` on added, removed or unavailable rows, where there is no comparison. `null` means "not known", never `0`.
+- `rows[].delta_pct`: The percentage change. `null` when `baseline` is `0` and the value rose (the Markdown table shows `from 0`), and on added, removed or unavailable rows.
+- `rows[].cap_pct`: The new value as a percentage of its network cap. `null` when the cap was not read (`protocol_version` is then `0`).
+- `rows[].regression`, `rows[].cap_warning`, `rows[].unavailable`, `rows[].added`, `rows[].removed`: Booleans matching the row's status in the Markdown table.
+
+`--execute` results are not part of this version of the format. A run with `--execute` can exit `1` because a call failed on the network even when no row has `regression: true`.
+
+### Report Versions
+
+| Version | Changes |
+|---|---|
+| `1.0` | First version. |
+
+**Reading.** Consumers must check `schema_version` and reject any version they do not support with a clear error. Do not guess at an unknown version's fields.
+
+**Changing the report schema.** Any change to a field's name, type or meaning bumps `schema_version`, updates this file, and states the impact on the Action and the dashboard in the PR description. The snapshot schema (`2.0`) is independent of this one.

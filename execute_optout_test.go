@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -107,7 +108,7 @@ func TestRunExecuteOptOut(t *testing.T) {
 				args = append(args, "--execute")
 			}
 			var stdout, stderr strings.Builder
-			code := run(append(args, tt.args...), &stdout, &stderr)
+			code := run(context.Background(), append(args, tt.args...), &stdout, &stderr)
 			assert.Equal(t, tt.wantCode, code, stderr.String())
 			assert.Len(t, f.sent, tt.wantSent)
 			for _, w := range tt.wantOut {
@@ -136,7 +137,7 @@ func TestRunExecuteNothingExecuted(t *testing.T) {
 	defer ts.Close()
 
 	var stdout, stderr strings.Builder
-	code := run([]string{"--baseline", base, "--rpc-url", ts.URL, "--fixture", fixture, "--execute"}, &stdout, &stderr)
+	code := run(context.Background(), []string{"--baseline", base, "--rpc-url", ts.URL, "--fixture", fixture, "--execute"}, &stdout, &stderr)
 	assert.Equal(t, exitOK, code, stderr.String())
 	assert.Empty(t, f.sent)
 	assert.Contains(t, stderr.String(), "Warning: nothing was executed")

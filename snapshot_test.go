@@ -146,3 +146,9 @@ func TestWithoutNames(t *testing.T) {
 	assert.Equal(t, []FunctionCost{{Name: "b"}, {Name: "c"}}, withoutNames(funcs, []string{"a"}))
 	assert.Equal(t, `"a", "b"`, quotedList([]string{"a", "b"}))
 }
+
+func FuzzSnapshotParse(f *testing.F) {
+	f.Fuzz(func(t *testing.T, s string) {
+		_, _ = ParseSnapshot(strings.NewReader(s))
+	})
+}

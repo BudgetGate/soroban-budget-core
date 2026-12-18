@@ -462,3 +462,9 @@ func TestMeasureResources_LedgerChange(t *testing.T) {
 		})
 	}
 }
+
+func FuzzParseTransactionData(f *testing.F) {
+	f.Fuzz(func(t *testing.T, s string) {
+		_, _ = ParseTransactionData(s)
+	})
+}

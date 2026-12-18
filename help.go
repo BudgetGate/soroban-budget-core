@@ -11,7 +11,7 @@ import (
 const helpWidth = 78
 
 // shortUsage is the line shown after a usage error, with a pointer to the full help.
-const shortUsage = "Usage: budget-core --baseline <file> [--new <file> | --fixture <file>] [options]\nRun budget-core --help for every option, with examples."
+const shortUsage = "Usage: budget-core [--baseline <file>] [options]\n       budget-core [--baseline <file>] --new <file> | --fixture <file>\nRun budget-core --help for every option, with examples."
 
 // helpFlag is a flag as --help lists it: its name and the placeholder shown for its value.
 type helpFlag struct{ name, value string }
@@ -32,7 +32,7 @@ func helpGroups() []helpGroup {
 			{"cap-warning-pct", "pct"}, {"fail-on-cap-warning", ""},
 		}},
 		{"Network", []helpFlag{{"rpc-url", "url"}}},
-		{"Output", []helpFlag{{"output-json", "file"}}},
+		{"Output", []helpFlag{{"output-json", "file"}, {"output-report-json", "file"}}},
 		{"Execution (changes ledger state; needs --fixture)", []helpFlag{{"execute", ""}, {"execute-only", "name"}, {"execute-timeout", "duration"}, {"inclusion-fee", "stroops"}, {"max-total-fee", "stroops"}, {"explorer-url", "url"}}},
 		{"Other", []helpFlag{{"version", ""}, {"verbose", ""}}},
 	}
@@ -70,7 +70,7 @@ const helpEnv = `Environment:
 // writeHelp prints the help text: description, examples, grouped flags, exit codes, environment.
 // Each flag's description comes from the flag itself, so the text cannot drift from the code.
 func writeHelp(w io.Writer, fs *flag.FlagSet) {
-	fmt.Fprintf(w, "%s\n\nUsage: budget-core --baseline <file> [--new <file> | --fixture <file>] [options]\n\n%s\n", helpIntro, helpExamples)
+	fmt.Fprintf(w, "%s\n\nUsage: budget-core [--baseline <file>] [options]\n       budget-core [--baseline <file>] --new <file> | --fixture <file>\n\n%s\n", helpIntro, helpExamples)
 	for _, g := range helpGroups() {
 		fmt.Fprintf(w, "\n%s:\n", g.title)
 		for _, hf := range g.flags {
