@@ -33,8 +33,8 @@ func helpGroups() []helpGroup {
 		}},
 		{"Network", []helpFlag{{"rpc-url", "url"}}},
 		{"Output", []helpFlag{{"output-json", "file"}}},
-		{"Execution (changes ledger state; needs --fixture)", []helpFlag{{"execute", ""}, {"execute-timeout", "duration"}, {"explorer-url", "url"}}},
-		{"Other", []helpFlag{{"version", ""}}},
+		{"Execution (changes ledger state; needs --fixture)", []helpFlag{{"execute", ""}, {"execute-only", "name"}, {"execute-timeout", "duration"}, {"inclusion-fee", "stroops"}, {"max-total-fee", "stroops"}, {"explorer-url", "url"}}},
+		{"Other", []helpFlag{{"version", ""}, {"verbose", ""}}},
 	}
 }
 

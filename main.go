@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -30,9 +31,11 @@ const (
 )
 
 // version is the release this binary was built from. The release workflow sets it at link time
-// (-ldflags "-X main.version=<tag>"); a plain go build reports "dev". It is written once, before
-// main starts, and only read afterwards, so it is not mutable state at run time.
-var version = "dev"
+// (-ldflags "-X main.version=<tag>", or "dev" for a build that is not a tag). It is empty in every
+// other build, and then currentVersion works it out from the build information Go records (see
+// version.go). It is written once, before main starts, and only read afterwards, so it is not
+// mutable state at run time.
+var version = ""
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -50,8 +53,10 @@ func envOrDefault(key, fallback string) string {
 type options struct {
 	baseline, newPath, fixture, rpcURL, outputJSON, commitSHA, explorerURL *string
 	maxDeltaPct, capWarningPct                                             *float64
-	failOnCapWarning, showVersion, execute                                 *bool
+	failOnCapWarning, showVersion, verbose, execute                        *bool
 	executeTimeout                                                         *time.Duration
+	inclusionFee, maxTotalFee                                              *int64
+	executeOnly                                                            *stringList
 	maxIncrease                                                            map[string]*int64
 }
 
@@ -71,8 +76,13 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	o.capWarningPct = fs.Float64("cap-warning-pct", 80.0, "Warn when a metric exceeds this percentage of its network cap. At 0, a --new run needs no network.")
 	o.failOnCapWarning = fs.Bool("fail-on-cap-warning", false, "Exit 1 when any metric has a cap warning. Needs --cap-warning-pct above 0.")
 	o.showVersion = fs.Bool("version", false, "Print the version and exit.")
+	o.verbose = fs.Bool("verbose", false, "With --version: also print the Go version, platform and commit, for bug reports.")
 	o.execute = fs.Bool("execute", false, "After measuring, submit each fixture call signed with $"+secretKeyEnv+" and exit 1 if one fails. Changes ledger state; refuses the public network.")
 	o.executeTimeout = fs.Duration("execute-timeout", defaultExecuteTimeout, "With --execute: how long to wait for each call to be applied (default 90s, at most 5m). One call can take up to twice this.")
+	o.inclusionFee = fs.Int64("inclusion-fee", minInclusionFee, "With --execute: fee in stroops paid on top of each call's resource fee (at least 100, the network minimum).")
+	o.maxTotalFee = fs.Int64("max-total-fee", 0, "With --execute: stop before a call that could take the run's fees above this many stroops (0 disables).")
+	o.executeOnly = &stringList{}
+	fs.Var(o.executeOnly, "execute-only", "With --execute: submit only the fixture call with this name (repeat the flag for several); the others are measured and shown as NOT RUN.")
 	o.explorerURL = fs.String("explorer-url", "", "With --execute: https address that a transaction hash is appended to, for the links in the report. Replaces the built-in explorer.")
 	o.maxIncrease = map[string]*int64{
 		"CPUInstructions": fs.Int64("max-cpu-increase", 0, "Regression when CPU instructions rise by more than this."),
@@ -88,6 +98,21 @@ func newFlagSet() (*flag.FlagSet, *options) {
 // callers can use it as-is; progress and error messages go to stderr. Help asked for with -h goes
 // to stdout and exits 0; usage shown after an error goes to stderr and exits 2.
 func run(args []string, stdout, stderr io.Writer) int {
+	var server runServer
+	code := runWith(args, stdout, stderr, &server)
+	// The server's version matters most when a run fails, so it is also reported then.
+	if code == exitError && server.Version.Line() != "" {
+		fmt.Fprintln(stderr, server.Version.Line())
+	}
+	return code
+}
+
+// runServer carries what run learned about the RPC server, for the report footer and for errors.
+type runServer struct {
+	Version RPCVersion
+}
+
+func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	fs, o := newFlagSet()
 	// The flag package would print its own message and usage; both are written below instead.
 	fs.SetOutput(io.Discard)
@@ -106,11 +131,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 	maxDeltaPct, capWarningPct := o.maxDeltaPct, o.capWarningPct
 	failOnCapWarning, showVersion, execute := o.failOnCapWarning, o.showVersion, o.execute
 	maxIncrease := o.maxIncrease
+	inclusionFee, maxTotalFee, verbose, executeOnly := o.inclusionFee, o.maxTotalFee, o.verbose, *o.executeOnly
 	if *rpcURL == "" {
 		*rpcURL = envOrDefault(rpcURLEnv, defaultRPCURL)
 	}
+	if *verbose && !*showVersion {
+		fmt.Fprintln(stderr, "--verbose only works with --version.")
+		return exitError
+	}
 	if *showVersion {
-		fmt.Fprintf(stdout, "budget-core %s\n", version)
+		if *verbose {
+			fmt.Fprint(stdout, verboseVersion())
+		} else {
+			fmt.Fprintf(stdout, "budget-core %s\n", currentVersion())
+		}
 		return exitOK
 	}
 
@@ -133,6 +167,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if negative {
 		problems = append(problems, "Thresholds must not be negative.")
+	}
+	feeFlags := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { feeFlags[f.Name] = true })
+	if !*execute && (feeFlags["inclusion-fee"] || feeFlags["max-total-fee"]) {
+		problems = append(problems, "--inclusion-fee and --max-total-fee only apply with --execute.")
+	}
+	if *inclusionFee < minInclusionFee || *inclusionFee > maxTxFee {
+		problems = append(problems, fmt.Sprintf("--inclusion-fee must be between %d (the network minimum) and %d stroops.", int64(minInclusionFee), int64(maxTxFee)))
+	}
+	if *maxTotalFee < 0 {
+		problems = append(problems, "--max-total-fee must not be negative.")
 	}
 	if *failOnCapWarning && *capWarningPct == 0 {
 		problems = append(problems, "--fail-on-cap-warning needs --cap-warning-pct above 0.")
@@ -180,14 +225,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	var executor *Executor
+	if len(executeOnly) > 0 && !*execute {
+		fmt.Fprintln(stderr, "--execute-only needs --execute.")
+		return exitError
+	}
 	if *execute {
 		key, err := loadSecretKey(os.Getenv)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return exitError
 		}
-		executor = &Executor{RPCURL: *rpcURL, Key: key, PollInterval: time.Second, Timeout: *o.executeTimeout,
+		executor = &Executor{RPCURL: *rpcURL, Key: key, PollInterval: time.Second, Timeout: *o.executeTimeout, InclusionFee: *inclusionFee,
 			OnSubmit: func(name, hash string) { fmt.Fprintf(stderr, "Submitted %s: tx %s\n", name, hash) }}
+		if *maxTotalFee > 0 {
+			executor.Budget = &feeBudget{Limit: *maxTotalFee}
+		}
 	}
 
 	baseline, code := readSnapshot("baseline", *baselinePath, stderr)
@@ -208,6 +260,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	var caps NetworkCaps
 	if *fixturePath != "" || *capWarningPct > 0 {
 		fmt.Fprintf(stderr, "Reading network caps from %s...\n", redactURL(*rpcURL))
+		// Best effort, with its own short time limit: it never fails or slows the run.
+		if v, ok := FetchRPCVersion(context.Background(), *rpcURL); ok {
+			server.Version = v
+		}
 		var err error
 		caps, err = FetchNetworkCaps(context.Background(), *rpcURL)
 		if err != nil {
@@ -237,6 +293,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		if dups := duplicateNames(fixtures, func(f FixtureEntry) string { return f.Name }); len(dups) > 0 {
 			fmt.Fprintf(stderr, "Fixture has more than one entry named %s; each name must be unique, since the baseline is matched by name.\n", quotedList(dups))
+			return exitError
+		}
+
+		// Checked before anything is measured or submitted: a typo must not run the wrong calls. An
+		// "execute" value is checked even without --execute, but only --execute makes use of it.
+		skips, err := executionSkips(fixtures, executeOnly)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
 			return exitError
 		}
 
@@ -295,6 +359,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 			defer stop()
 			for _, f := range fixtures {
+				if reason, skip := skips[f.Name]; skip {
+					execResults = append(execResults, ExecResult{Name: f.Name, NotRun: reason})
+					continue
+				}
 				fmt.Fprintf(stderr, "Executing %s...\n", f.Name)
 				res, err := executor.Execute(ctx, f)
 				if err != nil {
@@ -303,6 +371,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 					return exitError
 				}
 				execResults = append(execResults, res)
+			}
+			if !slices.ContainsFunc(execResults, func(r ExecResult) bool { return r.TxHash != "" }) {
+				fmt.Fprintln(stderr, "Warning: nothing was executed: no call was submitted (see NOT RUN in the table).")
 			}
 		}
 	} else {
@@ -333,6 +404,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprint(stdout, networkNote)
 	if caps.Limits != nil {
 		fmt.Fprintf(stdout, "\n%% of Cap uses the network's per-transaction limits at protocol %d, ledger %d.\n", caps.ProtocolVersion, caps.Ledger)
+		if line := server.Version.Line(); line != "" {
+			fmt.Fprintln(stdout, line)
+		}
+		if note := server.Version.ProtocolNote(caps.ProtocolVersion); note != "" {
+			fmt.Fprintln(stdout, note)
+		}
 	}
 	execFailed := false
 	if executor != nil {
@@ -347,7 +424,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// The report above still shows any regression.
 	if *outputJSON != "" {
 		if err := writeSnapshot(*outputJSON, newSnapshot); err != nil {
-			fmt.Fprintf(stderr, "Error writing --output-json %s: %v\n", *outputJSON, err)
+			fmt.Fprintf(stderr, "Error writing --output-json: %v\n", err)
 			return exitError
 		}
 	}
@@ -398,16 +475,16 @@ func snapshotNetwork(s *Snapshot) string {
 	return s.Network
 }
 
-// writeSnapshot writes s as indented JSON.
+// writeSnapshot writes s as indented JSON, ending with a newline, atomically (see writeFileAtomic).
 func writeSnapshot(path string, s *Snapshot) error {
 	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode snapshot: %w", err)
 	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		return fmt.Errorf("write file: %w", err)
-	}
-	return nil
+	return writeFileAtomic(path, func(w io.Writer) error {
+		_, err := w.Write(append(data, '\n'))
+		return err
+	})
 }
 
 // readSnapshot opens and parses a snapshot file. On failure it prints the error to stderr and

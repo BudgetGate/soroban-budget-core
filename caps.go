@@ -56,7 +56,7 @@ func FetchNetworkCaps(ctx context.Context, rpcURL string) (NetworkCaps, error) {
 
 	body, err := postJSONRPC(ctx, rpcURL, "getLedgerEntries", map[string]interface{}{"keys": keys})
 	if err != nil {
-		return NetworkCaps{}, fmt.Errorf("getLedgerEntries: %w", err)
+		return NetworkCaps{}, err
 	}
 	limits, ledger, err := parseCapEntries(body)
 	if err != nil {
@@ -65,7 +65,7 @@ func FetchNetworkCaps(ctx context.Context, rpcURL string) (NetworkCaps, error) {
 
 	body, err = postJSONRPC(ctx, rpcURL, "getNetwork", nil)
 	if err != nil {
-		return NetworkCaps{}, fmt.Errorf("getNetwork: %w", err)
+		return NetworkCaps{}, err
 	}
 	protocol, passphrase, err := parseNetworkInfo(body)
 	if err != nil {

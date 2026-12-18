@@ -34,6 +34,8 @@ func legacyCostRPC(t *testing.T, memBytes string) *httptest.Server {
 			_, _ = w.Write(capturedFile(t, "getledgerentries_config.json"))
 		case "getNetwork":
 			_, _ = w.Write(capturedFile(t, "getnetwork.json"))
+		case "getVersionInfo":
+			w.Write(capturedFile(t, "getversioninfo_testnet.json"))
 		case "simulateTransaction":
 			txData, err := xdr.MarshalBase64(xdr.SorobanTransactionData{Resources: xdr.SorobanResources{
 				Instructions: xdr.Uint32(5_000 + req.Params.ResourceConfig.InstructionLeeway), DiskReadBytes: 10, WriteBytes: 20,

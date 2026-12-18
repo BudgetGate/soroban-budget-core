@@ -69,7 +69,23 @@ gh attestation verify budget-core -R BudgetGate/soroban-budget-core
 
 On Windows, run the same command on the renamed file (`gh attestation verify budget-core.exe -R BudgetGate/soroban-budget-core`). If the attestation cannot be verified, `gh` prints an error and exits non-zero: do not run that binary.
 
-`budget-core --version` prints the release the binary was built from, for example `budget-core v0.2.8`, and needs no other flags or network. Releases after v0.2.4 report their tag (v0.2.4 and earlier have no `--version`); a binary built with a plain `go build` reports `budget-core dev`. The release workflow checks that each published binary reports its own tag before it publishes.
+`budget-core --version` prints the version, for example `budget-core v0.2.8`, and needs no other flags or network. `--version --verbose` adds the Go version, the platform and the commit, which is what a bug report needs:
+
+```
+budget-core v0.2.8
+go: go1.26.12
+platform: linux/amd64
+commit: 35b95e7a5b2c9d8e7f6a5b4c3d2e1f0a9b8c7d6e
+```
+
+What it reports depends on how the binary was built:
+
+| Build | `--version` |
+|-------|-------------|
+| A release binary (above) | Its tag, exactly, for example `v0.2.8`. The release workflow checks this before it publishes. |
+| `go install github.com/budgetgate/soroban-budget-core@v0.2.8` | The module version, `v0.2.8` (`@latest` reports the latest release). |
+| `go build` in a checkout | `dev+<short commit>`, with `-dirty` added when the files differ from that commit, for example `dev+35b95e7-dirty`. |
+| `go run .`, a build without Git, a build from a source archive | `dev` |
 
 ### What changed since v0.2.5
 
@@ -80,6 +96,16 @@ On Windows, run the same command on the renamed file (`gh attestation verify bud
 ### Upgrade and remove
 
 To upgrade, repeat the steps above with the new version in `V` (or `$V`), and check the checksum and attestation again. The new binary replaces the old file; nothing else is stored. To remove core, delete the `budget-core` (or `budget-core.exe`) file. It writes no configuration, cache or other files outside the paths you pass with `--output-json`.
+
+### Install with `go install`
+
+```bash
+go install github.com/budgetgate/soroban-budget-core@latest
+```
+
+This builds the latest release from source and puts the program in `$(go env GOBIN)` (by default `$(go env GOPATH)/bin`), where it is named `soroban-budget-core`, after the module, and not `budget-core` as in the release files. Use `@v0.2.8` for one version. The module path is lower case, as in `go.mod`. A weekly workflow (`Install check`) installs the latest release in an empty environment and checks what it reports.
+
+`SHA256SUMS` and the build provenance attestation cover only the files attached to a GitHub release. A binary from `go install` is compiled on your machine, so it has neither; the version it reports names the source it was built from, and Go checks that source against the public checksum database (`sum.golang.org`). Use a release binary when you need to verify the file itself.
 
 ### Build from source
 
@@ -123,8 +149,14 @@ A simulation can succeed for a call that then fails on the network: the footprin
 - The key comes from the `BUDGET_GATE_SECRET_KEY` environment variable, never a flag, and must be the source account of the fixture's transactions.
 - For each call, core reads the account's sequence number, simulates the call again on the current state, attaches that simulation's resources, fee and authorization, signs, submits with `sendTransaction` and polls `getTransaction` for up to `--execute-timeout` (default `90s`).
 - A call that needs a signature from an account other than the source is not run, and the report says so.
+- A call can be left out of execution (it is still measured, and shows as `➖ NOT RUN` with the reason). In the fixture, `"execute": false` on an entry does it ([`SCHEMA.md`](./SCHEMA.md#fields)). On the command line, `--execute-only <name>` submits only the named calls and can be repeated; every other call shows as `NOT RUN: not named in --execute-only`. A name that is not in the fixture exits `2` before anything is submitted, and `--execute-only` without `--execute` exits `2`. If an entry opts out in the fixture, it stays out even when `--execute-only` names it. When no call is submitted, core warns on stderr that nothing was executed.
 - A table under the report shows each call as `✅ RAN`, `❌ FAILED` with the result code and the host's error message, or `➖ NOT RUN`, with the first 12 characters of the transaction hash, linked to a block explorer (see below), and `SUCCESS` for a call that ran. The full hash of every submitted call is printed on stderr (`Submitted <name>: tx <hash>`) as soon as the network accepts it.
 - A failed call exits `1`. A call that could not be tried (sequence lookup, simulation or submission errors, or no result within `--execute-timeout`) exits `2`.
+- `--inclusion-fee` sets the fee, in whole stroops, that each call bids **on top of** the resource fee from its simulation (default `100`, the network minimum, which is also the lowest value accepted; the highest is `4294967295`, the most a transaction fee can hold). Raise it when the network is busy and submissions are rejected for the fee or never applied. A rejection because of the fee names the flag.
+- Each executed call shows the fee the network charged next to the highest fee offered, for example `fee charged 11185 stroops (0.0011185 XLM) of up to 11185 stroops (0.0011185 XLM) offered`. Amounts are whole stroops (1 XLM is 10,000,000 stroops); the XLM value is only for reading.
+- `--max-total-fee <stroops>` stops before a call whose highest fee could take the run past that total; that call and every later one show as `➖ NOT RUN`. `0`, the default, turns the limit off.
+- If the account holds less than the highest fee a call offers, the run exits `2` before submitting and the message gives the balance needed.
+- `--inclusion-fee` and `--max-total-fee` without `--execute` exit `2`.
 
 On OpenZeppelin `stellar-contracts` before its PR #994 (2026-12-02, testnet, protocol 30, `fungible-votes` example deployed fresh for the run), every call measured, then `transfer` failed when executed, in two runs out of two (exit `1`):
 
@@ -166,7 +198,15 @@ It changes ledger state and spends fees from that account, so use it only on con
 
 ### Help
 
-`budget-core --help` (or `-h`) prints a description, three examples that work, every flag in groups (inputs, thresholds, network, output, execution), the exit codes and the environment variables, in under 80 columns and without colour. It goes to stdout and exits `0`. After a usage error core prints the error to stderr and exits `2`; a misspelt flag names the closest real one, and all problems with the options are listed in one message. The text is generated from the flag definitions, and a test fails when a flag is missing from the groups or from this README. The flags not described elsewhere in this file: `--baseline` (required), `--new`, `--fixture` (wins over `--new`), `--output-json`, `--commit-sha`, `--rpc-url` and `--version`.
+`budget-core --help` (or `-h`) prints a description, three examples that work, every flag in groups (inputs, thresholds, network, output, execution), the exit codes and the environment variables, in under 80 columns and without colour. It goes to stdout and exits `0`. After a usage error core prints the error to stderr and exits `2`; a misspelt flag names the closest real one, and all problems with the options are listed in one message. The text is generated from the flag definitions, and a test fails when a flag is missing from the groups or from this README. The flags not described elsewhere in this file: `--baseline` (required), `--new`, `--fixture` (wins over `--new`), `--output-json`, `--commit-sha`, `--rpc-url`, `--version` and `--verbose` (with `--version`: Go version, platform and commit).
+
+### Troubleshooting RPC errors
+
+Every answer from the RPC is checked before core uses it. A message such as `getNetwork: unusable response from rpc.example.com: ...` quotes a short piece of what the server sent, names the method and the host, and never prints the rest of the URL (it may hold an API key). The run exits `2`. The three most likely causes:
+
+1. **A proxy, gateway or rate limiter answers instead of the RPC.** The response is an HTML page, an empty body, or cut off in the middle. Check the status page of your provider, your plan's request limits, and whether a corporate proxy sits in the way.
+2. **The URL is not a Soroban RPC endpoint.** The server answers `{}`, plain text such as `Unsupported path`, or a response to another request (a different `id`). Check the URL's path (some providers need one) and that it is the JSON-RPC endpoint, not a Horizon or website address.
+3. **The server software does not match the network.** An old or non-standard RPC may answer with another `jsonrpc` version or leave out fields core needs (`transactionData`, `minResourceFee`, `latestLedger`). The report footer names the RPC server version when the server reports it, and on a failed run it is printed on stderr; compare it with a public endpoint such as `https://soroban-testnet.stellar.org`.
 
 ### Network caps
 
@@ -180,7 +220,7 @@ The caps are read from the network on every run, from `--rpc-url`, so they match
 | ReadEntries | `txMaxFootprintEntries` (all footprint entries, matching how `read_entries` is counted) |
 | WriteEntries | `txMaxWriteLedgerEntries` |
 
-If the caps can't be read, the run exits `2`. A `--new` run with `--cap-warning-pct 0` skips the lookup and works offline; `% of Cap` then shows `n/a`.
+The footer also names the RPC server's version (from `getVersionInfo`) when the server reports it, for example `RPC server version 30.0.1-6b6ec60c8bde5a93984b6290065d3882d384b25d.`; a server without that method just leaves the line out. When the server software is built for another protocol than the one the limits were read at, the footer says so. If the caps can't be read, the run exits `2`. A `--new` run with `--cap-warning-pct 0` skips the lookup and works offline; `% of Cap` then shows `n/a`.
 
 `testdata/fixture.json` targets soroban-testnet, and `testdata/snapshot_testnet.json` is a snapshot core measured from it. After a testnet reset, regenerate the fixture with `go run ./cmd/genfixture > testdata/fixture.json` (see [`testdata/README.md`](./testdata/README.md)).
 
@@ -214,13 +254,17 @@ Output of the example above on 2026-10-27 (exit code 0; the costs had not change
 
 A row turns `❌ REGRESSION` when a metric breaks its percentage or absolute limit, and the CLI then exits `1`. When a metric rises from a baseline of `0` there is no percentage to report, so `% Change` shows `from 0`; the row is still a regression whenever the rise exceeds `--max-delta-pct` or an absolute limit. Function names are escaped in the table (`|`, line breaks, HTML, `[`, `]` and backticks), so a name from a fixture cannot add rows, links or images to a PR comment. If the baseline was measured on a different network than the new snapshot (both snapshots' `network`), every function is compared as new, with a note under the table and a warning on stderr. All statuses, including `🆕 NEW` and `🗑️ REMOVED` functions, are listed in the [report reference](https://budgetgate.github.io/docs/core/api-reference#report).
 
+### Files core writes
+
+`--output-json` is written atomically: core writes a temporary file next to it, flushes it to disk and renames it over the target, so an interrupted run or a full disk leaves the old file whole, and no temporary file behind. Missing folders in the path are created. The file ends with a newline, keeps the permissions of the file it replaces (a new file gets `0644` less the umask, as before), and two runs writing the same path leave one complete file. A path that is a folder, a read-only file or a disk that fills up exits `2` with a message naming the path and the cause. The tests run on Windows in the `Windows tests` workflow.
+
 ### Exit codes
 
 | Code | Meaning |
 |------|---------|
 | `0` | No regression. Also `-h`. |
 | `1` | At least one metric regressed, a cap warning with `--fail-on-cap-warning`, or a call failed on the network with `--execute`. |
-| `2` | The run could not compare: bad or missing flags, unreadable or invalid files, an unsupported `schema_version`, a fixture or `--new` snapshot that repeats a function name, an RPC failure, a call whose simulation would restore archived contract state (its cost would not be the call's own), a `--output-json` file that could not be written, or, with `--execute`, a missing or invalid key, a fixture transaction from another account, the public network, or a call that could not be submitted or was not applied in time. |
+| `2` | The run could not compare: bad or missing flags (including `--inclusion-fee` outside 100 to 4294967295, or `--inclusion-fee` and `--max-total-fee` without `--execute`), an RPC response that does not answer the request, unreadable or invalid files, an unsupported `schema_version`, a fixture or `--new` snapshot that repeats a function name, an RPC failure, a call whose simulation would restore archived contract state (its cost would not be the call's own), a `--output-json` file that could not be written, or, with `--execute`, a missing or invalid key, a fixture transaction from another account, the public network, or a call that could not be submitted or was not applied in time. |
 
 stdout carries only the Markdown report, so it can be redirected or posted as-is. Usage, progress and error messages go to stderr; on an error, stdout is empty, except when only writing `--output-json` failed: the report is printed first, then the run exits `2`.
 

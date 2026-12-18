@@ -371,8 +371,8 @@ func TestRunOutputJSON(t *testing.T) {
 		wantStderr string
 	}{
 		{name: "written", out: filepath.Join(dir, "new.json"), want: exitOK},
-		{name: "directory does not exist", out: filepath.Join(dir, "missing", "new.json"), want: exitError, wantStderr: "Error writing --output-json"},
-		{name: "path is a directory", out: dir, want: exitError, wantStderr: "Error writing --output-json"},
+		{name: "missing folders are created", out: filepath.Join(dir, "missing", "deeper", "new.json"), want: exitOK},
+		{name: "path is a directory", out: dir, want: exitError, wantStderr: "Error writing --output-json: " + dir + " is a folder, not a file"},
 	}
 
 	for _, tt := range tests {

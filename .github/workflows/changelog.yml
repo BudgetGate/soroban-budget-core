@@ -1,0 +1,34 @@
+name: Changelog
+
+# Checks CHANGELOG.md (headings, dates, order of versions, links at the bottom) when a pull request
+# changes it or the check itself, so a mistake is found before a tag exists. The release workflow
+# runs the same script with the tag, before it builds anything.
+on:
+  pull_request:
+    branches: [ "main" ]
+    paths:
+    - CHANGELOG.md
+    - .github/scripts/check_changelog.py
+    - .github/scripts/test_check_changelog.py
+    - .github/workflows/changelog.yml
+  push:
+    branches: [ "main" ]
+    paths:
+    - CHANGELOG.md
+
+permissions:
+  contents: read
+
+jobs:
+  changelog:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Test the check
+      run: python3 -m unittest discover -s .github/scripts -p test_check_changelog.py
+
+    - name: Check CHANGELOG.md
+      run: python3 .github/scripts/check_changelog.py
