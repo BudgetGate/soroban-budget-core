@@ -20,6 +20,7 @@
 
 ## 🚀 Features
 
+- **Troubleshooting:** See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for a list of error messages and how to fix them.
 - **Resource Tracking:** Compares CPU instructions, read/write bytes, and the number of ledger entries read and written. Memory is not compared: current Soroban RPC versions no longer report it from `simulateTransaction`.
 - **Regression Detection:** Flags a metric that rises by more than a percentage (10% by default) or by more than an absolute amount you set. Functions added to or removed from the fixture are reported too.
 - **Network Caps:** Shows how close each metric is to the network's per-transaction limit, read live from the RPC.
@@ -260,6 +261,8 @@ A row turns `❌ REGRESSION` when a metric breaks its percentage or absolute lim
 
 ### Exit codes
 
+See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for a complete list of error messages and how to fix them.
+
 | Code | Meaning |
 |------|---------|
 | `0` | No regression. Also `-h`. |
@@ -294,3 +297,5 @@ Questions and ideas: [GitHub Discussions](https://github.com/BudgetGate/soroban-
 ## 🔒 Security
 
 Report vulnerabilities privately; see [`SECURITY.md`](./SECURITY.md).
+
+See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for a list of error messages and how to fix them.
