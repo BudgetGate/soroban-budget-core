@@ -51,8 +51,8 @@ func envOrDefault(key, fallback string) string {
 
 // options holds the value of every flag of one run.
 type options struct {
-	baseline, newPath, fixture, rpcURL, outputJSON, commitSHA, explorerURL *string
-	maxDeltaPct, capWarningPct                                             *float64
+	baseline, reference, newPath, fixture, rpcURL, outputJSON, commitSHA, explorerURL *string
+	maxDeltaPct, maxReferenceDeltaPct, capWarningPct                                    *float64
 	failOnCapWarning, showVersion, verbose, execute                        *bool
 	executeTimeout                                                         *time.Duration
 	inclusionFee, maxTotalFee                                              *int64
@@ -65,6 +65,7 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	fs := flag.NewFlagSet("budget-core", flag.ContinueOnError)
 	o := &options{}
 	o.baseline = fs.String("baseline", "", "Path to baseline snapshot JSON (required).")
+	o.reference = fs.String("reference", "", "Path to an older reference snapshot JSON.")
 	o.newPath = fs.String("new", "", "Path to new snapshot JSON. Not needed with --fixture.")
 	o.fixture = fs.String("fixture", "", "Path to fixture JSON with the calls to simulate. Wins over --new.")
 	// The default is resolved after parsing, not set here: flag prints a default in -h, and a URL
@@ -73,6 +74,7 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	o.outputJSON = fs.String("output-json", "", "Write the new snapshot to this file.")
 	o.commitSHA = fs.String("commit-sha", "", "Commit of the contract code being measured, recorded in the snapshot (fixture runs).")
 	o.maxDeltaPct = fs.Float64("max-delta-pct", 10.0, "Regression when a metric rises by more than this percentage.")
+	o.maxReferenceDeltaPct = fs.Float64("max-reference-delta-pct", 0, "Regression when a metric rises by more than this percentage since the reference snapshot.")
 	o.capWarningPct = fs.Float64("cap-warning-pct", 80.0, "Warn when a metric exceeds this percentage of its network cap. At 0, a --new run needs no network.")
 	o.failOnCapWarning = fs.Bool("fail-on-cap-warning", false, "Exit 1 when any metric has a cap warning. Needs --cap-warning-pct above 0.")
 	o.showVersion = fs.Bool("version", false, "Print the version and exit.")
@@ -126,9 +128,10 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		fmt.Fprintln(stderr, shortUsage)
 		return exitError
 	}
-	baselinePath, newPath, fixturePath, rpcURL := o.baseline, o.newPath, o.fixture, o.rpcURL
+	baselinePath, referencePath, newPath, fixturePath, rpcURL := o.baseline, o.reference, o.newPath, o.fixture, o.rpcURL
+	_ = commitSHA
 	outputJSON, commitSHA := o.outputJSON, o.commitSHA
-	maxDeltaPct, capWarningPct := o.maxDeltaPct, o.capWarningPct
+	maxDeltaPct, maxReferenceDeltaPct, capWarningPct := o.maxDeltaPct, o.maxReferenceDeltaPct, o.capWarningPct
 	failOnCapWarning, showVersion, execute := o.failOnCapWarning, o.showVersion, o.execute
 	maxIncrease := o.maxIncrease
 	inclusionFee, maxTotalFee, verbose, executeOnly := o.inclusionFee, o.maxTotalFee, o.verbose, *o.executeOnly
@@ -154,13 +157,13 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	thresholds := Thresholds{MaxDeltaPct: *maxDeltaPct, CapWarningPct: *capWarningPct, MaxIncrease: map[string]int64{}}
 	// flag accepts NaN and Inf. Every comparison with NaN is false, so it would pass validation
 	// and then silently never report a regression.
-	for _, v := range []float64{*maxDeltaPct, *capWarningPct} {
+	for _, v := range []float64{*maxDeltaPct, *maxReferenceDeltaPct, *capWarningPct} {
 		if math.IsNaN(v) || math.IsInf(v, 0) {
 			problems = append(problems, "Thresholds must be finite numbers (use 0 to disable a check).")
 			break
 		}
 	}
-	negative := *maxDeltaPct < 0 || *capWarningPct < 0
+	negative := *maxDeltaPct < 0 || *maxReferenceDeltaPct < 0 || *capWarningPct < 0
 	for metric, v := range maxIncrease {
 		negative = negative || *v < 0
 		thresholds.MaxIncrease[metric] = *v
@@ -245,6 +248,18 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	baseline, code := readSnapshot("baseline", *baselinePath, stderr)
 	if code != exitOK {
 		return code
+	}
+
+	var reference *Snapshot
+	if *referencePath != "" {
+		reference, code = readSnapshot("reference", *referencePath, stderr)
+		if code != exitOK {
+			return code
+		}
+		if dups := duplicateNames(reference.Functions, functionName); len(dups) > 0 {
+			fmt.Fprintf(stderr, "Warning: the reference has more than one function named %s; comparing them as new functions.\n", quotedList(dups))
+			reference.Functions = withoutNames(reference.Functions, dups)
+		}
 	}
 	// A baseline written before names had to be unique may repeat one. Comparing against either
 	// entry would be a guess, so those functions get no baseline and show as new; the next
@@ -378,29 +393,46 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		}
 	} else {
 		newSnapshot, code = readSnapshot("new snapshot", *newPath, stderr)
-		if code != exitOK {
-			return code
+			if code != exitOK {
+				return code
+			}
+			if dups := duplicateNames(newSnapshot.Functions, functionName); len(dups) > 0 {
+				fmt.Fprintf(stderr, "New snapshot has more than one function named %s; each name must be unique, since the baseline is matched by name.\n", quotedList(dups))
+				return exitError
+			}
 		}
-		if dups := duplicateNames(newSnapshot.Functions, functionName); len(dups) > 0 {
-			fmt.Fprintf(stderr, "New snapshot has more than one function named %s; each name must be unique, since the baseline is matched by name.\n", quotedList(dups))
+
+		// Costs measured on another network are not comparable. Like a repeated name, this compares
+		// every function as new instead of failing, so a caller that saves this run's snapshot as the
+		// next baseline (the Action on the default branch) recovers on its own.
+		networkNote := ""
+		baseNet := snapshotNetwork(baseline)
+		curNet := snapshotNetwork(newSnapshot)
+		if baseNet != "" && curNet != "" && baseNet != curNet {
+			fmt.Fprintf(stderr, "Warning: the baseline was measured on %s and the new snapshot on %s; comparing every function as new.\n", strconv.Quote(baseNet), strconv.Quote(curNet))
+			networkNote = fmt.Sprintf("\nThe baseline was measured on %s, not %s, so every function is compared as new.\n", escapeCell(baseNet), escapeCell(curNet))
+			baseline.Functions = nil
+		}
+
+		refNet := snapshotNetwork(reference)
+		if refNet != "" && curNet != "" && refNet != curNet {
+			fmt.Fprintf(stderr, "Error: reference snapshot is from network %s, but new snapshot is from %s.\n", strconv.Quote(refNet), strconv.Quote(curNet))
 			return exitError
 		}
-	}
-
-	// Costs measured on another network are not comparable. Like a repeated name, this compares
-	// every function as new instead of failing, so a caller that saves this run's snapshot as the
-	// next baseline (the Action on the default branch) recovers on its own.
-	networkNote := ""
-	if base, cur := snapshotNetwork(baseline), snapshotNetwork(newSnapshot); base != "" && cur != "" && base != cur {
-		fmt.Fprintf(stderr, "Warning: the baseline was measured on %s and the new snapshot on %s; comparing every function as new.\n", strconv.Quote(base), strconv.Quote(cur))
-		networkNote = fmt.Sprintf("\nThe baseline was measured on %s, not %s, so every function is compared as new.\n", escapeCell(base), escapeCell(cur))
-		baseline.Functions = nil
-	}
 
 	results := CompareSnapshots(baseline, newSnapshot, thresholds)
 
+	var refResults []DiffResult
+	refThresholds := Thresholds{MaxDeltaPct: *maxReferenceDeltaPct, CapWarningPct: 0, MaxIncrease: map[string]int64{}}
+	if reference != nil {
+		refResults = CompareSnapshots(reference, newSnapshot, refThresholds)
+	}
+
 	markdown := FormatDiffs(results)
 	fmt.Fprint(stdout, markdown)
+	if reference != nil {
+		fmt.Fprint(stdout, "\n\n"+FormatReferenceDiffs(reference, refResults))
+	}
 	fmt.Fprint(stdout, networkNote)
 	if caps.Limits != nil {
 		fmt.Fprintf(stdout, "\n%% of Cap uses the network's per-transaction limits at protocol %d, ledger %d.\n", caps.ProtocolVersion, caps.Ledger)
@@ -440,6 +472,11 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		}
 		if d.CapWarning {
 			capWarnings++
+		}
+	}
+	for _, d := range refResults {
+		if d.Regression {
+			return exitRegression
 		}
 	}
 	if *failOnCapWarning && capWarnings > 0 {
