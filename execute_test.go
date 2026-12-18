@@ -372,7 +372,7 @@ func TestFormatExecutions(t *testing.T) {
 		{Name: "b|c", Failure: "Trapped: Storage(ExceededLimit) | <b>x</b>", TxHash: "620d334be2d168f3", MaxFee: 20000},
 		{Name: "d", NotRun: "needs a signature from GABC"},
 	})
-	assert.Equal(t, "\nExecuted on testnet after measuring, in fixture order:\n\n"+
+	assert.Equal(t, "\nExecuted on testnet after measuring, in the report order:\n\n"+
 		"| Function | Execution |\n"+
 		"|----------|-----------|\n"+
 		"| a | ✅ RAN: SUCCESS (tx [`af658c97db23`](https://stellar.expert/explorer/testnet/tx/af658c97db2372f88b678c204a0cb8e13a404317da01a823b8e0b20f24e620fb)), fee charged 6276 stroops (0.0006276 XLM) of up to 11185 stroops (0.0011185 XLM) offered |\n"+

@@ -41,7 +41,7 @@ func capSettings() []xdr.ConfigSettingId {
 }
 
 // FetchNetworkCaps reads the per-transaction limits and the protocol version from the RPC.
-func FetchNetworkCaps(ctx context.Context, rpcURL string) (NetworkCaps, error) {
+func FetchNetworkCaps(ctx context.Context, cfg rpcConfig, rpcURL string) (NetworkCaps, error) {
 	var keys []string
 	for _, id := range capSettings() {
 		k, err := xdr.MarshalBase64(xdr.LedgerKey{
@@ -54,7 +54,7 @@ func FetchNetworkCaps(ctx context.Context, rpcURL string) (NetworkCaps, error) {
 		keys = append(keys, k)
 	}
 
-	body, err := postJSONRPC(ctx, rpcURL, "getLedgerEntries", map[string]interface{}{"keys": keys})
+	body, err := postJSONRPC(ctx, cfg, rpcURL, "getLedgerEntries", map[string]interface{}{"keys": keys})
 	if err != nil {
 		return NetworkCaps{}, err
 	}
@@ -63,7 +63,7 @@ func FetchNetworkCaps(ctx context.Context, rpcURL string) (NetworkCaps, error) {
 		return NetworkCaps{}, err
 	}
 
-	body, err = postJSONRPC(ctx, rpcURL, "getNetwork", nil)
+	body, err = postJSONRPC(ctx, cfg, rpcURL, "getNetwork", nil)
 	if err != nil {
 		return NetworkCaps{}, err
 	}

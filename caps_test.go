@@ -111,14 +111,14 @@ func TestFetchNetworkCaps(t *testing.T) {
 	}))
 	defer down.Close()
 
-	caps, err := FetchNetworkCaps(context.Background(), ok.URL)
+	caps, err := FetchNetworkCaps(context.Background(), rpcConfig{}, ok.URL)
 	require.NoError(t, err)
 	assert.Equal(t, testnetCaps(), caps.Limits)
 	assert.Equal(t, 29, caps.ProtocolVersion)
 	assert.Equal(t, "Test SDF Network ; September 2015", caps.Passphrase)
 	assert.Equal(t, int64(5406471), caps.Ledger)
 
-	_, err = FetchNetworkCaps(context.Background(), down.URL)
+	_, err = FetchNetworkCaps(context.Background(), rpcConfig{}, down.URL)
 	assert.ErrorContains(t, err, "getLedgerEntries: rpc returned HTTP 503")
 }
 

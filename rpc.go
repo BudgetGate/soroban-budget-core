@@ -48,8 +48,45 @@ type SimulateTransactionResponse struct {
 	Error *rpcError `json:"error,omitempty"`
 }
 
-// rpcTimeout bounds a single RPC round trip, including reading the response.
-const rpcTimeout = 30 * time.Second
+// defaultRPCTimeout bounds a single RPC round trip when --rpc-timeout is not given.
+const defaultRPCTimeout = 30 * time.Second
+
+// defaultRetryBase and defaultRetryMax bound the wait between retries of one RPC request.
+const (
+	defaultRetryBase = time.Second
+	defaultRetryMax  = 30 * time.Second
+)
+
+// rpcConfig is the HTTP client and retry setting of one run. It is a value passed down to
+// every RPC call; there is no global state.
+type rpcConfig struct {
+	Client    *http.Client
+	Retries   int
+	RetryBase time.Duration
+	RetryMax  time.Duration
+	Stderr    io.Writer
+}
+
+func (c rpcConfig) httpClient() *http.Client {
+	if c.Client != nil {
+		return c.Client
+	}
+	return &http.Client{Timeout: defaultRPCTimeout}
+}
+
+func (c rpcConfig) retryBase() time.Duration {
+	if c.RetryBase > 0 {
+		return c.RetryBase
+	}
+	return defaultRetryBase
+}
+
+func (c rpcConfig) retryMax() time.Duration {
+	if c.RetryMax > 0 {
+		return c.RetryMax
+	}
+	return defaultRetryMax
+}
 
 // maxResponseBytes bounds how much of one RPC response is read, so an RPC that streams without end
 // cannot exhaust the runner's memory before the timeout. Real responses are a few kilobytes
@@ -78,14 +115,113 @@ func hideURL(err error) error {
 // requestID is the id of every request core sends; a response must carry it back.
 const requestID = 1
 
+// httpStatusError is a non-200 response. Retry-After is kept so a 429 can wait as asked.
+type httpStatusError struct {
+	Code          int
+	Snippet       string
+	RetryAfter    time.Duration
+	HasRetryAfter bool
+}
+
+func (e *httpStatusError) Error() string {
+	return fmt.Sprintf("rpc returned HTTP %d: %s", e.Code, e.Snippet)
+}
+
+// rpcTransportError is a failure from client.Do (a dropped connection, timeout or DNS error).
+type rpcTransportError struct{ err error }
+
+func (e *rpcTransportError) Error() string { return e.err.Error() }
+func (e *rpcTransportError) Unwrap() error { return e.err }
+
+// parseRetryAfter reads a Retry-After header: seconds or an HTTP date. A value in the past
+// means no wait. A timeout or unreadable value reports ok=false.
+func parseRetryAfter(value string, now time.Time) (time.Duration, bool) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0, false
+	}
+	if secs, err := strconv.Atoi(value); err == nil {
+		if secs < 0 {
+			return 0, false
+		}
+		return time.Duration(secs) * time.Second, true
+	}
+	when, err := http.ParseTime(value)
+	if err != nil {
+		return 0, false
+	}
+	if !when.After(now) {
+		return 0, true
+	}
+	return when.Sub(now), true
+}
+
+// isRetryable reports whether err is a transient failure that repeating a read-only request can
+// fix: a network error from client.Do or HTTP 429, 502, 503 or 504. A cancelled or expired
+// context, any other status, a JSON-RPC error, a simulation error and a decode error are not
+// retried.
+func isRetryable(ctx context.Context, err error) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var te *rpcTransportError
+	if errors.As(err, &te) {
+		return true
+	}
+	var se *httpStatusError
+	if errors.As(err, &se) {
+		switch se.Code {
+		case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			return true
+		}
+	}
+	return false
+}
+
+// retryDelay is the wait before the next attempt: exponential from RetryBase, capped at RetryMax,
+// or the Retry-After header on a 429, also capped.
+func retryDelay(cfg rpcConfig, attempt int, err error) time.Duration {
+	limit := cfg.retryMax()
+	var se *httpStatusError
+	if errors.As(err, &se) && se.HasRetryAfter {
+		return min(max(se.RetryAfter, 0), limit)
+	}
+	d := cfg.retryBase()
+	for i := 0; i < attempt; i++ {
+		if d >= limit/2 {
+			return limit
+		}
+		d *= 2
+	}
+	return min(d, limit)
+}
+
 // postJSONRPC sends one JSON-RPC request and returns the response body. A non-200 status is an
 // error, and so is a body that does not answer this request (checkEnvelope), so every method
 // core calls gets the same check. Decoding the result, including any JSON-RPC error, is left to
-// the caller. Errors name the method and the RPC's host, never the rest of the URL.
-func postJSONRPC(ctx context.Context, rpcURL, method string, params interface{}) ([]byte, error) {
-	body, err := postRaw(ctx, rpcURL, method, params)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", method, err)
+// the caller. Errors name the method and the RPC's host, never the rest of the URL. Transient
+// failures are retried up to cfg.Retries times; each retry prints one line to cfg.Stderr.
+func postJSONRPC(ctx context.Context, cfg rpcConfig, rpcURL, method string, params interface{}) ([]byte, error) {
+	var body []byte
+	var err error
+	for attempt := 0; ; attempt++ {
+		body, err = postRaw(ctx, cfg, rpcURL, method, params)
+		if err == nil {
+			break
+		}
+		if attempt >= cfg.Retries || !isRetryable(ctx, err) {
+			return nil, fmt.Errorf("%s: %w", method, err)
+		}
+		wait := retryDelay(cfg, attempt, err)
+		if cfg.Stderr != nil {
+			fmt.Fprintf(cfg.Stderr, "RPC %s failed (attempt %d of %d): %v; retrying in %s\n", method, attempt+1, cfg.Retries+1, err, wait)
+		}
+		if err := sleep(ctx, wait); err != nil {
+			return nil, fmt.Errorf("%s: %w", method, err)
+		}
 	}
 	if err := checkEnvelope(body); err != nil {
 		return nil, fmt.Errorf("%s: unusable response from %s: %w", method, rpcHost(rpcURL), err)
@@ -150,7 +286,7 @@ func checkEnvelope(body []byte) error {
 
 // postRaw sends one JSON-RPC request and returns the response body, or an error for a transport
 // problem or a status other than 200.
-func postRaw(ctx context.Context, rpcURL, method string, params interface{}) ([]byte, error) {
+func postRaw(ctx context.Context, cfg rpcConfig, rpcURL, method string, params interface{}) ([]byte, error) {
 	payload, err := json.Marshal(JSONRPCRequest{JSONRPC: "2.0", ID: requestID, Method: method, Params: params})
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
@@ -162,10 +298,9 @@ func postRaw(ctx context.Context, rpcURL, method string, params interface{}) ([]
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{Timeout: rpcTimeout}
-	resp, err := client.Do(req)
+	resp, err := cfg.httpClient().Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("rpc post failed: %w", hideURL(err))
+		return nil, &rpcTransportError{fmt.Errorf("rpc post failed: %w", hideURL(err))}
 	}
 	defer resp.Body.Close()
 
@@ -180,7 +315,11 @@ func postRaw(ctx context.Context, rpcURL, method string, params interface{}) ([]
 
 	// A proxy or rate limiter can answer with an HTML page; report the status, not a JSON error.
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("rpc returned HTTP %d: %s", resp.StatusCode, bodySnippet(bodyBytes))
+		se := &httpStatusError{Code: resp.StatusCode, Snippet: bodySnippet(bodyBytes)}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			se.RetryAfter, se.HasRetryAfter = parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
+		}
+		return nil, se
 	}
 	return bodyBytes, nil
 }
@@ -196,18 +335,18 @@ func (e *rpcError) Error() string {
 }
 
 // SimulateTransaction hits a Soroban RPC node to estimate resources for an XDR transaction envelope
-func SimulateTransaction(ctx context.Context, rpcURL string, txXDR string) (*SimulateTransactionResponse, error) {
-	return simulateTransaction(ctx, rpcURL, txXDR, 0)
+func SimulateTransaction(ctx context.Context, cfg rpcConfig, rpcURL string, txXDR string) (*SimulateTransactionResponse, error) {
+	return simulateTransaction(ctx, cfg, rpcURL, txXDR, 0)
 }
 
 // simulateTransaction calls simulateTransaction, passing resourceConfig.instructionLeeway when leeway > 0.
-func simulateTransaction(ctx context.Context, rpcURL string, txXDR string, leeway int64) (*SimulateTransactionResponse, error) {
+func simulateTransaction(ctx context.Context, cfg rpcConfig, rpcURL string, txXDR string, leeway int64) (*SimulateTransactionResponse, error) {
 	params := map[string]interface{}{"transaction": txXDR}
 	if leeway > 0 {
 		params["resourceConfig"] = map[string]int64{"instructionLeeway": leeway}
 	}
 
-	bodyBytes, err := postJSONRPC(ctx, rpcURL, "simulateTransaction", params)
+	bodyBytes, err := postJSONRPC(ctx, cfg, rpcURL, "simulateTransaction", params)
 	if err != nil {
 		return nil, err
 	}
@@ -315,9 +454,9 @@ const measureAttempts = 3
 // MeasureResources simulates txXDR twice with known instruction leeways and returns the CPU
 // instructions the simulation used, with read/write bytes as declared by the RPC. The first simulation's
 // response is also returned for callers that need other fields from it.
-func MeasureResources(ctx context.Context, rpcURL string, txXDR string) (Resources, *SimulateTransactionResponse, error) {
+func MeasureResources(ctx context.Context, cfg rpcConfig, rpcURL string, txXDR string) (Resources, *SimulateTransactionResponse, error) {
 	for attempt := 1; ; attempt++ {
-		lowResp, err := simulateTransaction(ctx, rpcURL, txXDR, measureLeewayLow)
+		lowResp, err := simulateTransaction(ctx, cfg, rpcURL, txXDR, measureLeewayLow)
 		if err != nil {
 			return Resources{}, nil, err
 		}
@@ -334,7 +473,7 @@ func MeasureResources(ctx context.Context, rpcURL string, txXDR string) (Resourc
 				low.ArchivedEntries)
 		}
 
-		highResp, err := simulateTransaction(ctx, rpcURL, txXDR, measureLeewayHigh)
+		highResp, err := simulateTransaction(ctx, cfg, rpcURL, txXDR, measureLeewayHigh)
 		if err != nil {
 			return Resources{}, nil, err
 		}
