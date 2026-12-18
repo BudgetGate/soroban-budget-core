@@ -31,7 +31,7 @@ retry() {
   local attempt
   for attempt in 1 2 3; do
     "$@" && return 0
-    echo "Attempt $attempt of '$*' failed." >&2
+    echo "Attempt $attempt of '$1 $2 $3' failed." >&2
     [ "$attempt" -lt 3 ] && sleep 15
   done
   return 1
