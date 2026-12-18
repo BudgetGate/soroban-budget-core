@@ -38,6 +38,9 @@ const (
 var version = ""
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "accept" {
+		os.Exit(runAccept(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
@@ -52,8 +55,8 @@ func envOrDefault(key, fallback string) string {
 // options holds the value of every flag of one run.
 type options struct {
 	baseline, newPath, fixture, rpcURL, outputJSON, commitSHA, explorerURL *string
-	maxDeltaPct, capWarningPct                                             *float64
-	failOnCapWarning, showVersion, verbose, execute                        *bool
+	maxDeltaPct, capWarningPct, staleBaselinePct                           *float64
+	failOnCapWarning, failOnStaleBaseline, showVersion, verbose, execute   *bool
 	executeTimeout                                                         *time.Duration
 	inclusionFee, maxTotalFee                                              *int64
 	executeOnly                                                            *stringList
@@ -75,6 +78,8 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	o.maxDeltaPct = fs.Float64("max-delta-pct", 10.0, "Regression when a metric rises by more than this percentage.")
 	o.capWarningPct = fs.Float64("cap-warning-pct", 80.0, "Warn when a metric exceeds this percentage of its network cap. At 0, a --new run needs no network.")
 	o.failOnCapWarning = fs.Bool("fail-on-cap-warning", false, "Exit 1 when any metric has a cap warning. Needs --cap-warning-pct above 0.")
+	o.staleBaselinePct = fs.Float64("stale-baseline-pct", 0.0, "Suggest updating baseline when a metric falls below it by more than this percentage.")
+	o.failOnStaleBaseline = fs.Bool("fail-on-stale-baseline", false, "Exit 1 when any metric is below the baseline by more than --stale-baseline-pct. Needs --stale-baseline-pct above 0.")
 	o.showVersion = fs.Bool("version", false, "Print the version and exit.")
 	o.verbose = fs.Bool("verbose", false, "With --version: also print the Go version, platform and commit, for bug reports.")
 	o.execute = fs.Bool("execute", false, "After measuring, submit each fixture call signed with $"+secretKeyEnv+" and exit 1 if one fails. Changes ledger state; refuses the public network.")
@@ -128,8 +133,8 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	}
 	baselinePath, newPath, fixturePath, rpcURL := o.baseline, o.newPath, o.fixture, o.rpcURL
 	outputJSON, commitSHA := o.outputJSON, o.commitSHA
-	maxDeltaPct, capWarningPct := o.maxDeltaPct, o.capWarningPct
-	failOnCapWarning, showVersion, execute := o.failOnCapWarning, o.showVersion, o.execute
+	maxDeltaPct, capWarningPct, staleBaselinePct := o.maxDeltaPct, o.capWarningPct, o.staleBaselinePct
+	failOnCapWarning, failOnStaleBaseline, showVersion, execute := o.failOnCapWarning, o.failOnStaleBaseline, o.showVersion, o.execute
 	maxIncrease := o.maxIncrease
 	inclusionFee, maxTotalFee, verbose, executeOnly := o.inclusionFee, o.maxTotalFee, o.verbose, *o.executeOnly
 	if *rpcURL == "" {
@@ -154,13 +159,13 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	thresholds := Thresholds{MaxDeltaPct: *maxDeltaPct, CapWarningPct: *capWarningPct, MaxIncrease: map[string]int64{}}
 	// flag accepts NaN and Inf. Every comparison with NaN is false, so it would pass validation
 	// and then silently never report a regression.
-	for _, v := range []float64{*maxDeltaPct, *capWarningPct} {
+	for _, v := range []float64{*maxDeltaPct, *capWarningPct, *staleBaselinePct} {
 		if math.IsNaN(v) || math.IsInf(v, 0) {
 			problems = append(problems, "Thresholds must be finite numbers (use 0 to disable a check).")
 			break
 		}
 	}
-	negative := *maxDeltaPct < 0 || *capWarningPct < 0
+	negative := *maxDeltaPct < 0 || *capWarningPct < 0 || *staleBaselinePct < 0
 	for metric, v := range maxIncrease {
 		negative = negative || *v < 0
 		thresholds.MaxIncrease[metric] = *v
@@ -181,6 +186,9 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	}
 	if *failOnCapWarning && *capWarningPct == 0 {
 		problems = append(problems, "--fail-on-cap-warning needs --cap-warning-pct above 0.")
+	}
+	if *failOnStaleBaseline && *staleBaselinePct == 0 {
+		problems = append(problems, "--fail-on-stale-baseline needs --stale-baseline-pct above 0.")
 	}
 	if *baselinePath == "" {
 		problems = append(problems, "--baseline is required.")
@@ -402,6 +410,44 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	markdown := FormatDiffs(results)
 	fmt.Fprint(stdout, markdown)
 	fmt.Fprint(stdout, networkNote)
+
+	var staleFuncs []string
+	seenStaleFuncs := map[string]bool{}
+	for _, d := range results {
+		if d.Unavailable || d.Added || d.Removed {
+			continue
+		}
+		if d.BaselineValue > 0 && d.NewValue < d.BaselineValue {
+			dropPct := float64(d.BaselineValue-d.NewValue) * 100.0 / float64(d.BaselineValue)
+			if *staleBaselinePct > 0 && dropPct > *staleBaselinePct {
+				if !seenStaleFuncs[d.FunctionName] {
+					seenStaleFuncs[d.FunctionName] = true
+					staleFuncs = append(staleFuncs, d.FunctionName)
+				}
+			}
+		}
+	}
+
+	if len(staleFuncs) > 0 {
+		slices.Sort(staleFuncs)
+		cmdArgs := []string{"budget-core"}
+		for _, arg := range args {
+			if strings.HasPrefix(arg, "--output-json=") {
+				cmdArgs = append(cmdArgs, arg)
+			} else if arg == "--output-json" {
+				// handled next iteration
+			}
+		}
+		// If output-json was given, suggest updating that file, otherwise suggest updating baseline
+		refreshTarget := "baseline.json"
+		if *outputJSON != "" {
+			refreshTarget = *outputJSON
+		} else if *baselinePath != "" {
+			refreshTarget = *baselinePath
+		}
+		note := fmt.Sprintf("\nBaseline is generous for %s; refresh with:\n  budget-core --baseline %s ... --output-json %s\n", strings.Join(staleFuncs, ", "), refreshTarget, refreshTarget)
+		fmt.Fprint(stdout, note)
+	}
 	if caps.Limits != nil {
 		fmt.Fprintf(stdout, "\n%% of Cap uses the network's per-transaction limits at protocol %d, ledger %d.\n", caps.ProtocolVersion, caps.Ledger)
 		if line := server.Version.Line(); line != "" {
@@ -434,6 +480,7 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		return exitRegression
 	}
 	capWarnings := 0
+	staleCount := len(staleFuncs)
 	for _, d := range results {
 		if d.Regression {
 			return exitRegression
@@ -444,6 +491,10 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	}
 	if *failOnCapWarning && capWarnings > 0 {
 		fmt.Fprintf(stderr, "Failing: %d cap warning(s) and --fail-on-cap-warning is set.\n", capWarnings)
+		return exitRegression
+	}
+	if *failOnStaleBaseline && staleCount > 0 {
+		fmt.Fprintf(stderr, "Failing: stale baseline detected and --fail-on-stale-baseline is set.\n")
 		return exitRegression
 	}
 	return exitOK

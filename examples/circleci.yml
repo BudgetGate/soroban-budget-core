@@ -1,0 +1,51 @@
+version: 2.1
+
+jobs:
+  budget-check:
+    docker:
+      - image: cimg/base:2024.03
+    environment:
+      V: "v0.2.8"
+      ASSET: "budget-core-linux-amd64"
+    steps:
+      - checkout
+      - run:
+          name: Install and verify binary
+          command: |
+            curl -sSLO https://github.com/BudgetGate/soroban-budget-core/releases/download/$V/$ASSET
+            curl -sSLO https://github.com/BudgetGate/soroban-budget-core/releases/download/$V/SHA256SUMS
+            grep $ASSET SHA256SUMS | sha256sum --check
+            chmod +x $ASSET
+            sudo mv $ASSET /usr/local/bin/budget-core
+      - restore_cache:
+          keys:
+            - budget-baseline-{{ .Branch }}
+            - budget-baseline-main
+            - budget-baseline-
+      - run:
+          name: Run Budget Comparison and Baseline Update
+          command: |
+            if [ ! -f baseline.json ]; then
+              echo '{"schema_version":"2.0","functions":[]}' > baseline.json
+            fi
+
+            # If on main/default branch, update baseline snapshot
+            if [ "$CIRCLE_BRANCH" = "main" ]; then
+              budget-core --fixture testdata/counter/fixture_v2.json --rpc-url "$SOROBAN_RPC_URL" > baseline.json
+              echo "Baseline updated for main"
+            fi
+
+            # Compare new measurements against baseline (exit 1 on regression, exit 2 on error)
+            budget-core --baseline baseline.json --fixture testdata/counter/fixture_v2.json --rpc-url "$SOROBAN_RPC_URL"
+      - save_cache:
+          key: budget-baseline-{{ .Branch }}-{{ .BuildNum }}
+          paths:
+            - baseline.json
+
+workflows:
+  version: 2
+  budget-workflow:
+    jobs:
+      - budget-check:
+          context:
+            - soroban-secrets
