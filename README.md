@@ -119,6 +119,27 @@ go build -o budget-core .
 
 ## 🛠️ Usage
 
+### Commands
+
+```bash
+# Check that snapshot files are valid (offline, reports every problem).
+budget-core validate snapshot.json [other.json...]
+
+# Merge snapshots from parallel jobs into one (offline).
+budget-core merge a.json b.json --output merged.json
+budget-core merge a.json b.json --output merged.json --prefix
+
+# Keep a local cost history (offline, atomic write).
+budget-core history append --history history.json snapshot.json
+budget-core history append --history history.json snapshot.json --limit 200
+
+# Summarise a history file (offline).
+budget-core history report history.json
+budget-core history report history.json --since 2026-01-01
+```
+
+`validate` exits `2` when any file is invalid. `merge` exits `2` on conflicting inputs. `history append` refuses to overwrite an invalid history file. `history report` exits `2` when `--since` matches no snapshot or the range spans networks.
+
 1. Provide a baseline snapshot with `--baseline`. For the first run, start from an empty one and save the result as your baseline:
    ```bash
    echo '{"schema_version":"2.0","functions":[]}' > empty.json

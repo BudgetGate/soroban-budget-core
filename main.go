@@ -113,6 +113,20 @@ type runServer struct {
 }
 
 func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		switch args[0] {
+		case "validate":
+			return runValidate(args[1:], stdout, stderr)
+		case "merge":
+			return runMerge(args[1:], stdout, stderr)
+		case "history":
+			return runHistory(args[1:], stdout, stderr)
+		default:
+			fmt.Fprintf(stderr, "Unknown command %q.\n", args[0])
+			fmt.Fprintln(stderr, shortUsage)
+			return exitError
+		}
+	}
 	fs, o := newFlagSet()
 	// The flag package would print its own message and usage; both are written below instead.
 	fs.SetOutput(io.Discard)

@@ -50,7 +50,13 @@ const helpExamples = `Examples:
 
   Measure, save the result as the next baseline, and fail on any rise over 5%:
     budget-core --baseline snapshot.json --fixture fixture.json \
-      --output-json snapshot.json --max-delta-pct 5`
+      --output-json snapshot.json --max-delta-pct 5
+
+  Validate, merge, and keep a local history (offline):
+    budget-core validate snapshot.json
+    budget-core merge a.json b.json --output merged.json
+    budget-core history append --history history.json snapshot.json
+    budget-core history report history.json`
 
 const helpExit = `Exit codes:
   0  no regression (also -h and --version)
