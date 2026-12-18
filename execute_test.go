@@ -61,7 +61,7 @@ func transferEnvelope(t *testing.T, kp *keypair.Full) string {
 
 // execRPC fakes the RPC calls of an execution with captured testnet responses. sends and gets are
 // the captured files answered in turn to sendTransaction and getTransaction (the last repeats).
-// It also answers the cap lookups and two-leeway measurements like paddingRPC, so run() works.
+// It also answers the cap lookups and two-leeway measurements like paddingRPC, so run(context.Background(), ) works.
 type execRPC struct {
 	t        *testing.T
 	sim      []byte
@@ -419,7 +419,7 @@ func TestRunExecute(t *testing.T) {
 
 			var stdout, stderr strings.Builder
 			args := append([]string{"--baseline", base, "--rpc-url", ts.URL, "--execute"}, tt.args...)
-			code := run(args, &stdout, &stderr)
+			code := run(context.Background(), args, &stdout, &stderr)
 			assert.Equal(t, tt.wantCode, code, stderr.String())
 			if tt.wantOut != "" {
 				assert.Contains(t, stdout.String(), tt.wantOut)

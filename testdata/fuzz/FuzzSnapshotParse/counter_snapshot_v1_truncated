@@ -1,0 +1,2 @@
+go test fuzz v1
+string("{\n  \"schema_version\": \"2.0\",\n  \"network\": \"testnet\",\n  \"generated_at\": \"2026-10-27T14:07:42Z\",\n  \"commit_sha\": \"\",\n  \"functions\": [\n    {\n      \"name\": \"bump\",\n      \"fixture_id\": \"counter_bump\",\n    ")

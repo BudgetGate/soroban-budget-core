@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/url"
 	"os"
 	"os/signal"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/stellar/go-stellar-sdk/network"
@@ -38,7 +40,9 @@ const (
 var version = ""
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
 // envOrDefault returns the value of the environment variable key, or fallback when it is unset or empty.
@@ -51,13 +55,13 @@ func envOrDefault(key, fallback string) string {
 
 // options holds the value of every flag of one run.
 type options struct {
-	baseline, newPath, fixture, rpcURL, outputJSON, commitSHA, explorerURL *string
-	maxDeltaPct, capWarningPct                                             *float64
-	failOnCapWarning, showVersion, verbose, execute                        *bool
-	executeTimeout                                                         *time.Duration
-	inclusionFee, maxTotalFee                                              *int64
-	executeOnly                                                            *stringList
-	maxIncrease                                                            map[string]*int64
+	baseline, newPath, fixture, rpcURL, outputJSON, outputReportJSON, commitSHA, explorerURL *string
+	maxDeltaPct, capWarningPct                                                               *float64
+	failOnCapWarning, showVersion, verbose, execute                                          *bool
+	executeTimeout                                                                           *time.Duration
+	inclusionFee, maxTotalFee                                                                *int64
+	executeOnly                                                                              *stringList
+	maxIncrease                                                                              map[string]*int64
 }
 
 // newFlagSet defines every flag. The usage text of each flag is what --help prints (see help.go).
@@ -71,6 +75,7 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	// from SOROBAN_RPC_URL may carry an API token.
 	o.rpcURL = fs.String("rpc-url", "", "Soroban RPC URL (default: $"+rpcURLEnv+" if set, else "+defaultRPCURL+").")
 	o.outputJSON = fs.String("output-json", "", "Write the new snapshot to this file.")
+	o.outputReportJSON = fs.String("output-report-json", "", "Write the diff report as JSON to this file.")
 	o.commitSHA = fs.String("commit-sha", "", "Commit of the contract code being measured, recorded in the snapshot (fixture runs).")
 	o.maxDeltaPct = fs.Float64("max-delta-pct", 10.0, "Regression when a metric rises by more than this percentage.")
 	o.capWarningPct = fs.Float64("cap-warning-pct", 80.0, "Warn when a metric exceeds this percentage of its network cap. At 0, a --new run needs no network.")
@@ -97,12 +102,15 @@ func newFlagSet() (*flag.FlagSet, *options) {
 // run executes the CLI and returns its exit code. stdout carries only the Markdown report, so
 // callers can use it as-is; progress and error messages go to stderr. Help asked for with -h goes
 // to stdout and exits 0; usage shown after an error goes to stderr and exits 2.
-func run(args []string, stdout, stderr io.Writer) int {
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var server runServer
-	code := runWith(args, stdout, stderr, &server)
+	code := runWith(ctx, args, stdout, stderr, &server)
 	// The server's version matters most when a run fails, so it is also reported then.
 	if code == exitError && server.Version.Line() != "" {
 		fmt.Fprintln(stderr, server.Version.Line())
+	}
+	if code == exitError && ctx.Err() != nil {
+		fmt.Fprintln(stderr, "Run interrupted (context cancelled).")
 	}
 	return code
 }
@@ -112,7 +120,7 @@ type runServer struct {
 	Version RPCVersion
 }
 
-func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
+func runWith(ctx context.Context, args []string, stdout, stderr io.Writer, server *runServer) int {
 	fs, o := newFlagSet()
 	// The flag package would print its own message and usage; both are written below instead.
 	fs.SetOutput(io.Discard)
@@ -127,7 +135,7 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		return exitError
 	}
 	baselinePath, newPath, fixturePath, rpcURL := o.baseline, o.newPath, o.fixture, o.rpcURL
-	outputJSON, commitSHA := o.outputJSON, o.commitSHA
+	outputJSON, outputReportJSON, commitSHA := o.outputJSON, o.outputReportJSON, o.commitSHA
 	maxDeltaPct, capWarningPct := o.maxDeltaPct, o.capWarningPct
 	failOnCapWarning, showVersion, execute := o.failOnCapWarning, o.showVersion, o.execute
 	maxIncrease := o.maxIncrease
@@ -182,11 +190,14 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	if *failOnCapWarning && *capWarningPct == 0 {
 		problems = append(problems, "--fail-on-cap-warning needs --cap-warning-pct above 0.")
 	}
-	if *baselinePath == "" {
-		problems = append(problems, "--baseline is required.")
+	if *fixturePath != "" && *newPath != "" {
+		problems = append(problems, "Provide only one of --new or --fixture.")
 	}
 	if *fixturePath == "" && *newPath == "" {
 		problems = append(problems, "Must provide either --new or --fixture.")
+	}
+	if u, err := url.Parse(*rpcURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		problems = append(problems, "--rpc-url must be an absolute http(s) URL.")
 	}
 	if *execute && *fixturePath == "" {
 		problems = append(problems, "--execute needs --fixture.")
@@ -242,9 +253,16 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		}
 	}
 
-	baseline, code := readSnapshot("baseline", *baselinePath, stderr)
-	if code != exitOK {
-		return code
+	var baseline *Snapshot
+	var code int
+	if *baselinePath == "" {
+		fmt.Fprintln(stderr, "No --baseline: comparing against an empty baseline.")
+		baseline = &Snapshot{SchemaVersion: CurrentSchemaVersion}
+	} else {
+		baseline, code = readSnapshot("baseline", *baselinePath, stderr)
+		if code != exitOK {
+			return code
+		}
 	}
 	// A baseline written before names had to be unique may repeat one. Comparing against either
 	// entry would be a guess, so those functions get no baseline and show as new; the next
@@ -261,11 +279,11 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	if *fixturePath != "" || *capWarningPct > 0 {
 		fmt.Fprintf(stderr, "Reading network caps from %s...\n", redactURL(*rpcURL))
 		// Best effort, with its own short time limit: it never fails or slows the run.
-		if v, ok := FetchRPCVersion(context.Background(), *rpcURL); ok {
+		if v, ok := FetchRPCVersion(ctx, *rpcURL); ok {
 			server.Version = v
 		}
 		var err error
-		caps, err = FetchNetworkCaps(context.Background(), *rpcURL)
+		caps, err = FetchNetworkCaps(ctx, *rpcURL)
 		if err != nil {
 			fmt.Fprintf(stderr, "Error reading network caps from %s: %v\n", redactURL(*rpcURL), err)
 			return exitError
@@ -314,7 +332,7 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 
 		var funcs []FunctionCost
 		for _, f := range fixtures {
-			res, simResp, err := MeasureResources(context.Background(), *rpcURL, f.XDR)
+			res, simResp, err := MeasureResources(ctx, *rpcURL, f.XDR)
 			if err != nil {
 				fmt.Fprintf(stderr, "Failed to measure resources for %s: %v\n", f.Name, err)
 				return exitError
@@ -355,9 +373,7 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 
 		// Every call is measured before any runs, so execution never changes the measured state.
 		if executor != nil {
-			// Ctrl-C stops the wait; the hashes of what was already submitted are printed below.
-			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-			defer stop()
+			// Ctrl-C cancels ctx; the hashes of what was already submitted are printed below.
 			for _, f := range fixtures {
 				if reason, skip := skips[f.Name]; skip {
 					execResults = append(execResults, ExecResult{Name: f.Name, NotRun: reason})
@@ -425,6 +441,13 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	if *outputJSON != "" {
 		if err := writeSnapshot(*outputJSON, newSnapshot); err != nil {
 			fmt.Fprintf(stderr, "Error writing --output-json: %v\n", err)
+			return exitError
+		}
+	}
+	if *outputReportJSON != "" {
+		report := buildReport(newSnapshot, caps, results, time.Now().UTC())
+		if err := writeReportJSON(*outputReportJSON, report); err != nil {
+			fmt.Fprintf(stderr, "Error writing --output-report-json %s: %v\n", *outputReportJSON, err)
 			return exitError
 		}
 	}
