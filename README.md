@@ -20,6 +20,7 @@
 
 ## 🚀 Features
 
+- **Troubleshooting:** See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for a list of error messages and how to fix them.
 - **Resource Tracking:** Compares CPU instructions, read/write bytes, and the number of ledger entries read and written. Memory is not compared: current Soroban RPC versions no longer report it from `simulateTransaction`.
 - **Regression Detection:** Flags a metric that rises by more than a percentage (10% by default) or by more than an absolute amount you set. Functions added to or removed from the fixture are reported too.
 - **Network Caps:** Shows how close each metric is to the network's per-transaction limit, read live from the RPC.
@@ -259,6 +260,8 @@ A row turns `❌ REGRESSION` when a metric breaks its percentage or absolute lim
 `--output-json` is written atomically: core writes a temporary file next to it, flushes it to disk and renames it over the target, so an interrupted run or a full disk leaves the old file whole, and no temporary file behind. Missing folders in the path are created. The file ends with a newline, keeps the permissions of the file it replaces (a new file gets `0644` less the umask, as before), and two runs writing the same path leave one complete file. A path that is a folder, a read-only file or a disk that fills up exits `2` with a message naming the path and the cause. The tests run on Windows in the `Windows tests` workflow.
 
 ### Exit codes
+
+See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for a list of error messages and how to fix them.
 
 | Code | Meaning |
 |------|---------|
