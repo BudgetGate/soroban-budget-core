@@ -31,6 +31,7 @@ func TestRunExitCodes(t *testing.T) {
 	regressed := write("regressed.json", `{"schema_version": "2.0", "functions": [{"name": "f", "cpu_instructions": 2000, "read_bytes": 144, "write_bytes": 0, "read_entries": 2, "write_entries": 0}]}`)
 	badJSON := write("bad.json", `{bad`)
 	badVersion := write("v3.json", `{"schema_version": "3.0", "functions": []}`)
+	bad21Limits := write("v21_bad.json", `{"schema_version": "2.1", "protocol_version": 29, "caps_ledger": 12345, "network_limits": {}, "functions": []}`)
 	fixture := write("fixture.json", `[{"name": "f", "fixture_id": "t", "xdr": "AAAA"}]`)
 	dupFixture := write("dup-fixture.json", `[{"name": "f", "fixture_id": "t", "xdr": "AAAA"}, {"name": "f", "fixture_id": "u", "xdr": "AAAA"}]`)
 	// f twice, with different costs: either one would be a guess as the baseline.
@@ -40,6 +41,10 @@ func TestRunExitCodes(t *testing.T) {
 	onMainnet := write("mainnet.json", `{"schema_version": "2.0", "network": "mainnet", "generated_at": "2026-11-09T00:00:00Z", "functions": [{"name": "f", "cpu_instructions": 1000, "read_bytes": 144, "write_bytes": 0, "read_entries": 2, "write_entries": 0}]}`)
 	onTestnet := write("testnet.json", `{"schema_version": "2.0", "network": "testnet", "generated_at": "2026-11-09T00:00:00Z", "functions": [{"name": "f", "cpu_instructions": 2000, "read_bytes": 144, "write_bytes": 0, "read_entries": 2, "write_entries": 0}]}`)
 	placeholderTestnet := write("placeholder.json", `{"schema_version": "1.0", "network": "testnet", "generated_at": "", "functions": [{"name": "f", "cpu_instructions": 1000, "read_bytes": 144, "write_bytes": 0, "read_entries": 2, "write_entries": 0}]}`)
+	baseFixtureID := write("base_fid.json", `{"schema_version": "2.0", "functions": [{"name": "f", "fixture_id": "id_old", "cpu_instructions": 1000, "read_bytes": 144, "write_bytes": 0, "read_entries": 2, "write_entries": 0}]}`)
+	changedFixtureID := write("changed_fid.json", `{"schema_version": "2.0", "functions": [{"name": "f", "fixture_id": "id_new", "cpu_instructions": 1000, "read_bytes": 144, "write_bytes": 0, "read_entries": 2, "write_entries": 0}]}`)
+	sameFixtureID := write("same_fid.json", `{"schema_version": "2.0", "functions": [{"name": "f", "fixture_id": "id_old", "cpu_instructions": 1000, "read_bytes": 144, "write_bytes": 0, "read_entries": 2, "write_entries": 0}]}`)
+	emptyFixtureID := write("empty_fid.json", `{"schema_version": "2.0", "functions": [{"name": "f", "fixture_id": "", "cpu_instructions": 1000, "read_bytes": 144, "write_bytes": 0, "read_entries": 2, "write_entries": 0}]}`)
 	missing := filepath.Join(dir, "missing.json")
 	rpcArchived := archivedRPC(t)
 	defer rpcArchived.Close()
@@ -114,6 +119,10 @@ func TestRunExitCodes(t *testing.T) {
 		{name: "placeholder network in an old baseline still compares", args: []string{"--baseline", placeholderTestnet, "--new", onMainnet}, want: exitOK, wantStdout: "| f | CPUInstructions | 1000 | 1000 |"},
 		{name: "unknown network in the new snapshot still compares", args: []string{"--baseline", onMainnet, "--new", regressed}, want: exitRegression, wantStdout: "❌ REGRESSION"},
 		{name: "fixture regresses", args: []string{"--baseline", base, "--fixture", fixture, "--rpc-url", rpcOK.URL}, want: exitRegression, wantStdout: "| f | CPUInstructions | 1000 | 91406 |", wantStderr: "Simulating transactions from fixture"},
+		{name: "changed fixture_id warns and keeps exit code", args: []string{"--baseline", baseFixtureID, "--new", changedFixtureID}, want: exitOK, wantStdout: "affected functions with changed `fixture_id`", wantStderr: "Warning: function(s) f (baseline \"id_old\", new \"id_new\") changed fixture_id"},
+		{name: "same fixture_id does not warn", args: []string{"--baseline", baseFixtureID, "--new", sameFixtureID}, want: exitOK, wantStderr: ""},
+		{name: "empty fixture_id does not warn", args: []string{"--baseline", emptyFixtureID, "--new", changedFixtureID}, want: exitOK, wantStderr: ""},
+		{name: "different networks do not fixture_id warn", args: []string{"--baseline", onMainnet, "--new", onTestnet}, want: exitOK, wantStderr: "baseline was measured on \"mainnet\" and the new snapshot on \"testnet\"; comparing every function as new"},
 	}
 
 	for _, tt := range tests {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strconv"
 	"fmt"
 	"strings"
 )
@@ -29,6 +30,38 @@ type DiffResult struct {
 	Unavailable    bool // metric missing from the baseline or the new snapshot
 	Added          bool // function is not in the baseline; only NewValue and the cap figures apply
 	Removed        bool // function is in the baseline but not in the new snapshot; one row, no metric
+}
+
+type FixtureIDChange struct {
+	FunctionName string
+	BaselineID   string
+	NewID        string
+}
+
+func DetectFixtureIDChanges(baseline, newSnapshot *Snapshot) []FixtureIDChange {
+	var changes []FixtureIDChange
+	baselineMap := make(map[string]string)
+	for _, fn := range baseline.Functions {
+		if fn.FixtureID != "" {
+			baselineMap[fn.Name] = fn.FixtureID
+		}
+	}
+	seen := make(map[string]bool)
+	for _, newFn := range newSnapshot.Functions {
+		if newFn.FixtureID == "" {
+			continue
+		}
+		baseID, exists := baselineMap[newFn.Name]
+		if exists && baseID != newFn.FixtureID && !seen[newFn.Name] {
+			seen[newFn.Name] = true
+			changes = append(changes, FixtureIDChange{
+				FunctionName: newFn.Name,
+				BaselineID:   baseID,
+				NewID:        newFn.FixtureID,
+			})
+		}
+	}
+	return changes
 }
 
 func CompareSnapshots(baseline, newSnapshot *Snapshot, thresholds Thresholds) []DiffResult {
@@ -217,6 +250,10 @@ func escapeCell(s string) string {
 }
 
 func FormatDiffs(results []DiffResult) string {
+	return FormatDiffsWithFixtureChanges(results, nil)
+}
+
+func FormatDiffsWithFixtureChanges(results []DiffResult, fixtureChanges []FixtureIDChange) string {
 	// A strings.Builder appends in place; adding to a string in a loop copied the whole report for
 	// every row, which is quadratic in the number of functions.
 	var markdown strings.Builder
@@ -253,6 +290,16 @@ func FormatDiffs(results []DiffResult) string {
 
 		fmt.Fprintf(&markdown, "| %s | %s | %d | %d | %d | %s | %s | %s |\n",
 			escapeCell(res.FunctionName), res.Metric, res.BaselineValue, res.NewValue, res.Delta, formatChangePct(res), formatCapPct(res), status)
+	}
+
+	if len(fixtureChanges) > 0 {
+		markdown.WriteString("\n> **Note:** Affected functions with changed `fixture_id`: ")
+		var parts []string
+		for _, fc := range fixtureChanges {
+			parts = append(parts, fmt.Sprintf("%s (baseline %s, new %s)", escapeCell(fc.FunctionName), strconv.Quote(fc.BaselineID), strconv.Quote(fc.NewID)))
+		}
+		markdown.WriteString(strings.Join(parts, ", "))
+		markdown.WriteString(". Check that the new call is the intended one, then update the baseline.\n")
 	}
 
 	return markdown.String()

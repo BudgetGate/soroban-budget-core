@@ -344,13 +344,22 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 			funcs = append(funcs, fc)
 		}
 
-		// A fixture run always reads the network caps, so the network is known here.
+		limitsMap := map[string]int64{
+			"cpu_instructions": caps.Limits["CPUInstructions"],
+			"read_bytes":       caps.Limits["ReadBytes"],
+			"write_bytes":      caps.Limits["WriteBytes"],
+			"read_entries":     caps.Limits["ReadEntries"],
+			"write_entries":    caps.Limits["WriteEntries"],
+		}
 		newSnapshot = &Snapshot{
-			SchemaVersion: CurrentSchemaVersion,
-			Network:       networkName(caps.Passphrase),
-			GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
-			CommitSHA:     *commitSHA,
-			Functions:     funcs,
+			SchemaVersion:   CurrentSchemaVersion,
+			ProtocolVersion: caps.ProtocolVersion,
+			CapsLedger:      caps.Ledger,
+			NetworkLimits:   limitsMap,
+			Network:         networkName(caps.Passphrase),
+			GeneratedAt:     time.Now().UTC().Format(time.RFC3339),
+			CommitSHA:       *commitSHA,
+			Functions:       funcs,
 		}
 
 		// Every call is measured before any runs, so execution never changes the measured state.
@@ -381,6 +390,10 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		if code != exitOK {
 			return code
 		}
+		// Preserve the input snapshot's schema_version when round-tripping --new without --fixture
+		if newSnapshot.SchemaVersion != "" {
+			// Keep whatever version the input had (e.g. 2.0)
+		}
 		if dups := duplicateNames(newSnapshot.Functions, functionName); len(dups) > 0 {
 			fmt.Fprintf(stderr, "New snapshot has more than one function named %s; each name must be unique, since the baseline is matched by name.\n", quotedList(dups))
 			return exitError
@@ -391,15 +404,25 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	// every function as new instead of failing, so a caller that saves this run's snapshot as the
 	// next baseline (the Action on the default branch) recovers on its own.
 	networkNote := ""
+	var fixtureChanges []FixtureIDChange
 	if base, cur := snapshotNetwork(baseline), snapshotNetwork(newSnapshot); base != "" && cur != "" && base != cur {
 		fmt.Fprintf(stderr, "Warning: the baseline was measured on %s and the new snapshot on %s; comparing every function as new.\n", strconv.Quote(base), strconv.Quote(cur))
 		networkNote = fmt.Sprintf("\nThe baseline was measured on %s, not %s, so every function is compared as new.\n", escapeCell(base), escapeCell(cur))
 		baseline.Functions = nil
+	} else {
+		fixtureChanges = DetectFixtureIDChanges(baseline, newSnapshot)
+		if len(fixtureChanges) > 0 {
+			var parts []string
+			for _, fc := range fixtureChanges {
+				parts = append(parts, fmt.Sprintf("%s (baseline %s, new %s)", fc.FunctionName, strconv.Quote(fc.BaselineID), strconv.Quote(fc.NewID)))
+			}
+			fmt.Fprintf(stderr, "Warning: function(s) %s changed fixture_id; check that the new call is the intended one, then update the baseline.\n", strings.Join(parts, ", "))
+		}
 	}
 
 	results := CompareSnapshots(baseline, newSnapshot, thresholds)
 
-	markdown := FormatDiffs(results)
+	markdown := FormatDiffsWithFixtureChanges(results, fixtureChanges)
 	fmt.Fprint(stdout, markdown)
 	fmt.Fprint(stdout, networkNote)
 	if caps.Limits != nil {
