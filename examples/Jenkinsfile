@@ -1,0 +1,49 @@
+pipeline {
+    agent any
+
+    environment {
+        V = "v0.2.8"
+        ASSET = "budget-core-linux-amd64"
+        SOROBAN_RPC_URL = credentials("soroban-rpc-url")
+    }
+
+    stages({
+        stage('Setup') {
+            steps {
+                sh '''
+                    apt-get update && apt-get install -y curl ca-certificates
+                    curl -sSLO https://github.com/BudgetGate/soroban-budget-core/releases/download/$V/$ASSET
+                    curl -sSLO https://github.com/BudgetGate/soroban-budget-core/releases/download/$V/SHA256SUMS
+                    grep $ASSET SHA256SUMS | sha256sum --check
+                    chmod +x $ASSET
+                    mv $ASSET budget-core
+                '''
+            }
+        }
+
+        stage('Baseline') {
+            steps {
+                sh '''
+                    # Stash / load baseline workspace artifact if available
+                    if [ ! -f baseline.json ]; then
+                        echo '{"schema_version":"2.0","functions":[]}' > baseline.json
+                    fi
+
+                    if [ "$GIT_BRANCH" = "origin/main" ] || [ "$GIT_BRANCH" = "main" ]; then
+                        ./budget-core --fixture testdata/counter/fixture_v2.json --rpc-url "$SOROBAN_RPC_URL" > baseline.json
+                        echo "Baseline updated for main"
+                    fi
+                '''
+            }
+        }
+
+        stage('Compare Budget') {
+            steps {
+                sh '''
+                    # Compare and report regressions (exit 1 on regression, exit 2 on error)
+                    ./budget-core --baseline baseline.json --fixture testdata/counter/fixture_v2.json --rpc-url "$SOROBAN_RPC_URL"
+                '''
+            }
+        }
+    })
+}

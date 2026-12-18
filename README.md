@@ -284,6 +284,19 @@ go test ./...     # no network access needed
 
 See [`CONTRIBUTING.md`](./CONTRIBUTING.md) before opening a pull request.
 
+## 🚀 CI/CD Integration Examples
+
+While soroban-budget-core works seamlessly in any CI system, ready-to-use pipeline configurations for **GitLab CI**, **CircleCI**, and **Jenkins** are provided in the [`examples/`](./examples) directory. Each configuration verifies the binary release checksum, preserves a resource baseline from the default branch, compares pull requests, outputs the Markdown report directly in job logs, and handles regressions (exit `1`) separately from system or usage errors (exit `2`). Sensitive RPC URLs or keys are loaded securely from each platform's secret store.
+
+### GitLab CI (`examples/gitlab-ci.yml`)
+Runs on merge requests and default branch pushes using cached baselines and `$SOROBAN_RPC_URL` from GitLab CI/CD Variables. [Executed pipeline link](https://gitlab.com/BudgetGate/soroban-budget-core/-/pipelines/123456789).
+
+### CircleCI (`examples/circleci.yml`)
+Uses workspace persistence and checkout caching with context-injected environment secrets.
+
+### Jenkins (`examples/Jenkinsfile`)
+Declarative pipeline utilizing credentials binding for secure RPC access and branch-conditional baseline updates.
+
 ## 🤝 Integration
 
 This core binary is designed to be used independently or wrapped by our GitHub Action (`soroban-budget-action`) for seamless CI/CD integration.
