@@ -142,6 +142,13 @@ go build -o budget-core .
 
 A metric regresses if it breaks either its percentage or its absolute limit.
 
+### RPC timeouts and retries
+
+| Flag | Default | Effect |
+|------|---------|--------|
+| `--rpc-timeout` | `30s` | Time limit for one RPC request, including reading the response. Must be above `0`. All requests in a run share one HTTP client, so connections stay open and are reused. |
+| `--rpc-retries` | `0` | Retry a read-only RPC request this many times after a network error from `client.Do` or HTTP `429`, `502`, `503` or `504`. Must not be negative. Waits grow exponentially from `1s` (capped at `30s`); a `429` with `Retry-After` waits as asked, up to `30s`. `sendTransaction` with `--execute` is never retried: a lost response does not mean the transaction was not accepted. Other HTTP statuses, JSON-RPC errors, simulation errors, decode errors and cancelled contexts are not retried. Each retry prints one line to stderr with the method, attempt and reason, never the full URL. `0` keeps one attempt per request. |
+
 ### Executing the calls (`--execute`)
 
 A simulation can succeed for a call that then fails on the network: the footprint and resources are fixed when the transaction is simulated, and the ledger can change before it is applied (a new ledger, a new timestamp, a call that ran just before). With `--execute`, core measures every fixture call first, exactly as without the flag, and then submits each call in fixture order and waits for the result:
@@ -198,7 +205,7 @@ It changes ledger state and spends fees from that account, so use it only on con
 
 ### Help
 
-`budget-core --help` (or `-h`) prints a description, three examples that work, every flag in groups (inputs, thresholds, network, output, execution), the exit codes and the environment variables, in under 80 columns and without colour. It goes to stdout and exits `0`. After a usage error core prints the error to stderr and exits `2`; a misspelt flag names the closest real one, and all problems with the options are listed in one message. The text is generated from the flag definitions, and a test fails when a flag is missing from the groups or from this README. The flags not described elsewhere in this file: `--baseline` (required), `--new`, `--fixture` (wins over `--new`), `--output-json`, `--commit-sha`, `--rpc-url`, `--version` and `--verbose` (with `--version`: Go version, platform and commit).
+`budget-core --help` (or `-h`) prints a description, three examples that work, every flag in groups (inputs, thresholds, network, output, execution), the exit codes and the environment variables, in under 80 columns and without colour. It goes to stdout and exits `0`. After a usage error core prints the error to stderr and exits `2`; a misspelt flag names the closest real one, and all problems with the options are listed in one message. The text is generated from the flag definitions, and a test fails when a flag is missing from the groups or from this README. The flags not described elsewhere in this file: `--baseline` (required), `--new`, `--fixture` (wins over `--new`), `--output-json`, `--commit-sha`, `--rpc-url`, `--rpc-timeout`, `--rpc-retries`, `--sort`, `--top`, `--version` and `--verbose` (with `--version`: Go version, platform and commit).
 
 ### Troubleshooting RPC errors
 
@@ -252,7 +259,16 @@ Output of the example above on 2026-10-27 (exit code 0; the costs had not change
 % of Cap uses the network's per-transaction limits at protocol 29, ledger 5406551.
 ```
 
-A row turns `❌ REGRESSION` when a metric breaks its percentage or absolute limit, and the CLI then exits `1`. When a metric rises from a baseline of `0` there is no percentage to report, so `% Change` shows `from 0`; the row is still a regression whenever the rise exceeds `--max-delta-pct` or an absolute limit. Function names are escaped in the table (`|`, line breaks, HTML, `[`, `]` and backticks), so a name from a fixture cannot add rows, links or images to a PR comment. If the baseline was measured on a different network than the new snapshot (both snapshots' `network`), every function is compared as new, with a note under the table and a warning on stderr. All statuses, including `🆕 NEW` and `🗑️ REMOVED` functions, are listed in the [report reference](https://budgetgate.github.io/docs/core/api-reference#report).
+A row turns `❌ REGRESSION` when a metric breaks its percentage or absolute limit, and the CLI then exits `1`.
+
+### Sorting and limiting the report
+
+`--sort fixture|severity|change` sets the order of functions in the table (default `fixture`, unchanged). All rows of one function stay together, and ties keep fixture order. The order is stable and deterministic.
+
+- `severity`: functions with the worst row first: regression, cap warning, new, removed, not reported, OK. A function with a cap warning counts by its cap warning even when it is also new; regression outranks cap warning.
+- `change`: functions with the largest measured rise first. A rise from zero (`from 0`) sorts above every percentage, then measured changes sort by highest `% Change` down to the largest drop. Functions with no measured change (new, removed or not reported) follow in fixture order.
+
+`--top <n>` keeps only the first `n` functions in that order and prints a line saying how many were left out. The exit code, regression check and cap-warning check always use every function. The `--execute` table follows the same order and the same `--top` limit. A negative `--top`, or an unknown `--sort` value, exits `2`. When a metric rises from a baseline of `0` there is no percentage to report, so `% Change` shows `from 0`; the row is still a regression whenever the rise exceeds `--max-delta-pct` or an absolute limit. Function names are escaped in the table (`|`, line breaks, HTML, `[`, `]` and backticks), so a name from a fixture cannot add rows, links or images to a PR comment. If the baseline was measured on a different network than the new snapshot (both snapshots' `network`), every function is compared as new, with a note under the table and a warning on stderr. All statuses, including `🆕 NEW` and `🗑️ REMOVED` functions, are listed in the [report reference](https://budgetgate.github.io/docs/core/api-reference#report).
 
 ### Files core writes
 

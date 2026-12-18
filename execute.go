@@ -57,6 +57,7 @@ const defaultExecuteTimeout = 90 * time.Second
 // Executor submits fixture calls to the network after they have been measured.
 type Executor struct {
 	RPCURL     string
+	RPC        rpcConfig
 	Passphrase string
 	Key        *keypair.Full
 	// PollInterval is the wait between getTransaction calls; Timeout bounds the wait for one
@@ -143,7 +144,7 @@ func (e Executor) Execute(ctx context.Context, f FixtureEntry) (ExecResult, erro
 		return res, fmt.Errorf("the fixture's transaction is from %s, but %s is the key for %s", addr, secretKeyEnv, e.Key.Address())
 	}
 
-	seq, balance, err := accountState(ctx, e.RPCURL, source)
+	seq, balance, err := accountState(ctx, e.RPC, e.RPCURL, source)
 	if err != nil {
 		return res, err
 	}
@@ -167,7 +168,7 @@ func (e Executor) Execute(ctx context.Context, f FixtureEntry) (ExecResult, erro
 	if err != nil {
 		return res, fmt.Errorf("failed to encode the transaction: %w", err)
 	}
-	sim, err := SimulateTransaction(ctx, e.RPCURL, draft)
+	sim, err := SimulateTransaction(ctx, e.RPC, e.RPCURL, draft)
 	if err != nil {
 		return res, fmt.Errorf("simulating before execution: %w", err)
 	}
@@ -268,12 +269,12 @@ func insufficientBalance(address string, balance, maxFee, resourceFee, inclusion
 }
 
 // accountState reads an account's current sequence number and balance (stroops) with getLedgerEntries.
-func accountState(ctx context.Context, rpcURL string, account xdr.AccountId) (int64, int64, error) {
+func accountState(ctx context.Context, cfg rpcConfig, rpcURL string, account xdr.AccountId) (int64, int64, error) {
 	key, err := xdr.LedgerKey{Type: xdr.LedgerEntryTypeAccount, Account: &xdr.LedgerKeyAccount{AccountId: account}}.MarshalBinaryBase64()
 	if err != nil {
 		return 0, 0, fmt.Errorf("failed to encode the account key: %w", err)
 	}
-	body, err := postJSONRPC(ctx, rpcURL, "getLedgerEntries", map[string]interface{}{"keys": []string{key}})
+	body, err := postJSONRPC(ctx, cfg, rpcURL, "getLedgerEntries", map[string]interface{}{"keys": []string{key}})
 	if err != nil {
 		return 0, 0, err
 	}
@@ -305,11 +306,15 @@ func accountState(ctx context.Context, rpcURL string, account xdr.AccountId) (in
 }
 
 // sendTransaction submits a signed transaction. TRY_AGAIN_LATER is retried until the timeout.
+// --rpc-retries never retries sendTransaction: a lost response does not mean the transaction
+// was not accepted, and submitting it twice changes ledger state again.
 func (e Executor) send(ctx context.Context, signed string, balance, maxFee, resourceFee int64) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, e.Timeout)
 	defer cancel()
+	sendCfg := e.RPC
+	sendCfg.Retries = 0
 	for {
-		body, err := postJSONRPC(ctx, e.RPCURL, "sendTransaction", map[string]interface{}{"transaction": signed})
+		body, err := postJSONRPC(ctx, sendCfg, e.RPCURL, "sendTransaction", map[string]interface{}{"transaction": signed})
 		if err != nil {
 			return "", err
 		}
@@ -371,7 +376,7 @@ func (e Executor) wait(ctx context.Context, hash string, expires time.Time) (txS
 			return txStatus{}, e.waitEnded(ctx, hash, lastErr)
 		}
 		interval = nextPollInterval(interval, e.PollInterval)
-		body, err := postJSONRPC(waitCtx, e.RPCURL, "getTransaction", map[string]interface{}{"hash": hash})
+		body, err := postJSONRPC(waitCtx, e.RPC, e.RPCURL, "getTransaction", map[string]interface{}{"hash": hash})
 		if err != nil {
 			if waitCtx.Err() != nil {
 				return txStatus{}, e.waitEnded(ctx, hash, lastErr)
@@ -507,7 +512,7 @@ func loadSecretKey(getenv func(string) string) (*keypair.Full, error) {
 // short hash in brackets followed by its address. Every submitted call's full hash is also on stderr.
 func FormatExecutions(network, explorer string, results []ExecResult) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "\nExecuted on %s after measuring, in fixture order:\n\n", escapeCell(network))
+	fmt.Fprintf(&b, "\nExecuted on %s after measuring, in the report order:\n\n", escapeCell(network))
 	b.WriteString("| Function | Execution |\n")
 	b.WriteString("|----------|-----------|\n")
 	failed := false

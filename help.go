@@ -31,8 +31,8 @@ func helpGroups() []helpGroup {
 			{"max-write-bytes-increase", "n"}, {"max-read-entries-increase", "n"}, {"max-write-entries-increase", "n"},
 			{"cap-warning-pct", "pct"}, {"fail-on-cap-warning", ""},
 		}},
-		{"Network", []helpFlag{{"rpc-url", "url"}}},
-		{"Output", []helpFlag{{"output-json", "file"}}},
+		{"Network", []helpFlag{{"rpc-url", "url"}, {"rpc-timeout", "duration"}, {"rpc-retries", "n"}}},
+		{"Output", []helpFlag{{"output-json", "file"}, {"sort", "order"}, {"top", "n"}}},
 		{"Execution (changes ledger state; needs --fixture)", []helpFlag{{"execute", ""}, {"execute-only", "name"}, {"execute-timeout", "duration"}, {"inclusion-fee", "stroops"}, {"max-total-fee", "stroops"}, {"explorer-url", "url"}}},
 		{"Other", []helpFlag{{"version", ""}, {"verbose", ""}}},
 	}

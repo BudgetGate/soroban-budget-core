@@ -128,7 +128,7 @@ func TestSimulateTransaction(t *testing.T) {
 			}))
 			defer ts.Close()
 
-			resp, err := SimulateTransaction(context.Background(), ts.URL, "AAAAAAA...")
+			resp, err := SimulateTransaction(context.Background(), rpcConfig{}, ts.URL, "AAAAAAA...")
 			if tt.wantErr != "" {
 				assert.ErrorContains(t, err, tt.wantErr)
 				assert.Nil(t, resp)
@@ -153,7 +153,7 @@ func TestSimulateTransaction_ContextDeadline(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	resp, err := SimulateTransaction(ctx, ts.URL, "AAAAAAA...")
+	resp, err := SimulateTransaction(ctx, rpcConfig{}, ts.URL, "AAAAAAA...")
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.Nil(t, resp)
 	assert.Less(t, time.Since(start), 5*time.Second)
@@ -178,7 +178,7 @@ func TestPostJSONRPC_ResponseSize(t *testing.T) {
 			}))
 			defer ts.Close()
 
-			body, err := postJSONRPC(context.Background(), ts.URL, "getNetwork", nil)
+			body, err := postJSONRPC(context.Background(), rpcConfig{}, ts.URL, "getNetwork", nil)
 			if tt.wantErr != "" {
 				assert.ErrorContains(t, err, tt.wantErr)
 				assert.Nil(t, body)
@@ -291,7 +291,7 @@ func TestMeasureResources(t *testing.T) {
 			ts := paddingRPC(t, 91406, tt.minPad)
 			defer ts.Close()
 
-			res, resp, err := MeasureResources(context.Background(), ts.URL, "AAAAAAA...")
+			res, resp, err := MeasureResources(context.Background(), rpcConfig{}, ts.URL, "AAAAAAA...")
 			if tt.wantErr != "" {
 				assert.ErrorContains(t, err, tt.wantErr)
 				return
@@ -329,7 +329,7 @@ func TestMeasureResources_ArchivedEntries(t *testing.T) {
 	ts := archivedRPC(t)
 	defer ts.Close()
 
-	_, _, err := MeasureResources(context.Background(), ts.URL, "AAAAAAA...")
+	_, _, err := MeasureResources(context.Background(), rpcConfig{}, ts.URL, "AAAAAAA...")
 	assert.ErrorContains(t, err, "archived ledger entries (2)")
 }
 
@@ -381,7 +381,7 @@ func TestPostJSONRPC_ErrorHidesURL(t *testing.T) {
 	addr := ts.URL
 	ts.Close() // connections to it now fail, and the error would name the URL
 
-	_, err := postJSONRPC(context.Background(), addr+"/SECRET-TOKEN?apikey=SECRET-TOKEN", "getNetwork", nil)
+	_, err := postJSONRPC(context.Background(), rpcConfig{}, addr+"/SECRET-TOKEN?apikey=SECRET-TOKEN", "getNetwork", nil)
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "SECRET-TOKEN")
 	assert.Contains(t, err.Error(), addr)
@@ -451,7 +451,7 @@ func TestMeasureResources_LedgerChange(t *testing.T) {
 			ts, calls := ledgerRPC(t, tt.sims)
 			defer ts.Close()
 
-			res, _, err := MeasureResources(context.Background(), ts.URL, "AAAAAAA...")
+			res, _, err := MeasureResources(context.Background(), rpcConfig{}, ts.URL, "AAAAAAA...")
 			assert.Equal(t, tt.wantCalls, *calls)
 			if tt.wantErr != "" {
 				assert.ErrorContains(t, err, tt.wantErr)

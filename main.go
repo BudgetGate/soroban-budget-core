@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/http"
 	"os"
 	"os/signal"
 	"slices"
@@ -55,7 +56,11 @@ type options struct {
 	maxDeltaPct, capWarningPct                                             *float64
 	failOnCapWarning, showVersion, verbose, execute                        *bool
 	executeTimeout                                                         *time.Duration
+	rpcTimeout                                                             *time.Duration
+	rpcRetries                                                             *int
 	inclusionFee, maxTotalFee                                              *int64
+	sortOrder                                                              *string
+	top                                                                    *int
 	executeOnly                                                            *stringList
 	maxIncrease                                                            map[string]*int64
 }
@@ -70,6 +75,10 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	// The default is resolved after parsing, not set here: flag prints a default in -h, and a URL
 	// from SOROBAN_RPC_URL may carry an API token.
 	o.rpcURL = fs.String("rpc-url", "", "Soroban RPC URL (default: $"+rpcURLEnv+" if set, else "+defaultRPCURL+").")
+	o.rpcTimeout = fs.Duration("rpc-timeout", defaultRPCTimeout, "Time limit for one RPC request, such as 30s or 2m.")
+	o.rpcRetries = fs.Int("rpc-retries", 0, "Retry an RPC request this many times after a network error or HTTP 429/502/503/504. Read-only calls only; never sendTransaction.")
+	o.sortOrder = fs.String("sort", sortFixture, "Order of functions in the report: fixture, severity or change.")
+	o.top = fs.Int("top", 0, "Show only the first N functions in the report order (0 shows all). The exit code still uses every function.")
 	o.outputJSON = fs.String("output-json", "", "Write the new snapshot to this file.")
 	o.commitSHA = fs.String("commit-sha", "", "Commit of the contract code being measured, recorded in the snapshot (fixture runs).")
 	o.maxDeltaPct = fs.Float64("max-delta-pct", 10.0, "Regression when a metric rises by more than this percentage.")
@@ -132,6 +141,7 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	failOnCapWarning, showVersion, execute := o.failOnCapWarning, o.showVersion, o.execute
 	maxIncrease := o.maxIncrease
 	inclusionFee, maxTotalFee, verbose, executeOnly := o.inclusionFee, o.maxTotalFee, o.verbose, *o.executeOnly
+	rpcTimeout, rpcRetries, sortOrder, top := *o.rpcTimeout, *o.rpcRetries, *o.sortOrder, *o.top
 	if *rpcURL == "" {
 		*rpcURL = envOrDefault(rpcURLEnv, defaultRPCURL)
 	}
@@ -179,6 +189,18 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	if *maxTotalFee < 0 {
 		problems = append(problems, "--max-total-fee must not be negative.")
 	}
+	if rpcTimeout <= 0 {
+		problems = append(problems, "--rpc-timeout must be above 0.")
+	}
+	if rpcRetries < 0 {
+		problems = append(problems, "--rpc-retries must not be negative.")
+	}
+	if !validSortOrder(sortOrder) {
+		problems = append(problems, "--sort must be fixture, severity or change.")
+	}
+	if top < 0 {
+		problems = append(problems, "--top must not be negative.")
+	}
 	if *failOnCapWarning && *capWarningPct == 0 {
 		problems = append(problems, "--fail-on-cap-warning needs --cap-warning-pct above 0.")
 	}
@@ -224,6 +246,9 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		return exitError
 	}
 
+	// One HTTP client and one retry setting for the whole run, passed down to every RPC call.
+	rpcCfg := rpcConfig{Client: &http.Client{Timeout: rpcTimeout}, Retries: rpcRetries, RetryBase: defaultRetryBase, RetryMax: defaultRetryMax, Stderr: stderr}
+
 	var executor *Executor
 	if len(executeOnly) > 0 && !*execute {
 		fmt.Fprintln(stderr, "--execute-only needs --execute.")
@@ -235,7 +260,7 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 			fmt.Fprintln(stderr, err)
 			return exitError
 		}
-		executor = &Executor{RPCURL: *rpcURL, Key: key, PollInterval: time.Second, Timeout: *o.executeTimeout, InclusionFee: *inclusionFee,
+		executor = &Executor{RPCURL: *rpcURL, RPC: rpcCfg, Key: key, PollInterval: time.Second, Timeout: *o.executeTimeout, InclusionFee: *inclusionFee,
 			OnSubmit: func(name, hash string) { fmt.Fprintf(stderr, "Submitted %s: tx %s\n", name, hash) }}
 		if *maxTotalFee > 0 {
 			executor.Budget = &feeBudget{Limit: *maxTotalFee}
@@ -249,9 +274,25 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	// A baseline written before names had to be unique may repeat one. Comparing against either
 	// entry would be a guess, so those functions get no baseline and show as new; the next
 	// baseline saved from this run no longer has the duplicate.
+	if slices.ContainsFunc(baseline.Functions, func(fn FunctionCost) bool { return fn.Name == "" }) {
+		fmt.Fprintln(stderr, "Warning: the baseline has a function with an empty name; ignoring it.")
+		baseline.Functions = withoutNames(baseline.Functions, []string{""})
+	}
 	if dups := duplicateNames(baseline.Functions, functionName); len(dups) > 0 {
 		fmt.Fprintf(stderr, "Warning: the baseline has more than one function named %s; comparing them as new functions.\n", quotedList(dups))
 		baseline.Functions = withoutNames(baseline.Functions, dups)
+	}
+
+	// The fixture is read and checked completely before any network call, so a bad file fails
+	// offline with exit 2 and nothing is spent on a simulation.
+	var fixtures []FixtureEntry
+	var skips map[string]string
+	if *fixturePath != "" {
+		var code int
+		fixtures, skips, code = readFixture(*fixturePath, executeOnly, stderr)
+		if code != exitOK {
+			return code
+		}
 	}
 
 	// Caps are read live so they match the network and its current protocol version; there is no
@@ -261,11 +302,11 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	if *fixturePath != "" || *capWarningPct > 0 {
 		fmt.Fprintf(stderr, "Reading network caps from %s...\n", redactURL(*rpcURL))
 		// Best effort, with its own short time limit: it never fails or slows the run.
-		if v, ok := FetchRPCVersion(context.Background(), *rpcURL); ok {
+		if v, ok := FetchRPCVersion(context.Background(), rpcCfg, *rpcURL); ok {
 			server.Version = v
 		}
 		var err error
-		caps, err = FetchNetworkCaps(context.Background(), *rpcURL)
+		caps, err = FetchNetworkCaps(context.Background(), rpcCfg, *rpcURL)
 		if err != nil {
 			fmt.Fprintf(stderr, "Error reading network caps from %s: %v\n", redactURL(*rpcURL), err)
 			return exitError
@@ -279,31 +320,6 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	if *fixturePath != "" {
 		fmt.Fprintf(stderr, "Simulating transactions from fixture via %s...\n", redactURL(*rpcURL))
 
-		fixtureFile, err := os.Open(*fixturePath)
-		if err != nil {
-			fmt.Fprintf(stderr, "Error opening fixture: %v\n", err)
-			return exitError
-		}
-		defer fixtureFile.Close()
-
-		var fixtures []FixtureEntry
-		if err := json.NewDecoder(fixtureFile).Decode(&fixtures); err != nil {
-			fmt.Fprintf(stderr, "Error decoding fixture JSON: %v\n", err)
-			return exitError
-		}
-		if dups := duplicateNames(fixtures, func(f FixtureEntry) string { return f.Name }); len(dups) > 0 {
-			fmt.Fprintf(stderr, "Fixture has more than one entry named %s; each name must be unique, since the baseline is matched by name.\n", quotedList(dups))
-			return exitError
-		}
-
-		// Checked before anything is measured or submitted: a typo must not run the wrong calls. An
-		// "execute" value is checked even without --execute, but only --execute makes use of it.
-		skips, err := executionSkips(fixtures, executeOnly)
-		if err != nil {
-			fmt.Fprintln(stderr, err)
-			return exitError
-		}
-
 		if executor != nil {
 			if caps.Passphrase == network.PublicNetworkPassphrase {
 				fmt.Fprintln(stderr, "--execute does not run on the public network: it submits every fixture call and changes ledger state.")
@@ -314,7 +330,7 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 
 		var funcs []FunctionCost
 		for _, f := range fixtures {
-			res, simResp, err := MeasureResources(context.Background(), *rpcURL, f.XDR)
+			res, simResp, err := MeasureResources(context.Background(), rpcCfg, *rpcURL, f.XDR)
 			if err != nil {
 				fmt.Fprintf(stderr, "Failed to measure resources for %s: %v\n", f.Name, err)
 				return exitError
@@ -381,6 +397,10 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		if code != exitOK {
 			return code
 		}
+		if slices.ContainsFunc(newSnapshot.Functions, func(fn FunctionCost) bool { return fn.Name == "" }) {
+			fmt.Fprintln(stderr, "New snapshot has a function with an empty name; each function must be named.")
+			return exitError
+		}
 		if dups := duplicateNames(newSnapshot.Functions, functionName); len(dups) > 0 {
 			fmt.Fprintf(stderr, "New snapshot has more than one function named %s; each name must be unique, since the baseline is matched by name.\n", quotedList(dups))
 			return exitError
@@ -398,9 +418,14 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	}
 
 	results := CompareSnapshots(baseline, newSnapshot, thresholds)
+	ordered := sortResults(results, sortOrder)
+	shown, total, omitted := limitResults(ordered, top)
 
-	markdown := FormatDiffs(results)
+	markdown := FormatDiffs(shown)
 	fmt.Fprint(stdout, markdown)
+	if omitted > 0 {
+		fmt.Fprintf(stdout, "\nShowing the first %d of %d functions (%d left out by --top); the exit code still uses every function.\n", top, total, omitted)
+	}
 	fmt.Fprint(stdout, networkNote)
 	if caps.Limits != nil {
 		fmt.Fprintf(stdout, "\n%% of Cap uses the network's per-transaction limits at protocol %d, ledger %d.\n", caps.ProtocolVersion, caps.Ledger)
@@ -413,7 +438,7 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	}
 	execFailed := false
 	if executor != nil {
-		fmt.Fprint(stdout, FormatExecutions(newSnapshot.Network, *o.explorerURL, execResults))
+		fmt.Fprint(stdout, FormatExecutions(newSnapshot.Network, *o.explorerURL, orderExecResults(execResults, shown)))
 		for _, r := range execResults {
 			execFailed = execFailed || r.Failed()
 		}
@@ -485,6 +510,36 @@ func writeSnapshot(path string, s *Snapshot) error {
 		_, err := w.Write(append(data, '\n'))
 		return err
 	})
+}
+
+// readFixture opens, decodes and validates a fixture file, and works out which calls --execute
+// skips. On failure it prints the error to stderr and returns exitError. All checks happen
+// before any network call.
+func readFixture(path string, executeOnly []string, stderr io.Writer) ([]FixtureEntry, map[string]string, int) {
+	f, err := os.Open(path)
+	if err != nil {
+		fmt.Fprintf(stderr, "Error opening fixture: %v\n", err)
+		return nil, nil, exitError
+	}
+	defer f.Close()
+
+	var fixtures []FixtureEntry
+	if err := decodeJSONStrict(f, &fixtures); err != nil {
+		fmt.Fprintf(stderr, "Error decoding fixture JSON: %v\n", err)
+		return nil, nil, exitError
+	}
+	if err := validateFixtures(fixtures); err != nil {
+		fmt.Fprintln(stderr, err)
+		return nil, nil, exitError
+	}
+	// Checked before anything is measured or submitted: a typo must not run the wrong calls. An
+	// "execute" value is checked even without --execute, but only --execute makes use of it.
+	skips, err := executionSkips(fixtures, executeOnly)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return nil, nil, exitError
+	}
+	return fixtures, skips, exitOK
 }
 
 // readSnapshot opens and parses a snapshot file. On failure it prints the error to stderr and

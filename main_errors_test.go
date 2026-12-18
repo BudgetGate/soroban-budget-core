@@ -55,7 +55,7 @@ func legacyCostRPC(t *testing.T, memBytes string) *httptest.Server {
 func TestRun_LegacyMemoryBytes(t *testing.T) {
 	dir := t.TempDir()
 	base := writeFile(t, dir, "base.json", `{"schema_version": "2.0", "functions": []}`)
-	fixture := writeFile(t, dir, "fixture.json", `[{"name": "f", "fixture_id": "t", "xdr": "AAAA"}]`)
+	fixture := writeFile(t, dir, "fixture.json", `[{"name": "f", "fixture_id": "t", "xdr": "`+validFixtureXDR(t)+`"}]`)
 
 	t.Run("recorded", func(t *testing.T) {
 		ts := legacyCostRPC(t, "2048")

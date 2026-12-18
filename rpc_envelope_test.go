@@ -83,7 +83,7 @@ func TestPostJSONRPC_Envelope(t *testing.T) {
 				defer ts.Close()
 				secretURL := ts.URL + "/v1/SECRETKEY123?apikey=SECRETQUERY"
 
-				got, err := postJSONRPC(context.Background(), secretURL, method, nil)
+				got, err := postJSONRPC(context.Background(), rpcConfig{}, secretURL, method, nil)
 				require.Error(t, err)
 				assert.Nil(t, got)
 				msg := err.Error()
@@ -121,7 +121,7 @@ func TestCheckEnvelope_CapturedResponses(t *testing.T) {
 func TestSimulateTransaction_EmptyObject(t *testing.T) {
 	ts := fakeRPC(t, http.StatusOK, `{}`)
 	defer ts.Close()
-	_, err := SimulateTransaction(context.Background(), ts.URL, "AAAA")
+	_, err := SimulateTransaction(context.Background(), rpcConfig{}, ts.URL, "AAAA")
 	assert.ErrorContains(t, err, "simulateTransaction: unusable response from 127.0.0.1:")
 	assert.ErrorContains(t, err, `jsonrpc version is missing, expected "2.0": {}`)
 	assert.NotContains(t, err.Error(), "no transactionData")
@@ -146,7 +146,7 @@ func TestSimulateTransaction_MissingFields(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ts := fakeRPC(t, http.StatusOK, `{"jsonrpc":"2.0","id":1,"result":`+tt.result+`}`)
 			defer ts.Close()
-			_, err := SimulateTransaction(context.Background(), ts.URL, "AAAA")
+			_, err := SimulateTransaction(context.Background(), rpcConfig{}, ts.URL, "AAAA")
 			if tt.wantErr == "" {
 				assert.NoError(t, err)
 				return
@@ -160,7 +160,7 @@ func TestSimulateTransaction_MissingFields(t *testing.T) {
 func TestRun_BadEnvelopeExits2(t *testing.T) {
 	dir := t.TempDir()
 	base := writeFile(t, dir, "base.json", `{"schema_version": "2.0", "functions": []}`)
-	fixture := writeFile(t, dir, "fixture.json", `[{"name": "f", "fixture_id": "t", "xdr": "AAAA"}]`)
+	fixture := writeFile(t, dir, "fixture.json", `[{"name": "f", "fixture_id": "t", "xdr": "`+validFixtureXDR(t)+`"}]`)
 	for name, body := range map[string]string{
 		"empty object": `{}`, "HTML": "<html></html>", "empty": "", "cut off": `{"jsonrpc":"2.0","id":1,"resu`,
 		"wrong version": `{"jsonrpc":"1.0","id":1,"result":{}}`, "other request": `{"jsonrpc":"2.0","id":9,"result":{}}`,

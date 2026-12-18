@@ -24,10 +24,10 @@ type RPCVersion struct {
 // FetchRPCVersion asks the server for its version. It is best effort: a server without the
 // method, an unusable answer or a timeout all return ok=false, and the caller leaves the
 // version out.
-func FetchRPCVersion(ctx context.Context, rpcURL string) (RPCVersion, bool) {
+func FetchRPCVersion(ctx context.Context, cfg rpcConfig, rpcURL string) (RPCVersion, bool) {
 	ctx, cancel := context.WithTimeout(ctx, versionTimeout)
 	defer cancel()
-	body, err := postJSONRPC(ctx, rpcURL, "getVersionInfo", nil)
+	body, err := postJSONRPC(ctx, cfg, rpcURL, "getVersionInfo", nil)
 	if err != nil {
 		return RPCVersion{}, false
 	}
