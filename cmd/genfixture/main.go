@@ -47,6 +47,10 @@ type fixture struct {
 	XDR       string `json:"xdr"`
 }
 
+// recordRun records real RPC runs into testdata/ with date, network and protocol noted.
+func recordRun(rpcURL string, outPath string) error {
+	ctx := context.Background()}
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "genfixture:", err)
