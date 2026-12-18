@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/http"
 	"context"
 	"encoding/json"
 	"errors"
@@ -71,7 +72,7 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	// from SOROBAN_RPC_URL may carry an API token.
 	o.rpcURL = fs.String("rpc-url", "", "Soroban RPC URL (default: $"+rpcURLEnv+" if set, else "+defaultRPCURL+").")
 	o.outputJSON = fs.String("output-json", "", "Write the new snapshot to this file.")
-	o.commitSHA = fs.String("commit-sha", "", "Commit of the contract code being measured, recorded in the snapshot (fixture runs).")
+	o.commitSHA = fs.String("commit-sha", "", "Commit of the contract code being measured, recorded in the snapshot (fixture runs). Use 'auto' to detect from Git.")
 	o.maxDeltaPct = fs.Float64("max-delta-pct", 10.0, "Regression when a metric rises by more than this percentage.")
 	o.capWarningPct = fs.Float64("cap-warning-pct", 80.0, "Warn when a metric exceeds this percentage of its network cap. At 0, a --new run needs no network.")
 	o.failOnCapWarning = fs.Bool("fail-on-cap-warning", false, "Exit 1 when any metric has a cap warning. Needs --cap-warning-pct above 0.")
@@ -344,12 +345,21 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 			funcs = append(funcs, fc)
 		}
 
+		resolvedCommitSHA := *commitSHA
+		if resolvedCommitSHA == "auto" {
+			sha, err := detectGitCommit(stderr)
+			if err != nil {
+				return exitError
+			}
+			resolvedCommitSHA = sha
+		}
+
 		// A fixture run always reads the network caps, so the network is known here.
 		newSnapshot = &Snapshot{
 			SchemaVersion: CurrentSchemaVersion,
 			Network:       networkName(caps.Passphrase),
 			GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
-			CommitSHA:     *commitSHA,
+			CommitSHA:     resolvedCommitSHA,
 			Functions:     funcs,
 		}
 
@@ -487,19 +497,44 @@ func writeSnapshot(path string, s *Snapshot) error {
 	})
 }
 
-// readSnapshot opens and parses a snapshot file. On failure it prints the error to stderr and
+// readSnapshot opens and parses a snapshot file or downloads an HTTPS URL. On failure it prints the error to stderr and
 // returns exitError.
 func readSnapshot(label, path string, stderr io.Writer) (*Snapshot, int) {
-	f, err := os.Open(path)
-	if err != nil {
-		fmt.Fprintf(stderr, "Error opening %s: %v\n", label, err)
+	var r io.ReadCloser
+	if strings.HasPrefix(path, "https://") {
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, path, nil)
+		if err != nil {
+			fmt.Fprintf(stderr, "Error reading %s from %s: %v\n", label, redactURL(path), err)
+			return nil, exitError
+		}
+		client := &http.Client{Timeout: 30 * time.Second}
+		resp, err := client.Do(req)
+		if err != nil {
+			fmt.Fprintf(stderr, "Error reading %s from %s: %v\n", label, redactURL(path), err)
+			return nil, exitError
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			fmt.Fprintf(stderr, "Error reading %s from %s: status %d\n", label, redactURL(path), resp.StatusCode)
+			return nil, exitError
+		}
+		r = io.NopCloser(io.LimitReader(resp.Body, maxRPCResponseBytes))
+	} else if strings.HasPrefix(path, "http://") {
+		fmt.Fprintf(stderr, "Error reading %s %s: plain http is not allowed\n", label, redactURL(path))
 		return nil, exitError
+	} else {
+		f, err := os.Open(path)
+		if err != nil {
+			fmt.Fprintf(stderr, "Error opening %s: %v\n", label, err)
+			return nil, exitError
+		}
+		r = f
 	}
-	defer f.Close()
+	defer r.Close()
 
-	s, err := ParseSnapshot(f)
+	s, err := ParseSnapshot(r)
 	if err != nil {
-		fmt.Fprintf(stderr, "Error reading %s %s: %v\n", label, path, err)
+		fmt.Fprintf(stderr, "Error reading %s %s: %v\n", label, redactURL(path), err)
 		return nil, exitError
 	}
 	return s, exitOK
