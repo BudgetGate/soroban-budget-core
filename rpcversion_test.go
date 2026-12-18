@@ -133,7 +133,7 @@ func TestRunFooterNamesRPCVersion(t *testing.T) {
 		ts := versionRPC(t, string(capturedFile(t, "getversioninfo_testnet.json")))
 		defer ts.Close()
 		var stdout, stderr strings.Builder
-		code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL}, &stdout, &stderr)
+		code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL}, strings.NewReader(""), &stdout, &stderr)
 		require.Equal(t, exitOK, code, stderr.String())
 		assert.Contains(t, stdout.String(), "RPC server version 30.0.1-6b6ec60c8bde5a93984b6290065d3882d384b25d.\n")
 		assert.Contains(t, stdout.String(), "built for protocol 30, but the network limits above are from protocol 29.")
@@ -142,7 +142,7 @@ func TestRunFooterNamesRPCVersion(t *testing.T) {
 		ts := versionRPC(t, "Unsupported path: /")
 		defer ts.Close()
 		var stdout, stderr strings.Builder
-		code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL}, &stdout, &stderr)
+		code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL}, strings.NewReader(""), &stdout, &stderr)
 		require.Equal(t, exitOK, code, stderr.String())
 		assert.NotContains(t, stdout.String(), "RPC server version")
 	})
@@ -151,7 +151,7 @@ func TestRunFooterNamesRPCVersion(t *testing.T) {
 		defer ts.Close()
 		bad := writeFile(t, dir, "bad.json", `[{"name": "f", "fixture_id": "t", "xdr": "AAAA"}`)
 		var stdout, stderr strings.Builder
-		code := run([]string{"--baseline", base, "--fixture", bad, "--rpc-url", ts.URL}, &stdout, &stderr)
+		code := run([]string{"--baseline", base, "--fixture", bad, "--rpc-url", ts.URL}, strings.NewReader(""), &stdout, &stderr)
 		require.Equal(t, exitError, code)
 		assert.Empty(t, stdout.String())
 		assert.Contains(t, stderr.String(), "RPC server version 30.0.1-")

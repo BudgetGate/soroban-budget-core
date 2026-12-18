@@ -153,7 +153,7 @@ func TestRunExecuteNeverFound(t *testing.T) {
 	defer ts.Close()
 
 	var stdout, stderr strings.Builder
-	code := run([]string{"--baseline", base, "--rpc-url", ts.URL, "--fixture", fixture, "--execute", "--execute-timeout", "150ms"}, &stdout, &stderr)
+	code := run([]string{"--baseline", base, "--rpc-url", ts.URL, "--fixture", fixture, "--execute", "--execute-timeout", "150ms"}, strings.NewReader(""), &stdout, &stderr)
 	assert.Equal(t, exitError, code)
 	assert.Empty(t, stdout.String())
 	assert.Contains(t, stderr.String(), "Submitted transfer: tx "+capturedHash)
@@ -182,7 +182,7 @@ func TestRunExecuteOptions(t *testing.T) {
 			t.Setenv(secretKeyEnv, keypair.MustRandom().Seed())
 			var stdout, stderr strings.Builder
 			args := append([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", "http://127.0.0.1:9"}, tt.args...)
-			assert.Equal(t, exitError, run(args, &stdout, &stderr))
+			assert.Equal(t, exitError, run(args, strings.NewReader(""), &stdout, &stderr))
 			assert.Empty(t, stdout.String())
 			for _, w := range tt.wantErr {
 				assert.Contains(t, stderr.String(), w)
