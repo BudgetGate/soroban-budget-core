@@ -95,6 +95,10 @@ jobs:
     - name: Test
       run: go test ./...
 
+    # Install a pinned SBOM generator tool (e.g. anchore/syft) to produce a consistent SPDX JSON SBOM.
+    - name: Set up syft
+      uses: anchore/sbom-action/download-syft@v0.18.0
+
     # Static builds (no cgo), so one Linux runner can build every platform. A tag push stamps the
     # tag into the binary (--version prints it); any other run builds "dev".
     - name: Build
@@ -107,11 +111,16 @@ jobs:
           CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags "-s -w -X main.version=$version" -o "dist/budget-core-$goos-$goarch$ext" .
         done
 
+    - name: Generate SBOM
+      working-directory: dist
+      run: |
+        syft . -o spdx-json=budget-core.spdx.json
+
     - name: Checksums
       working-directory: dist
       run: |
-        sha256sum budget-core-* > SHA256SUMS && cat SHA256SUMS
-        [ "$(wc -l < SHA256SUMS)" -eq 6 ]
+        sha256sum budget-core-* budget-core.spdx.json > SHA256SUMS && cat SHA256SUMS
+        [ "$(wc -l < SHA256SUMS)" -eq 7 ]
 
     # Signed build provenance for each binary (the repository, commit and workflow run that built
     # it), checked with `gh attestation verify <file> -R BudgetGate/soroban-budget-core`. Pull
