@@ -316,6 +316,12 @@ const measureAttempts = 3
 // instructions the simulation used, with read/write bytes as declared by the RPC. The first simulation's
 // response is also returned for callers that need other fields from it.
 func MeasureResources(ctx context.Context, rpcURL string, txXDR string) (Resources, *SimulateTransactionResponse, error) {
+	return measureResources(ctx, rpcURL, txXDR, nil)
+}
+
+// measureResources is MeasureResources with an optional callback. onRetry is called with the next
+// attempt number (2 or 3) when a ledger closed between the two simulations and the pair is repeated.
+func measureResources(ctx context.Context, rpcURL string, txXDR string, onRetry func(attempt int)) (Resources, *SimulateTransactionResponse, error) {
 	for attempt := 1; ; attempt++ {
 		lowResp, err := simulateTransaction(ctx, rpcURL, txXDR, measureLeewayLow)
 		if err != nil {
@@ -351,6 +357,9 @@ func MeasureResources(ctx context.Context, rpcURL string, txXDR string) (Resourc
 		// says nothing about the pad. Simulate both again.
 		changed := lowResp.Result.LatestLedger != highResp.Result.LatestLedger
 		if changed && attempt < measureAttempts {
+			if onRetry != nil {
+				onRetry(attempt + 1)
+			}
 			continue
 		}
 		// On one ledger, the leeway did not add exactly: the RPC pads differently than assumed (e.g.

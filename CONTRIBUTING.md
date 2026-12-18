@@ -14,6 +14,12 @@
 
    The tests need no network: they use responses captured from soroban-testnet, stored in `testdata/`.
 
+   To run the live check against testnet on demand, use the build-tagged integration tests:
+   ```bash
+   go test -tags testnet -run TestLive ./...
+   ```
+   They measure the committed counter fixtures on testnet and compare the result with `testdata/counter/snapshot_v1.json` and `snapshot_v2.json`. The default `go test ./...` skips them and stays offline. If a testnet reset or protocol change moves the numbers, recover with `testdata/counter/redeploy.sh` instead of editing the expectations.
+
 ## Coverage
 
 CI measures statement coverage and prints it per file, with the change against the base branch, in the job summary. A total below the floor in `.github/coverage-floor.txt` fails the build. `cmd/genfixture` is reported on its own line and left out of the total, because it calls friendbot and soroban-testnet and so cannot run in the offline tests. To see the same numbers locally:

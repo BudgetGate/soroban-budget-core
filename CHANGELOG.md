@@ -5,6 +5,10 @@ All notable changes to `soroban-budget-core`. The format follows [Keep a Changel
 ## [Unreleased]
 
 ### Added
+- `--thresholds <file>`: per-function threshold overrides, with strict validation and `†` markers in the report (#52).
+- Fixture runs print per-entry progress and timing on stderr, including repeated simulations and the `--execute` phase (#56).
+- `--sim-concurrency` (1 to 8, default 1): measure fixture entries concurrently while keeping snapshot and report order equal to fixture order (#72).
+- Build-tagged live testnet integration tests (`go test -tags testnet -run TestLive ./...`, #71).
 - `--inclusion-fee` (stroops, default `100`, at most `4294967295`) and `--max-total-fee` for `--execute`; each executed call shows the fee charged next to the highest fee offered, and an account that cannot pay gets the balance that is needed in the message.
 - The report footer names the RPC server version from `getVersionInfo` when the server reports it, and says when the server software is built for another protocol than the limits came from. A failed run prints the version on stderr.
 - Benchmarks for `CompareSnapshots`, `FormatDiffs` and `ParseSnapshot`.

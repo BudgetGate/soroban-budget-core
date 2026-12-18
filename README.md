@@ -127,7 +127,7 @@ go build -o budget-core .
 2. Provide a [fixture](./SCHEMA.md#fixture-schema-input) of contract calls to simulate with `--fixture`, or an existing snapshot with `--new`.
 3. Provide a Soroban RPC URL via `--rpc-url`. Without the flag, the URL comes from the `SOROBAN_RPC_URL` environment variable when it is set and not empty, and otherwise is `https://soroban-testnet.stellar.org`. Many provider URLs embed an API key; setting the variable keeps it out of shell history and `ps` output. Any Soroban RPC that serves `simulateTransaction`, `getLedgerEntries` and `getNetwork` works. Contract changes have been measured on testnet. On mainnet (2026-10-30, v0.2.3), a read-only call (the native XLM contract's `balance`) measured the same on three public RPC providers (`https://mainnet.sorobanrpc.com`, `https://soroban-rpc.mainnet.stellar.gateway.fm`, `https://rpc.ankr.com/stellar_soroban`): 91,406 CPU instructions, network caps read at protocol 29, `network` recorded as `mainnet`. Simulating is free and changes nothing, but the source account in each fixture entry must exist on that network. Messages on stderr show only the URL's scheme and host, so a key in its path, query or user part is not printed.
 4. (Optional) With `--output-json`, pass `--commit-sha` to record which commit of your contract was measured. The snapshot also records the network (read from the RPC) and when it was generated.
-5. (Optional) Tune the thresholds. Each one is off when set to `0`; negative values are rejected.
+5. (Optional) Tune the thresholds. Each one is off when set to `0`; negative values are rejected. For per-function limits, pass `--thresholds <file>`; see [Thresholds file](#thresholds-file).
 
 | Flag | Default | Effect |
 |------|---------|--------|
@@ -139,8 +139,29 @@ go build -o budget-core .
 | `--max-write-entries-increase` | `0` | Same for write entries. |
 | `--cap-warning-pct` | `80` | `⚠️ CAP WARNING` when a metric is above this percentage of the network's per-transaction cap. |
 | `--fail-on-cap-warning` | off | Exit `1` when any metric has a cap warning. Without it, a warning never fails the run. Needs `--cap-warning-pct` above `0`. |
+| `--thresholds` | off | Path to a JSON file with per-function threshold overrides (format in [`SCHEMA.md`](./SCHEMA.md#thresholds-file-input)). Unlisted keys and functions fall back to the flags. |
+| `--sim-concurrency` | `1` | With `--fixture`: measure this many fixture entries at the same time (1 to 8). Snapshot order stays fixture order. |
 
 A metric regresses if it breaks either its percentage or its absolute limit.
+
+### Thresholds file
+
+One noisy or intentionally growing function does not have to loosen the limit for every function. A `--thresholds` file sets limits by function:
+
+```json
+{
+  "functions": {
+    "transfer": { "max_delta_pct": 5 },
+    "batch_mint": { "max_delta_pct": 25, "max_cpu_increase": 2000000 }
+  }
+}
+```
+
+The keys mirror the flags (`max_delta_pct`, `cap_warning_pct`, `max_cpu_increase`, `max_read_bytes_increase`, `max_write_bytes_increase`, `max_read_entries_increase`, `max_write_entries_increase`). Only the keys set for a function override the command-line flags; a function not listed uses the flags as before. Unknown keys, wrong types, negative and non-finite values, unreadable files and invalid JSON exit `2`. A name that is in neither snapshot warns on stderr but does not fail the run. The report marks rows judged with an override with `†` and adds a line under the table. The full format is in [`SCHEMA.md`](./SCHEMA.md#thresholds-file-input).
+
+### Fixture progress
+
+With `--fixture`, core prints progress on stderr for each entry: `Measuring i/N: name...`, then `Measured i/N: name in <time>`. When a ledger closes between the two leeway simulations and the pair is measured again, a line says so and gives the attempt. The run ends with the number of calls and total time. With `--execute`, stderr also shows `Executing`, `Submitted`, `Waiting for confirmation`, and the result of each call. Every line is plain text (no cursor movement or colour), and no line contains the RPC URL's path or query. `--sim-concurrency N` measures up to `N` fixture entries at once (default `1`); the snapshot and report stay in fixture order, while execution still submits calls one at a time in fixture order.
 
 ### Executing the calls (`--execute`)
 
@@ -280,6 +301,7 @@ How core fits with the Action and the dashboard, how it measures, and why: [`ARC
 gofmt -l .        # must print nothing
 go vet ./...
 go test ./...     # no network access needed
+go test -tags testnet -run TestLive ./...   # live against testnet (network needed)
 ```
 
 See [`CONTRIBUTING.md`](./CONTRIBUTING.md) before opening a pull request.
