@@ -1,0 +1,11 @@
+[package]
+name = "soroban-token-example"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+soroban-sdk = "22.0.0"
+openzeppelin-stellar-contracts = { version = "0.1.0", features = ["token"] }
+
+[lib]
+crate-type = ["lib", "cdylib"]

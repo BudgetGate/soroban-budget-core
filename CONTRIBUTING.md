@@ -13,6 +13,7 @@
    Before each commit, `make check-fast` (`go run ./cmd/check -fast`) runs only `gofmt`, `go vet` and the file check, in a few seconds. `make check-network` (`go run ./cmd/check -network`) runs the two checks that need the network and are separate on purpose: `go mod verify` and `govulncheck` (the `Audit` workflow runs them too). `make check-all` runs everything.
 
    The tests need no network: they use responses captured from soroban-testnet, stored in `testdata/`.
+   Shell scripts are checked with ShellCheck (`shellcheck --version` v0.10.0), and `redeploy.sh` can be tested offline with `go test ./testdata/counter/...`.
 
 ## Coverage
 
