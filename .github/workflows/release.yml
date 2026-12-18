@@ -107,6 +107,22 @@ jobs:
           CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags "-s -w -X main.version=$version" -o "dist/budget-core-$goos-$goarch$ext" .
         done
 
+    - name: Build twice and verify reproducible build hashes
+      run: |
+        version=dev
+        [ "$GITHUB_REF_TYPE" = tag ] && version="$GITHUB_REF_NAME"
+        for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+          goos="${target%/*}"; goarch="${target#*/}"
+          ext=""; [ "$goos" = windows ] && ext=".exe"
+          CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags "-s -w -X main.version=$version" -o "dist2/budget-core-$goos-$goarch$ext" .
+          sha256sum "dist/budget-core-$goos-$goarch$ext" "dist2/budget-core-$goos-$goarch$ext"
+          if ! cmp -s "dist/budget-core-$goos-$goarch$ext" "dist2/budget-core-$goos-$goarch$ext"; then
+            echo "::error::Reproducible build mismatch for $target!"
+            exit 1
+          fi
+        done
+        rm -rf dist2
+
     - name: Checksums
       working-directory: dist
       run: |

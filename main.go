@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/http"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,6 +29,7 @@ const (
 const (
 	defaultRPCURL = "https://soroban-testnet.stellar.org"
 	rpcURLEnv     = "SOROBAN_RPC_URL"
+	maxRPCBytes   = 10 << 20 // 10 MB limit for downloaded snapshots/RPC responses
 )
 
 // version is the release this binary was built from. The release workflow sets it at link time
@@ -487,19 +489,44 @@ func writeSnapshot(path string, s *Snapshot) error {
 	})
 }
 
-// readSnapshot opens and parses a snapshot file. On failure it prints the error to stderr and
+// readSnapshot opens and parses a snapshot file or downloads an HTTPS URL. On failure it prints the error to stderr and
 // returns exitError.
 func readSnapshot(label, path string, stderr io.Writer) (*Snapshot, int) {
-	f, err := os.Open(path)
-	if err != nil {
-		fmt.Fprintf(stderr, "Error opening %s: %v\n", label, err)
+	var r io.ReadCloser
+	if strings.HasPrefix(path, "https://") {
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, path, nil)
+		if err != nil {
+			fmt.Fprintf(stderr, "Error reading %s from %s: %v\n", label, redactURL(path), err)
+			return nil, exitError
+		}
+		client := &http.Client{Timeout: 30 * time.Second}
+		resp, err := client.Do(req)
+		if err != nil {
+			fmt.Fprintf(stderr, "Error reading %s from %s: %v\n", label, redactURL(path), err)
+			return nil, exitError
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			fmt.Fprintf(stderr, "Error reading %s from %s: status %d\n", label, redactURL(path), resp.StatusCode)
+			return nil, exitError
+		}
+		r = io.NopCloser(io.LimitReader(resp.Body, maxRPCBytes))
+	} else if strings.HasPrefix(path, "http://") {
+		fmt.Fprintf(stderr, "Error reading %s %s: plain http is not allowed\n", label, redactURL(path))
 		return nil, exitError
+	} else {
+		f, err := os.Open(path)
+		if err != nil {
+			fmt.Fprintf(stderr, "Error opening %s: %v\n", label, err)
+			return nil, exitError
+		}
+		r = f
 	}
-	defer f.Close()
+	defer r.Close()
 
-	s, err := ParseSnapshot(f)
+	s, err := ParseSnapshot(r)
 	if err != nil {
-		fmt.Fprintf(stderr, "Error reading %s %s: %v\n", label, path, err)
+		fmt.Fprintf(stderr, "Error reading %s %s: %v\n", label, redactURL(path), err)
 		return nil, exitError
 	}
 	return s, exitOK

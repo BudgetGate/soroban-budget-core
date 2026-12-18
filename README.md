@@ -117,6 +117,18 @@ cd soroban-budget-core
 go build -o budget-core .
 ```
 
+### Reproducing and verifying release binaries
+
+To prove that release binaries match the tagged source code without trusting the project or GitHub, anyone can rebuild a release and compare it against the published `SHA256SUMS` using the verification script:
+
+```bash
+scripts/verify-release.sh v0.2.8
+```
+
+The script clones the repository at the given tag, builds all six cross-compiled targets with `-trimpath`, without CGO, and with the fixed Go version declared in `go.mod`, and verifies their SHA-256 checksums against the published `SHA256SUMS` file.
+
+**What a mismatch means:** If any rebuilt binary fails the checksum verification, it indicates that the output binary does not match the published release artifact (due to compiler differences, environment drift, or unexpected modifications). Do not use a mismatched binary and report the discrepancy.
+
 ## 🛠️ Usage
 
 1. Provide a baseline snapshot with `--baseline`. For the first run, start from an empty one and save the result as your baseline:
