@@ -29,6 +29,7 @@ type DiffResult struct {
 	Unavailable    bool // metric missing from the baseline or the new snapshot
 	Added          bool // function is not in the baseline; only NewValue and the cap figures apply
 	Removed        bool // function is in the baseline but not in the new snapshot; one row, no metric
+	Failed         bool // function could not be measured (--keep-going); one row, no metric
 }
 
 func CompareSnapshots(baseline, newSnapshot *Snapshot, thresholds Thresholds) []DiffResult {
@@ -226,6 +227,10 @@ func FormatDiffs(results []DiffResult) string {
 	for _, res := range results {
 		if res.Removed {
 			fmt.Fprintf(&markdown, "| %s | — | n/a | n/a | n/a | n/a | n/a | 🗑️ REMOVED |\n", escapeCell(res.FunctionName))
+			continue
+		}
+		if res.Failed {
+			fmt.Fprintf(&markdown, "| %s | — | n/a | n/a | n/a | n/a | n/a | ❗ NOT MEASURED |\n", escapeCell(res.FunctionName))
 			continue
 		}
 		if res.Unavailable {

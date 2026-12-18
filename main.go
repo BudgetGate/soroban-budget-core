@@ -54,6 +54,7 @@ type options struct {
 	baseline, newPath, fixture, rpcURL, outputJSON, commitSHA, explorerURL *string
 	maxDeltaPct, capWarningPct                                             *float64
 	failOnCapWarning, showVersion, verbose, execute                        *bool
+	keepGoing, showResults, showStateChanges                               *bool
 	executeTimeout                                                         *time.Duration
 	inclusionFee, maxTotalFee                                              *int64
 	executeOnly                                                            *stringList
@@ -71,6 +72,9 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	// from SOROBAN_RPC_URL may carry an API token.
 	o.rpcURL = fs.String("rpc-url", "", "Soroban RPC URL (default: $"+rpcURLEnv+" if set, else "+defaultRPCURL+").")
 	o.outputJSON = fs.String("output-json", "", "Write the new snapshot to this file.")
+	o.showResults = fs.Bool("show-results", false, "With --fixture: add a section with the value each call returned. Display only.")
+	o.showStateChanges = fs.Bool("show-state-changes", false, "With --fixture: add a section with the ledger entries each call creates, updates and deletes, with their sizes.")
+	o.keepGoing = fs.Bool("keep-going", false, "With --fixture: after a call that cannot be measured, measure the rest and list every failure. Still exits 2, and writes no --output-json.")
 	o.commitSHA = fs.String("commit-sha", "", "Commit of the contract code being measured, recorded in the snapshot (fixture runs).")
 	o.maxDeltaPct = fs.Float64("max-delta-pct", 10.0, "Regression when a metric rises by more than this percentage.")
 	o.capWarningPct = fs.Float64("cap-warning-pct", 80.0, "Warn when a metric exceeds this percentage of its network cap. At 0, a --new run needs no network.")
@@ -188,6 +192,17 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	if *fixturePath == "" && *newPath == "" {
 		problems = append(problems, "Must provide either --new or --fixture.")
 	}
+	if *fixturePath == "" {
+		var orphans []string
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "keep-going" || f.Name == "show-results" || f.Name == "show-state-changes" {
+				orphans = append(orphans, "--"+f.Name)
+			}
+		})
+		if len(orphans) > 0 {
+			problems = append(problems, strings.Join(orphans, " and ")+" only work with --fixture.")
+		}
+	}
 	if *execute && *fixturePath == "" {
 		problems = append(problems, "--execute needs --fixture.")
 	}
@@ -275,6 +290,8 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 
 	var newSnapshot *Snapshot
 	var execResults []ExecResult
+	var calls []measuredCall
+	var failures []callFailure
 
 	if *fixturePath != "" {
 		fmt.Fprintf(stderr, "Simulating transactions from fixture via %s...\n", redactURL(*rpcURL))
@@ -312,36 +329,18 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 			executor.Passphrase = caps.Passphrase
 		}
 
+		var stopped bool
+		calls, failures, stopped = measureFixture(context.Background(), *rpcURL, fixtures, caps.Limits, *o.keepGoing, stderr)
+		if stopped {
+			if *o.keepGoing {
+				writeFailureSummary(stderr, failures, len(fixtures), len(fixtures)-len(calls)-len(failures))
+				noteSnapshotSkipped(stderr, *outputJSON)
+			}
+			return exitError
+		}
 		var funcs []FunctionCost
-		for _, f := range fixtures {
-			res, simResp, err := MeasureResources(context.Background(), *rpcURL, f.XDR)
-			if err != nil {
-				fmt.Fprintf(stderr, "Failed to measure resources for %s: %v\n", f.Name, err)
-				return exitError
-			}
-
-			// Memory is only available from the legacy cost field; record it as unknown otherwise.
-			var memBytes *int64
-			if simResp.Result.Cost != nil {
-				memBytes, err = parseOptionalInt(simResp.Result.Cost.MemoryBytes)
-				if err != nil {
-					fmt.Fprintf(stderr, "Invalid memBytes for %s: %v\n", f.Name, err)
-					return exitError
-				}
-			}
-
-			fc := FunctionCost{
-				Name:            f.Name,
-				FixtureID:       f.FixtureID,
-				CPUInstructions: res.CPUInstructions,
-				MemoryBytes:     memBytes,
-				ReadBytes:       res.ReadBytes,
-				WriteBytes:      res.WriteBytes,
-				ReadEntries:     &res.ReadEntries,
-				WriteEntries:    &res.WriteEntries,
-			}
-			fc.PctOfNetworkCap = pctOfNetworkCap(fc, caps.Limits)
-			funcs = append(funcs, fc)
+		for _, c := range calls {
+			funcs = append(funcs, c.Cost)
 		}
 
 		// A fixture run always reads the network caps, so the network is known here.
@@ -354,7 +353,13 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		}
 
 		// Every call is measured before any runs, so execution never changes the measured state.
-		if executor != nil {
+		if executor != nil && len(failures) > 0 {
+			// The run already fails, so nothing is submitted.
+			fmt.Fprintln(stderr, "Nothing was executed, because not every call could be measured.")
+			for _, f := range fixtures {
+				execResults = append(execResults, ExecResult{Name: f.Name, NotRun: "not every call could be measured"})
+			}
+		} else if executor != nil {
 			// Ctrl-C stops the wait; the hashes of what was already submitted are printed below.
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 			defer stop()
@@ -367,6 +372,7 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 				res, err := executor.Execute(ctx, f)
 				if err != nil {
 					fmt.Fprintf(stderr, "Failed to execute %s: %v\n", f.Name, err)
+					writeDiagnostics(stderr, err)
 					reportSubmitted(stderr, append(execResults, res))
 					return exitError
 				}
@@ -397,7 +403,7 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		baseline.Functions = nil
 	}
 
-	results := CompareSnapshots(baseline, newSnapshot, thresholds)
+	results := markFailedCalls(CompareSnapshots(baseline, newSnapshot, thresholds), failures)
 
 	markdown := FormatDiffs(results)
 	fmt.Fprint(stdout, markdown)
@@ -411,12 +417,25 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 			fmt.Fprintln(stdout, note)
 		}
 	}
+	if *o.showResults {
+		fmt.Fprint(stdout, FormatCallResults(calls))
+	}
+	if *o.showStateChanges {
+		fmt.Fprint(stdout, FormatStateChanges(calls))
+	}
 	execFailed := false
 	if executor != nil {
 		fmt.Fprint(stdout, FormatExecutions(newSnapshot.Network, *o.explorerURL, execResults))
 		for _, r := range execResults {
 			execFailed = execFailed || r.Failed()
 		}
+	}
+
+	// Before anything is written: a partial snapshot must never become a baseline.
+	if len(failures) > 0 {
+		writeFailureSummary(stderr, failures, len(failures)+len(calls), 0)
+		noteSnapshotSkipped(stderr, *outputJSON)
+		return exitError
 	}
 
 	// A snapshot that was asked for but not written fails the run, even after a regression: a
@@ -447,6 +466,13 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		return exitRegression
 	}
 	return exitOK
+}
+
+// noteSnapshotSkipped says why --output-json was not written after a failed call.
+func noteSnapshotSkipped(stderr io.Writer, path string) {
+	if path != "" {
+		fmt.Fprintf(stderr, "Not writing --output-json %s: calls are missing from this run, and a partial snapshot must not become a baseline.\n", path)
+	}
 }
 
 // reportSubmitted prints the full hash of every call that was submitted, so a run that stopped
