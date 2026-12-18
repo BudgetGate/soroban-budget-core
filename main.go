@@ -132,7 +132,7 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	maxDeltaPct, capWarningPct := o.maxDeltaPct, o.capWarningPct
 	failOnCapWarning, showVersion, execute := o.failOnCapWarning, o.showVersion, o.execute
 	maxIncrease := o.maxIncrease
-	inclusionFee, maxTotalFee, verbose, quiet, executeOnly := o.inclusionFee, o.maxTotalFee, o.verbose, *o.quiet, *o.executeOnly
+	inclusionFee, maxTotalFee, verbose, quiet, executeOnly := o.inclusionFee, o.maxTotalFee, *o.verbose, *o.quiet, *o.executeOnly
 	if *rpcURL == "" {
 		*rpcURL = envOrDefault(rpcURLEnv, defaultRPCURL)
 	}
