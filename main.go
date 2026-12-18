@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/stellar/go-stellar-sdk/network"
@@ -52,11 +53,13 @@ func envOrDefault(key, fallback string) string {
 // options holds the value of every flag of one run.
 type options struct {
 	baseline, newPath, fixture, rpcURL, outputJSON, commitSHA, explorerURL *string
+	thresholds                                                             *string
 	maxDeltaPct, capWarningPct                                             *float64
 	failOnCapWarning, showVersion, verbose, execute                        *bool
 	executeTimeout                                                         *time.Duration
 	inclusionFee, maxTotalFee                                              *int64
 	executeOnly                                                            *stringList
+	simConcurrency                                                         *int
 	maxIncrease                                                            map[string]*int64
 }
 
@@ -72,6 +75,7 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	o.rpcURL = fs.String("rpc-url", "", "Soroban RPC URL (default: $"+rpcURLEnv+" if set, else "+defaultRPCURL+").")
 	o.outputJSON = fs.String("output-json", "", "Write the new snapshot to this file.")
 	o.commitSHA = fs.String("commit-sha", "", "Commit of the contract code being measured, recorded in the snapshot (fixture runs).")
+	o.thresholds = fs.String("thresholds", "", "Path to per-function threshold overrides JSON (see SCHEMA.md).")
 	o.maxDeltaPct = fs.Float64("max-delta-pct", 10.0, "Regression when a metric rises by more than this percentage.")
 	o.capWarningPct = fs.Float64("cap-warning-pct", 80.0, "Warn when a metric exceeds this percentage of its network cap. At 0, a --new run needs no network.")
 	o.failOnCapWarning = fs.Bool("fail-on-cap-warning", false, "Exit 1 when any metric has a cap warning. Needs --cap-warning-pct above 0.")
@@ -84,6 +88,7 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	o.executeOnly = &stringList{}
 	fs.Var(o.executeOnly, "execute-only", "With --execute: submit only the fixture call with this name (repeat the flag for several); the others are measured and shown as NOT RUN.")
 	o.explorerURL = fs.String("explorer-url", "", "With --execute: https address that a transaction hash is appended to, for the links in the report. Replaces the built-in explorer.")
+	o.simConcurrency = fs.Int("sim-concurrency", 1, "Measure fixture entries concurrently, 1 to 8 (default 1).")
 	o.maxIncrease = map[string]*int64{
 		"CPUInstructions": fs.Int64("max-cpu-increase", 0, "Regression when CPU instructions rise by more than this."),
 		"ReadBytes":       fs.Int64("max-read-bytes-increase", 0, "Regression when read bytes rise by more than this."),
@@ -127,8 +132,9 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		return exitError
 	}
 	baselinePath, newPath, fixturePath, rpcURL := o.baseline, o.newPath, o.fixture, o.rpcURL
-	outputJSON, commitSHA := o.outputJSON, o.commitSHA
+	outputJSON, commitSHA, thresholdsPath := o.outputJSON, o.commitSHA, o.thresholds
 	maxDeltaPct, capWarningPct := o.maxDeltaPct, o.capWarningPct
+	simConcurrency := o.simConcurrency
 	failOnCapWarning, showVersion, execute := o.failOnCapWarning, o.showVersion, o.execute
 	maxIncrease := o.maxIncrease
 	inclusionFee, maxTotalFee, verbose, executeOnly := o.inclusionFee, o.maxTotalFee, o.verbose, *o.executeOnly
@@ -182,6 +188,9 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	if *failOnCapWarning && *capWarningPct == 0 {
 		problems = append(problems, "--fail-on-cap-warning needs --cap-warning-pct above 0.")
 	}
+	if *simConcurrency < 1 || *simConcurrency > 8 {
+		problems = append(problems, "--sim-concurrency must be between 1 and 8.")
+	}
 	if *baselinePath == "" {
 		problems = append(problems, "--baseline is required.")
 	}
@@ -224,6 +233,15 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		return exitError
 	}
 
+	if *thresholdsPath != "" {
+		overrides, err := loadThresholdsFile(*thresholdsPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "Error reading thresholds file: %v\n", err)
+			return exitError
+		}
+		thresholds.Overrides = overrides
+	}
+
 	var executor *Executor
 	if len(executeOnly) > 0 && !*execute {
 		fmt.Fprintln(stderr, "--execute-only needs --execute.")
@@ -236,7 +254,8 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 			return exitError
 		}
 		executor = &Executor{RPCURL: *rpcURL, Key: key, PollInterval: time.Second, Timeout: *o.executeTimeout, InclusionFee: *inclusionFee,
-			OnSubmit: func(name, hash string) { fmt.Fprintf(stderr, "Submitted %s: tx %s\n", name, hash) }}
+			OnSubmit: func(name, hash string) { fmt.Fprintf(stderr, "Submitted %s: tx %s\n", name, hash) },
+			OnWait:   func(name, hash string) { fmt.Fprintf(stderr, "Waiting for confirmation: %s (tx %s)\n", name, hash) }}
 		if *maxTotalFee > 0 {
 			executor.Budget = &feeBudget{Limit: *maxTotalFee}
 		}
@@ -257,8 +276,15 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	// Caps are read live so they match the network and its current protocol version; there is no
 	// built-in fallback. A fixture run needs the network anyway. A --new run skips the lookup when
 	// cap warnings are off, so it can work offline; % of Cap then shows n/a.
+	needsCaps := *fixturePath != "" || *capWarningPct > 0
+	for _, ov := range thresholds.Overrides {
+		if ov.CapWarningPct != nil && *ov.CapWarningPct > 0 {
+			needsCaps = true
+			break
+		}
+	}
 	var caps NetworkCaps
-	if *fixturePath != "" || *capWarningPct > 0 {
+	if needsCaps {
 		fmt.Fprintf(stderr, "Reading network caps from %s...\n", redactURL(*rpcURL))
 		// Best effort, with its own short time limit: it never fails or slows the run.
 		if v, ok := FetchRPCVersion(context.Background(), *rpcURL); ok {
@@ -312,37 +338,107 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 			executor.Passphrase = caps.Passphrase
 		}
 
-		var funcs []FunctionCost
-		for _, f := range fixtures {
-			res, simResp, err := MeasureResources(context.Background(), *rpcURL, f.XDR)
-			if err != nil {
-				fmt.Fprintf(stderr, "Failed to measure resources for %s: %v\n", f.Name, err)
-				return exitError
-			}
+		type measurement struct {
+			fc     FunctionCost
+			err    error
+			memErr error
+		}
+		total := len(fixtures)
+		measuredResults := make([]measurement, total)
+		measureStart := time.Now()
+		progress := &progressWriter{w: stderr}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		jobs := make(chan int)
+		workerCount := min(*simConcurrency, total)
+		var measureWG sync.WaitGroup
+		for range workerCount {
+			measureWG.Add(1)
+			go func() {
+				defer measureWG.Done()
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case idx, ok := <-jobs:
+						if !ok || ctx.Err() != nil {
+							return
+						}
+						f := fixtures[idx]
+						progress.printf("Measuring %d/%d: %s...\n", idx+1, total, f.Name)
+						start := time.Now()
+						res, simResp, err := measureResources(ctx, *rpcURL, f.XDR, func(attempt int) {
+							progress.printf("Ledger closed between simulations for %s; measuring again (attempt %d/%d)...\n", f.Name, attempt, measureAttempts)
+						})
+						if err != nil {
+							measuredResults[idx].err = err
+							cancel()
+							continue
+						}
 
-			// Memory is only available from the legacy cost field; record it as unknown otherwise.
-			var memBytes *int64
-			if simResp.Result.Cost != nil {
-				memBytes, err = parseOptionalInt(simResp.Result.Cost.MemoryBytes)
-				if err != nil {
-					fmt.Fprintf(stderr, "Invalid memBytes for %s: %v\n", f.Name, err)
-					return exitError
+						// Memory is only available from the legacy cost field; record it as unknown otherwise.
+						var memBytes *int64
+						if simResp.Result.Cost != nil {
+							memBytes, err = parseOptionalInt(simResp.Result.Cost.MemoryBytes)
+							if err != nil {
+								measuredResults[idx].memErr = err
+								cancel()
+								continue
+							}
+						}
+
+						measuredResults[idx].fc = FunctionCost{
+							Name:            f.Name,
+							FixtureID:       f.FixtureID,
+							CPUInstructions: res.CPUInstructions,
+							MemoryBytes:     memBytes,
+							ReadBytes:       res.ReadBytes,
+							WriteBytes:      res.WriteBytes,
+							ReadEntries:     &res.ReadEntries,
+							WriteEntries:    &res.WriteEntries,
+						}
+						progress.printf("Measured %d/%d: %s in %s\n", idx+1, total, f.Name, time.Since(start).Round(time.Millisecond))
+					}
+				}
+			}()
+		}
+		go func() {
+			defer close(jobs)
+			for i := range fixtures {
+				select {
+				case <-ctx.Done():
+					return
+				case jobs <- i:
 				}
 			}
+		}()
+		measureWG.Wait()
 
-			fc := FunctionCost{
-				Name:            f.Name,
-				FixtureID:       f.FixtureID,
-				CPUInstructions: res.CPUInstructions,
-				MemoryBytes:     memBytes,
-				ReadBytes:       res.ReadBytes,
-				WriteBytes:      res.WriteBytes,
-				ReadEntries:     &res.ReadEntries,
-				WriteEntries:    &res.WriteEntries,
+		failedMeasurement := false
+		for i := range measuredResults {
+			if measuredResults[i].err != nil {
+				fmt.Fprintf(stderr, "Failed to measure resources for %s: %v\n", fixtures[i].Name, measuredResults[i].err)
+				failedMeasurement = true
 			}
+			if measuredResults[i].memErr != nil {
+				fmt.Fprintf(stderr, "Invalid memBytes for %s: %v\n", fixtures[i].Name, measuredResults[i].memErr)
+				failedMeasurement = true
+			}
+		}
+		if failedMeasurement {
+			return exitError
+		}
+		funcs := make([]FunctionCost, 0, total)
+		for i := range measuredResults {
+			fc := measuredResults[i].fc
 			fc.PctOfNetworkCap = pctOfNetworkCap(fc, caps.Limits)
 			funcs = append(funcs, fc)
 		}
+		calls := "calls"
+		if total == 1 {
+			calls = "call"
+		}
+		progress.printf("Measured %d %s in %s.\n", total, calls, time.Since(measureStart).Round(time.Millisecond))
 
 		// A fixture run always reads the network caps, so the network is known here.
 		newSnapshot = &Snapshot{
@@ -361,9 +457,11 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 			for _, f := range fixtures {
 				if reason, skip := skips[f.Name]; skip {
 					execResults = append(execResults, ExecResult{Name: f.Name, NotRun: reason})
+					fmt.Fprintf(stderr, "Result %s: NOT RUN: %s\n", f.Name, reason)
 					continue
 				}
 				fmt.Fprintf(stderr, "Executing %s...\n", f.Name)
+				start := time.Now()
 				res, err := executor.Execute(ctx, f)
 				if err != nil {
 					fmt.Fprintf(stderr, "Failed to execute %s: %v\n", f.Name, err)
@@ -371,6 +469,7 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 					return exitError
 				}
 				execResults = append(execResults, res)
+				fmt.Fprintf(stderr, "Result %s: %s in %s\n", f.Name, executionOutcome(res), time.Since(start).Round(time.Millisecond))
 			}
 			if !slices.ContainsFunc(execResults, func(r ExecResult) bool { return r.TxHash != "" }) {
 				fmt.Fprintln(stderr, "Warning: nothing was executed: no call was submitted (see NOT RUN in the table).")
@@ -384,6 +483,26 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		if dups := duplicateNames(newSnapshot.Functions, functionName); len(dups) > 0 {
 			fmt.Fprintf(stderr, "New snapshot has more than one function named %s; each name must be unique, since the baseline is matched by name.\n", quotedList(dups))
 			return exitError
+		}
+	}
+
+	if len(thresholds.Overrides) > 0 {
+		present := make(map[string]bool)
+		for _, fn := range baseline.Functions {
+			present[fn.Name] = true
+		}
+		for _, fn := range newSnapshot.Functions {
+			present[fn.Name] = true
+		}
+		var unused []string
+		for name := range thresholds.Overrides {
+			if !present[name] {
+				unused = append(unused, name)
+			}
+		}
+		if len(unused) > 0 {
+			slices.Sort(unused)
+			fmt.Fprintf(stderr, "Warning: thresholds file has entries for functions not in either snapshot: %s.\n", quotedList(unused))
 		}
 	}
 
@@ -447,6 +566,31 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		return exitRegression
 	}
 	return exitOK
+}
+
+// progressWriter prints one plain line at a time from any goroutine, so concurrent fixture
+// measurements cannot interleave half-written lines.
+type progressWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (p *progressWriter) printf(format string, args ...any) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	fmt.Fprintf(p.w, format, args...)
+}
+
+// executionOutcome is the one-line result of an executed fixture call for progress output.
+func executionOutcome(r ExecResult) string {
+	switch {
+	case r.Ran:
+		return "RAN"
+	case r.Failed():
+		return "FAILED: " + strings.NewReplacer("\r", " ", "\n", " ").Replace(r.Failure)
+	default:
+		return "NOT RUN: " + r.NotRun
+	}
 }
 
 // reportSubmitted prints the full hash of every call that was submitted, so a run that stopped

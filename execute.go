@@ -66,6 +66,8 @@ type Executor struct {
 	// OnSubmit, when set, is called with the call's name and full transaction hash as soon as the
 	// network has accepted the transaction, before the wait for its result starts.
 	OnSubmit func(name, hash string)
+	// OnWait, when set, is called when the wait for the transaction's result starts.
+	OnWait func(name, hash string)
 	// InclusionFee is the fee in stroops added to each call's resource fee; 0 means minInclusionFee.
 	InclusionFee int64
 	// Budget, when set with a Limit, stops the run before a call that could exceed it.
@@ -237,6 +239,9 @@ func (e Executor) Execute(ctx context.Context, f FixtureEntry) (ExecResult, erro
 	}
 	if e.OnSubmit != nil {
 		e.OnSubmit(f.Name, res.TxHash)
+	}
+	if e.OnWait != nil {
+		e.OnWait(f.Name, res.TxHash)
 	}
 	got, err := e.wait(ctx, res.TxHash, expires)
 	if err != nil {
