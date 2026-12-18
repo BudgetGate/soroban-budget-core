@@ -9,6 +9,8 @@ import (
 	"io"
 	"math"
 	"os"
+	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -127,6 +129,7 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		return exitError
 	}
 	baselinePath, referencePath, newPath, fixturePath, rpcURL := o.baseline, o.reference, o.newPath, o.fixture, o.rpcURL
+	_ = commitSHA
 	outputJSON, commitSHA := o.outputJSON, o.commitSHA
 	maxDeltaPct, maxReferenceDeltaPct, capWarningPct := o.maxDeltaPct, o.maxReferenceDeltaPct, o.capWarningPct
 	failOnCapWarning, showVersion, execute := o.failOnCapWarning, o.showVersion, o.execute
@@ -356,8 +359,40 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 			funcs = append(funcs, fc)
 		}
 
-		} else {
-			newSnapshot, code = readSnapshot("new snapshot", *newPath, stderr)
+		// A fixture run always reads the network caps, so the network is known here.
+		newSnapshot = &Snapshot{
+			SchemaVersion: CurrentSchemaVersion,
+			Network:       networkName(caps.Passphrase),
+			GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
+			CommitSHA:     *commitSHA,
+			Functions:     funcs,
+		}
+
+		// Every call is measured before any runs, so execution never changes the measured state.
+		if executor != nil {
+			// Ctrl-C stops the wait; the hashes of what was already submitted are printed below.
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+			defer stop()
+			for _, f := range fixtures {
+				if reason, skip := skips[f.Name]; skip {
+					execResults = append(execResults, ExecResult{Name: f.Name, NotRun: reason})
+					continue
+				}
+				fmt.Fprintf(stderr, "Executing %s...\n", f.Name)
+				res, err := executor.Execute(ctx, f)
+				if err != nil {
+					fmt.Fprintf(stderr, "Failed to execute %s: %v\n", f.Name, err)
+					reportSubmitted(stderr, append(execResults, res))
+					return exitError
+				}
+				execResults = append(execResults, res)
+			}
+			if !slices.ContainsFunc(execResults, func(r ExecResult) bool { return r.TxHash != "" }) {
+				fmt.Fprintln(stderr, "Warning: nothing was executed: no call was submitted (see NOT RUN in the table).")
+			}
+		}
+	} else {
+		newSnapshot, code = readSnapshot("new snapshot", *newPath, stderr)
 			if code != exitOK {
 				return code
 			}
