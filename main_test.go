@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"bytes"
 	"encoding/json"
 	"github.com/stretchr/testify/assert"
@@ -146,6 +147,16 @@ func TestRunExitCodes(t *testing.T) {
 
 // TestCounterContractSnapshots compares the snapshots core measured on testnet for the counter
 // contract (testdata/counter): v2 adds storage writes and hashing, so every cost but read bytes rises.
+func TestStorageContractSnapshots(t *testing.T) {
+	s1, err := readSnapshot("v1", "testdata/storage/snapshot_v1.json", io.Discard)
+	require.NoError(t, err)
+	s2, err := readSnapshot("v2", "testdata/storage/snapshot_v2.json", io.Discard)
+	require.NoError(t, err)
+	thresholds := Thresholds{MaxDeltaPct: 10}
+	diffs := CompareSnapshots(s1, s2, thresholds)
+	require.NotEmpty(t, diffs)
+}
+
 func TestCounterContractSnapshots(t *testing.T) {
 	v1 := filepath.Join("testdata", "counter", "snapshot_v1.json")
 	v2 := filepath.Join("testdata", "counter", "snapshot_v2.json")

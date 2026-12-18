@@ -54,3 +54,9 @@ jobs:
             exit 1
           fi
         done
+        for version in v1 v2; do
+          if ! diff <(jq -S .functions "testdata/storage/snapshot_$version.json") <(jq -S .functions "$RUNNER_TEMP/storage_snapshot_$version.json"); then
+            echo "::error::Storage $version measured differently from testdata/storage/snapshot_$version.json."
+            exit 1
+          fi
+        done
