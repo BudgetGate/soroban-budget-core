@@ -9,8 +9,6 @@ import (
 	"io"
 	"math"
 	"os"
-	"os/signal"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -358,63 +356,34 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 			funcs = append(funcs, fc)
 		}
 
-		// A fixture run always reads the network caps, so the network is known here.
-		newSnapshot = &Snapshot{
-			SchemaVersion: CurrentSchemaVersion,
-			Network:       networkName(caps.Passphrase),
-			GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
-			CommitSHA:     *commitSHA,
-			Functions:     funcs,
+		} else {
+			newSnapshot, code = readSnapshot("new snapshot", *newPath, stderr)
+			if code != exitOK {
+				return code
+			}
+			if dups := duplicateNames(newSnapshot.Functions, functionName); len(dups) > 0 {
+				fmt.Fprintf(stderr, "New snapshot has more than one function named %s; each name must be unique, since the baseline is matched by name.\n", quotedList(dups))
+				return exitError
+			}
 		}
 
-		// Every call is measured before any runs, so execution never changes the measured state.
-		if executor != nil {
-			// Ctrl-C stops the wait; the hashes of what was already submitted are printed below.
-			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-			defer stop()
-			for _, f := range fixtures {
-				if reason, skip := skips[f.Name]; skip {
-					execResults = append(execResults, ExecResult{Name: f.Name, NotRun: reason})
-					continue
-				}
-				fmt.Fprintf(stderr, "Executing %s...\n", f.Name)
-				res, err := executor.Execute(ctx, f)
-				if err != nil {
-					fmt.Fprintf(stderr, "Failed to execute %s: %v\n", f.Name, err)
-					reportSubmitted(stderr, append(execResults, res))
-					return exitError
-				}
-				execResults = append(execResults, res)
-			}
-			if !slices.ContainsFunc(execResults, func(r ExecResult) bool { return r.TxHash != "" }) {
-				fmt.Fprintln(stderr, "Warning: nothing was executed: no call was submitted (see NOT RUN in the table).")
-			}
+		// Costs measured on another network are not comparable. Like a repeated name, this compares
+		// every function as new instead of failing, so a caller that saves this run's snapshot as the
+		// next baseline (the Action on the default branch) recovers on its own.
+		networkNote := ""
+		baseNet := snapshotNetwork(baseline)
+		curNet := snapshotNetwork(newSnapshot)
+		if baseNet != "" && curNet != "" && baseNet != curNet {
+			fmt.Fprintf(stderr, "Warning: the baseline was measured on %s and the new snapshot on %s; comparing every function as new.\n", strconv.Quote(baseNet), strconv.Quote(curNet))
+			networkNote = fmt.Sprintf("\nThe baseline was measured on %s, not %s, so every function is compared as new.\n", escapeCell(baseNet), escapeCell(curNet))
+			baseline.Functions = nil
 		}
-	} else {
-		newSnapshot, code = readSnapshot("new snapshot", *newPath, stderr)
-		if code != exitOK {
-			return code
-		}
-		if dups := duplicateNames(newSnapshot.Functions, functionName); len(dups) > 0 {
-			fmt.Fprintf(stderr, "New snapshot has more than one function named %s; each name must be unique, since the baseline is matched by name.\n", quotedList(dups))
+
+		refNet := snapshotNetwork(reference)
+		if refNet != "" && curNet != "" && refNet != curNet {
+			fmt.Fprintf(stderr, "Error: reference snapshot is from network %s, but new snapshot is from %s.\n", strconv.Quote(refNet), strconv.Quote(curNet))
 			return exitError
 		}
-	}
-
-	// Costs measured on another network are not comparable. Like a repeated name, this compares
-	// every function as new instead of failing, so a caller that saves this run's snapshot as the
-	// next baseline (the Action on the default branch) recovers on its own.
-	networkNote := ""
-	if base, cur := snapshotNetwork(baseline), snapshotNetwork(newSnapshot); base != "" && cur != "" && base != cur {
-		fmt.Fprintf(stderr, "Warning: the baseline was measured on %s and the new snapshot on %s; comparing every function as new.\n", strconv.Quote(base), strconv.Quote(cur))
-		networkNote = fmt.Sprintf("\nThe baseline was measured on %s, not %s, so every function is compared as new.\n", escapeCell(base), escapeCell(cur))
-		baseline.Functions = nil
-	}
-
-	if ref := snapshotNetwork(reference); ref != "" && cur := snapshotNetwork(newSnapshot); ref != "" && cur != "" && ref != cur {
-		fmt.Fprintf(stderr, "Warning: the reference was measured on %s and the new snapshot on %s; ignoring the reference.\n", strconv.Quote(ref), strconv.Quote(cur))
-		reference = nil
-	}
 
 	results := CompareSnapshots(baseline, newSnapshot, thresholds)
 
