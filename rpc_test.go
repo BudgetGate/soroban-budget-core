@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -231,6 +232,7 @@ func TestParseTransactionData(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+			res.Footprint = Footprint{} // covered by TestParseTransactionData_Footprints
 			assert.Equal(t, tt.want, res)
 		})
 	}
@@ -239,6 +241,94 @@ func TestParseTransactionData(t *testing.T) {
 // paddingRPC mimics soroban-testnet: declared instructions are actual + max(leeway, minPad).
 // It answers getLedgerEntries and getNetwork with the captured testnet responses, so a CLI run
 // against it can read network caps.
+
+// fixtureRPC serves caps and a fixed measurement for each fixture transaction XDR. Delays are
+// keyed by the transaction XDR, so a test can force entries to finish in a chosen order. When
+// completions is not nil, the first completion of each transaction XDR is appended to it.
+func fixtureRPC(t *testing.T, actual, minPad int64, delays map[string]time.Duration, completions *completionLog) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Method string `json:"method"`
+			Params struct {
+				Transaction    string `json:"transaction"`
+				ResourceConfig struct {
+					InstructionLeeway int64 `json:"instructionLeeway"`
+				} `json:"resourceConfig"`
+			} `json:"params"`
+		}
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+
+		switch req.Method {
+		case "getLedgerEntries":
+			w.Write(capturedFile(t, "getledgerentries_config.json"))
+			return
+		case "getNetwork":
+			w.Write(capturedFile(t, "getnetwork.json"))
+			return
+		case "getVersionInfo":
+			w.WriteHeader(http.StatusNotFound)
+			return
+		case "simulateTransaction":
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+
+		tx := req.Params.Transaction
+		if d := delays[tx]; d > 0 {
+			time.Sleep(d)
+		}
+		if completions != nil && !strings.HasPrefix(tx, "AAAA") {
+			completions.add(tx)
+		}
+		pad := max(req.Params.ResourceConfig.InstructionLeeway, minPad)
+		txData := xdr.SorobanTransactionData{
+			Resources: xdr.SorobanResources{
+				Instructions:  xdr.Uint32(actual + pad),
+				DiskReadBytes: 144,
+				WriteBytes:    52,
+			},
+		}
+		b64, err := xdr.MarshalBase64(txData)
+		assert.NoError(t, err)
+		w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"transactionData":"` + b64 + `","minResourceFee":"1000","latestLedger":1}}`))
+	}))
+}
+
+// completionLog records the first completion of each fixture transaction XDR, in order.
+type completionLog struct {
+	mu    sync.Mutex
+	seen  map[string]bool
+	order []string
+}
+
+func (c *completionLog) add(tx string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.seen == nil {
+		c.seen = map[string]bool{}
+	}
+	if c.seen[tx] {
+		return
+	}
+	c.seen[tx] = true
+	c.order = append(c.order, tx)
+}
+
+func (c *completionLog) snapshot() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.order...)
+}
+
+func (c *completionLog) reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.seen = nil
+	c.order = nil
+}
+
 func paddingRPC(t *testing.T, actual, minPad int64) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -282,8 +372,11 @@ func TestMeasureResources(t *testing.T) {
 	}{
 		// Pad observed on soroban-testnet for the balance_check fixture.
 		{name: "removes the provider pad", minPad: 50000},
-		// A provider whose minimum pad exceeds our leeway must not yield a silently wrong figure.
-		{name: "pad larger than leeway", minPad: 1_500_000, wantErr: "cannot measure exact CPU instructions"},
+		// A pad above the first pair's low leeway escalates to the next pair.
+		{name: "escalates past a 1.2M pad", minPad: 1_200_000},
+		{name: "escalates past a 2.5M pad", minPad: 2_500_000},
+		// A provider whose minimum pad exceeds every pair must not yield a silently wrong figure.
+		{name: "pad larger than every pair", minPad: 4_500_000, wantErr: "cannot measure exact CPU instructions: no leeway pair differed by 1000000"},
 	}
 
 	for _, tt := range tests {
@@ -444,7 +537,9 @@ func TestMeasureResources_LedgerChange(t *testing.T) {
 		// ledger and 2,312,999 at the next, so the pair differed by 999,700 instead of 1,000,000.
 		{name: "retries when a ledger closed between the simulations", sims: [][2]int64{{100, 2313299}, {101, 2312999}, {101, 2312999}, {101, 2312999}}, want: 2312999, wantCalls: 4},
 		{name: "gives up after every attempt changed ledger", sims: [][2]int64{{100, 1}, {101, 2}, {101, 1}, {102, 2}, {102, 1}, {103, 2}}, wantCalls: 6, wantErr: "a ledger closed between the two simulations in each of 3 attempts"},
-		{name: "a mismatch on one ledger is not retried", sims: [][2]int64{{100, 2313299}, {100, 2312999}}, wantCalls: 2, wantErr: "cannot measure exact CPU instructions: declared 3313299 with leeway 1000000 and 4312999 with leeway 2000000"},
+		// A mismatch on one ledger escalates to the next pair instead of retrying the same pair.
+		{name: "a mismatch on one ledger escalates", sims: [][2]int64{{100, 2313299}, {100, 2312999}}, want: 2312999, wantCalls: 4},
+		{name: "names every pair when each mismatches on one ledger", sims: [][2]int64{{100, 0}, {100, 1000}, {100, 0}, {100, 1000}, {100, 0}, {100, 1000}}, wantCalls: 6, wantErr: "cannot measure exact CPU instructions: no leeway pair differed by 1000000; tried (1000000,2000000): declared 1000000 and 2001000; (2000000,3000000): declared 2000000 and 3001000; (3000000,4000000): declared 3000000 and 4001000"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -461,4 +556,10 @@ func TestMeasureResources_LedgerChange(t *testing.T) {
 			assert.Equal(t, tt.want, res.CPUInstructions)
 		})
 	}
+}
+
+func FuzzParseTransactionData(f *testing.F) {
+	f.Fuzz(func(t *testing.T, s string) {
+		_, _ = ParseTransactionData(s)
+	})
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -114,7 +115,7 @@ func TestRunReportHeader(t *testing.T) {
 	require.NoError(t, os.WriteFile(next, []byte(`{"schema_version":"2.0","network":"testnet","generated_at":"2026-11-09T12:05:00Z","commit_sha":"1234567890","functions":[{"name":"f","cpu_instructions":1000,"read_bytes":144,"write_bytes":0,"read_entries":2,"write_entries":0}]}`), 0o644))
 
 	var stdout, stderr bytes.Buffer
-	code := run([]string{"--baseline", base, "--new", next, "--cap-warning-pct", "0", "--rpc-url", "http://127.0.0.1:9"}, &stdout, &stderr)
+	code := run(context.Background(), []string{"--baseline", base, "--new", next, "--cap-warning-pct", "0", "--rpc-url", "http://127.0.0.1:9"}, strings.NewReader(""), &stdout, &stderr)
 	require.Equal(t, exitOK, code, stderr.String())
 	out := stdout.String()
 	assert.True(t, strings.HasPrefix(out, "**Baseline:** commit abcdef1, network testnet, measured 2026-11-09T12:00:00Z (1 function)\n"), out)

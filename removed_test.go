@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -114,7 +115,7 @@ func TestRunFailOnRemoved(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			got := run(tt.args, &stdout, &stderr)
+			got := run(context.Background(), tt.args, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, tt.want, got, "stdout: %s\nstderr: %s", stdout.String(), stderr.String())
 			assert.Contains(t, stdout.String(), tt.wantStdout)
 			assert.Contains(t, stderr.String(), tt.wantStderr)
@@ -130,7 +131,7 @@ func TestRunFailOnRemoved(t *testing.T) {
 	t.Run("only a name in allow-removed, nothing removed", func(t *testing.T) {
 		// No other removals: the missing name is a warning, not a failure.
 		var stdout, stderr bytes.Buffer
-		code := run([]string{"--baseline", base, "--new", base, "--fail-on-removed", "--allow-removed", "nope", "--rpc-url", rpc.URL}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--new", base, "--fail-on-removed", "--allow-removed", "nope", "--rpc-url", rpc.URL}, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitOK, code)
 		assert.True(t, strings.Contains(stderr.String(), `--allow-removed names "nope", which was not removed`))
 	})

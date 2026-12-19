@@ -68,7 +68,7 @@ func TestRunUserAgentSuffix(t *testing.T) {
 	defer ts.Close()
 
 	var stdout, stderr bytes.Buffer
-	code := run([]string{"--baseline", snap, "--new", snap, "--rpc-url", ts.URL, "--user-agent-suffix", "acme-org"}, &stdout, &stderr)
+	code := run(context.Background(), []string{"--baseline", snap, "--new", snap, "--rpc-url", ts.URL, "--user-agent-suffix", "acme-org"}, strings.NewReader(""), &stdout, &stderr)
 	require.Equal(t, exitOK, code, stderr.String())
 	require.NotEmpty(t, seen)
 	for _, ua := range seen {
@@ -96,7 +96,7 @@ func TestRunUserAgentSuffix(t *testing.T) {
 			if tt.suffix != "" {
 				args = append(args, "--user-agent-suffix", tt.suffix)
 			}
-			code := run(args, &out, &errOut)
+			code := run(context.Background(), args, strings.NewReader(""), &out, &errOut)
 			assert.Equal(t, exitError, code)
 			assert.Empty(t, out.String())
 			assert.Contains(t, errOut.String(), tt.wantErr)
@@ -120,7 +120,7 @@ func TestExecuteUserAgentSuffix(t *testing.T) {
 	defer ts.Close()
 
 	var stdout, stderr strings.Builder
-	code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--execute", "--user-agent-suffix", "acme-org"}, &stdout, &stderr)
+	code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--execute", "--user-agent-suffix", "acme-org"}, strings.NewReader(""), &stdout, &stderr)
 	assert.Equal(t, exitOK, code, stderr.String())
 	assert.Contains(t, stdout.String(), "✅ RAN")
 }

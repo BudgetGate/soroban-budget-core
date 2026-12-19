@@ -40,6 +40,12 @@ echo '{"schema_version":"2.0","functions":[]}' > /tmp/empty.json
 ./budget-core --baseline /tmp/snapshot_v1.json --fixture testdata/counter/fixture_v2.json   # expect exit 1
 ```
 
+The same check is available as a build-tagged Go test from the repository root:
+
+```bash
+go test -tags testnet -v -run TestLive ./...
+```
+
 Testnet is reset periodically, which removes the contracts and the fixtures' source account; simulation then fails. The weekly `Counter check` workflow (`.github/workflows/counter-check.yml`) measures both fixtures and compares them with the committed snapshots, so a reset shows up as a failed run. To recover, from the repository root:
 
 ```bash

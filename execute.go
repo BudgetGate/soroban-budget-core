@@ -59,6 +59,8 @@ type Executor struct {
 	RPCURL     string
 	Passphrase string
 	Key        *keypair.Full
+	// AuthKeys sign the authorization entries of other accounts, by address (see authsign.go).
+	AuthKeys map[string]*keypair.Full
 	// PollInterval is the wait between getTransaction calls; Timeout bounds the wait for one
 	// transaction to be applied. Testnet closes a ledger about every 5 seconds.
 	PollInterval time.Duration
@@ -66,6 +68,8 @@ type Executor struct {
 	// OnSubmit, when set, is called with the call's name and full transaction hash as soon as the
 	// network has accepted the transaction, before the wait for its result starts.
 	OnSubmit func(name, hash string)
+	// OnWait, when set, is called when the wait for the transaction's result starts.
+	OnWait func(name, hash string)
 	// InclusionFee is the fee in stroops added to each call's resource fee; 0 means minInclusionFee.
 	InclusionFee int64
 	// Budget, when set with a Limit, stops the run before a call that could exceed it.
@@ -112,6 +116,11 @@ type ExecResult struct {
 	MaxFee     int64
 	FeeCharged int64
 	FeeKnown   bool
+	// What the network reported for the executed call, nil when it reported nothing, and the CPU
+	// measured by simulation, set by the caller. For display only.
+	ExecutedCPU    *int64
+	ExecutedMemory *int64
+	SimulatedCPU   int64
 }
 
 // Failed reports whether the call was submitted and failed.
@@ -172,10 +181,6 @@ func (e Executor) Execute(ctx context.Context, f FixtureEntry) (ExecResult, erro
 		return res, fmt.Errorf("simulating before execution: %w", err)
 	}
 
-	var txData xdr.SorobanTransactionData
-	if err := xdr.SafeUnmarshalBase64(sim.Result.TransactionData, &txData); err != nil {
-		return res, fmt.Errorf("failed to decode transactionData XDR: %w", err)
-	}
 	if len(sim.Result.Results) != 1 {
 		return res, fmt.Errorf("simulation returned %d results, expected 1", len(sim.Result.Results))
 	}
@@ -184,12 +189,32 @@ func (e Executor) Execute(ctx context.Context, f FixtureEntry) (ExecResult, erro
 		if err := xdr.SafeUnmarshalBase64(a, &entry); err != nil {
 			return res, fmt.Errorf("failed to decode an auth entry: %w", err)
 		}
-		// Only the source account's authorization is covered by the transaction signature.
-		if entry.Credentials.Type != xdr.SorobanCredentialsTypeSorobanCredentialsSourceAccount {
-			res.NotRun = "needs a signature from " + authAddress(entry)
-			return res, nil
-		}
 		invoke.Auth = append(invoke.Auth, entry)
+	}
+	// Only the source account's authorization is covered by the transaction signature.
+	signedAuth, missing, err := e.signAuth(invoke.Auth, sim.Result.LatestLedger)
+	if err != nil {
+		return res, err
+	}
+	if len(missing) > 0 {
+		res.NotRun = "needs a signature from " + strings.Join(missing, ", ")
+		return res, nil
+	}
+	if signedAuth > 0 {
+		// The first simulation only recorded what must be signed. Verifying the signatures costs
+		// resources too, so the ones to submit come from a simulation of the signed entries.
+		draft, err := xdr.MarshalBase64(xdr.TransactionEnvelope{Type: xdr.EnvelopeTypeEnvelopeTypeTx, V1: &xdr.TransactionV1Envelope{Tx: tx}})
+		if err != nil {
+			return res, fmt.Errorf("failed to encode the transaction: %w", err)
+		}
+		if sim, err = SimulateTransaction(ctx, e.RPCURL, draft); err != nil {
+			return res, fmt.Errorf("simulating with the signed authorization: %w", err)
+		}
+	}
+
+	var txData xdr.SorobanTransactionData
+	if err := xdr.SafeUnmarshalBase64(sim.Result.TransactionData, &txData); err != nil {
+		return res, fmt.Errorf("failed to decode transactionData XDR: %w", err)
 	}
 
 	resourceFee, err := strconv.ParseInt(sim.Result.MinResourceFee, 10, 64)
@@ -238,11 +263,16 @@ func (e Executor) Execute(ctx context.Context, f FixtureEntry) (ExecResult, erro
 	if e.OnSubmit != nil {
 		e.OnSubmit(f.Name, res.TxHash)
 	}
+	if e.OnWait != nil {
+		e.OnWait(f.Name, res.TxHash)
+	}
 	got, err := e.wait(ctx, res.TxHash, expires)
 	if err != nil {
 		return res, err
 	}
 	res.Status = got.Status
+	res.ExecutedCPU = coreMetric(got.DiagnosticEventsXDR, metricCPU)
+	res.ExecutedMemory = coreMetric(got.DiagnosticEventsXDR, metricMemory)
 	var result xdr.TransactionResult
 	if xdr.SafeUnmarshalBase64(got.ResultXDR, &result) == nil {
 		res.FeeCharged, res.FeeKnown = int64(result.FeeCharged), true
@@ -478,8 +508,12 @@ func hostError(events []string) string {
 
 // authAddress names the address an auth entry needs a signature from.
 func authAddress(entry xdr.SorobanAuthorizationEntry) string {
-	if entry.Credentials.Address != nil {
-		if s, err := entry.Credentials.Address.Address.String(); err == nil {
+	cred := addressCredentials(&entry)
+	if d := entry.Credentials.AddressWithDelegates; d != nil {
+		cred = &d.AddressCredentials
+	}
+	if cred != nil {
+		if s, err := cred.Address.String(); err == nil {
 			return s
 		}
 	}
@@ -527,10 +561,11 @@ func executionCell(network, explorer string, r ExecResult) string {
 }
 
 func writeExecutionRows(b *strings.Builder, network, explorer string, results []ExecResult) {
-	b.WriteString("| Function | Execution |\n")
-	b.WriteString("|----------|-----------|\n")
+	b.WriteString("| Function | Execution | Executed CPU | vs Simulated CPU | Memory (bytes) |\n")
+	b.WriteString("|----------|-----------|--------------|------------------|----------------|\n")
 	for _, r := range results {
-		fmt.Fprintf(b, "| %s | %s |\n", escapeCell(r.Name), executionCell(network, explorer, r))
+		cpu, diff, memory := executedCells(r)
+		fmt.Fprintf(b, "| %s | %s | %s | %s | %s |\n", escapeCell(r.Name), executionCell(network, explorer, r), cpu, diff, memory)
 	}
 }
 
