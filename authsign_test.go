@@ -154,7 +154,7 @@ func TestRunExecute_AuthKeysNeverPrinted(t *testing.T) {
 			ts := f.serve()
 			defer ts.Close()
 			var stdout, stderr strings.Builder
-			code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--execute"}, &stdout, &stderr)
+			code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--execute"}, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, tt.code, code, stderr.String())
 			assert.NotContains(t, stdout.String()+stderr.String(), bob.Seed()[:8])
 			if code == exitOK {

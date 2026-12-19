@@ -106,6 +106,9 @@ func TestRunExitCodes(t *testing.T) {
 		{name: "no cap warning with --fail-on-cap-warning", args: []string{"--baseline", base, "--new", same, "--fail-on-cap-warning"}, want: exitOK},
 		{name: "--fail-on-cap-warning without warnings enabled", args: []string{"--baseline", base, "--new", same, "--cap-warning-pct", "0", "--fail-on-cap-warning"}, want: exitError, wantStderr: "--fail-on-cap-warning needs --cap-warning-pct above 0."},
 		{name: "caps provenance under the table", args: []string{"--baseline", base, "--new", same}, want: exitOK, wantStdout: "% of Cap uses the network's per-transaction limits at protocol 29, ledger 5406471."},
+		{name: "limits under the table", args: []string{"--baseline", base, "--new", same}, want: exitOK, wantStdout: "Limits: CPUInstructions 400000000, ReadBytes 200000, WriteBytes 132096, ReadEntries 400, WriteEntries 200."},
+		{name: "show caps", args: []string{"--show-caps"}, want: exitOK, wantStdout: "Network: testnet"},
+		{name: "show caps with baseline", args: []string{"--show-caps", "--baseline", base}, want: exitError, wantStderr: "--show-caps works alone"},
 		{name: "duplicate name in fixture", args: []string{"--baseline", base, "--fixture", dupFixture}, want: exitError, wantStderr: `Fixture has more than one entry named "f"`},
 		{name: "duplicate name in new snapshot", args: []string{"--baseline", base, "--new", dupSnapshot}, want: exitError, wantStderr: `New snapshot has more than one function named "f"`},
 		{name: "duplicate name in baseline is compared as new", args: []string{"--baseline", dupSnapshot, "--new", same}, want: exitOK, wantStdout: "| f | CPUInstructions | n/a | 1000 | n/a | n/a | 0.00% | 🆕 NEW |", wantStderr: `Warning: the baseline has more than one function named "f"`},
@@ -124,10 +127,15 @@ func TestRunExitCodes(t *testing.T) {
 				args = append(slices.Clone(args), "--rpc-url", rpcOK.URL)
 			}
 			var stdout, stderr bytes.Buffer
-			got := run(args, &stdout, &stderr)
+			got := run(args, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, tt.want, got, "stdout: %s\nstderr: %s", stdout.String(), stderr.String())
 			assert.Contains(t, stdout.String(), tt.wantStdout)
 			assert.Contains(t, stderr.String(), tt.wantStderr)
+			if tt.name == "fixture regresses" {
+				for _, want := range []string{"Measuring 1/1: f...", "Measured 1/1: f in ", "Measured 1 call in "} {
+					assert.Contains(t, stderr.String(), want)
+				}
+			}
 
 			// stdout carries the report and nothing else, so callers can use it as-is.
 			// (TestRunOutputJSON covers the one error that comes after the report.)
@@ -137,6 +145,10 @@ func TestRunExitCodes(t *testing.T) {
 				assert.Empty(t, stderr.String())
 			case tt.want == exitError:
 				assert.Empty(t, stdout.String())
+			case tt.name == "show caps":
+				assert.True(t, strings.HasPrefix(stdout.String(), "Network: testnet\n"), "stdout: %q", stdout.String())
+				assert.Contains(t, stdout.String(), "protocol 29")
+				assert.Contains(t, stdout.String(), "CPUInstructions 400000000")
 			default:
 				assert.True(t, strings.HasPrefix(stdout.String(), "| Function | Metric |"), "stdout: %q", stdout.String())
 			}
@@ -179,7 +191,7 @@ func TestCounterContractSnapshots(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			got := run([]string{"--baseline", tt.baseline, "--new", tt.new, "--rpc-url", rpc.URL}, &stdout, &stderr)
+			got := run([]string{"--baseline", tt.baseline, "--new", tt.new, "--rpc-url", rpc.URL}, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, tt.want, got, "stdout: %s\nstderr: %s", stdout.String(), stderr.String())
 			for _, row := range tt.wantRows {
 				assert.Contains(t, stdout.String(), row)
@@ -211,7 +223,7 @@ func TestVersionFlag(t *testing.T) {
 			t.Cleanup(func() { version = old })
 
 			var stdout, stderr bytes.Buffer
-			got := run(tt.args, &stdout, &stderr)
+			got := run(tt.args, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, exitOK, got)
 			assert.Equal(t, tt.want, stdout.String())
 			assert.Empty(t, stderr.String())
@@ -220,7 +232,7 @@ func TestVersionFlag(t *testing.T) {
 
 	t.Run("does not weaken the required flags", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		got := run(nil, &stdout, &stderr)
+		got := run(nil, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitError, got)
 		assert.Empty(t, stdout.String())
 		assert.Contains(t, stderr.String(), "Usage:")
@@ -306,7 +318,7 @@ func TestRPCURLEnvDefault(t *testing.T) {
 			}
 
 			var stdout, stderr bytes.Buffer
-			got := run(args, &stdout, &stderr)
+			got := run(args, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, exitOK, got, "stdout: %s\nstderr: %s", stdout.String(), stderr.String())
 			assert.Contains(t, stdout.String(), "% of Cap uses the network's per-transaction limits")
 			assert.Equal(t, tt.wantEnv, envHits.Load() > 0, "env server reached")
@@ -320,7 +332,7 @@ func TestRPCURLEnvDefault(t *testing.T) {
 		t.Setenv(rpcURLEnv, srv.URL)
 
 		var stdout, stderr bytes.Buffer
-		got := run([]string{"--baseline", snapshot, "--new", snapshot, "--cap-warning-pct", "0"}, &stdout, &stderr)
+		got := run([]string{"--baseline", snapshot, "--new", snapshot, "--cap-warning-pct", "0"}, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitOK, got, "stderr: %s", stderr.String())
 		assert.Zero(t, hits.Load())
 	})
@@ -337,7 +349,7 @@ func TestRPCURLEnvDefault(t *testing.T) {
 		for _, base := range []string{srv.URL, downURL} {
 			t.Setenv(rpcURLEnv, base+"/SECRET-TOKEN?apikey=SECRET-TOKEN")
 			var stdout, stderr bytes.Buffer
-			got := run([]string{"--baseline", snapshot, "--fixture", fixture}, &stdout, &stderr)
+			got := run([]string{"--baseline", snapshot, "--fixture", fixture}, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, exitError, got)
 			assert.Contains(t, stderr.String(), base)
 			assert.NotContains(t, stderr.String(), "SECRET-TOKEN")
@@ -347,7 +359,7 @@ func TestRPCURLEnvDefault(t *testing.T) {
 	t.Run("help does not print the value", func(t *testing.T) {
 		t.Setenv(rpcURLEnv, "https://rpc.example/SECRET-TOKEN")
 		var stdout, stderr bytes.Buffer
-		assert.Equal(t, exitOK, run([]string{"-h"}, &stdout, &stderr))
+		assert.Equal(t, exitOK, run([]string{"-h"}, strings.NewReader(""), &stdout, &stderr))
 		assert.Empty(t, stderr.String(), "help goes to stdout")
 		assert.Contains(t, stdout.String(), rpcURLEnv)
 		assert.NotContains(t, stdout.String(), "SECRET-TOKEN")
@@ -379,7 +391,7 @@ func TestRunOutputJSON(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			before := time.Now().UTC().Truncate(time.Second)
-			got := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", rpc.URL, "--output-json", tt.out, "--commit-sha", "abc1234"}, &stdout, &stderr)
+			got := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", rpc.URL, "--output-json", tt.out, "--commit-sha", "abc1234"}, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, tt.want, got, "stderr: %s", stderr.String())
 			assert.Contains(t, stderr.String(), tt.wantStderr)
 			// The report is printed before the snapshot is written, so it is there either way.

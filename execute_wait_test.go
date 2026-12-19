@@ -153,12 +153,36 @@ func TestRunExecuteNeverFound(t *testing.T) {
 	defer ts.Close()
 
 	var stdout, stderr strings.Builder
-	code := run([]string{"--baseline", base, "--rpc-url", ts.URL, "--fixture", fixture, "--execute", "--execute-timeout", "150ms"}, &stdout, &stderr)
+	code := run([]string{"--baseline", base, "--rpc-url", ts.URL, "--fixture", fixture, "--execute", "--execute-timeout", "150ms"}, strings.NewReader(""), &stdout, &stderr)
 	assert.Equal(t, exitError, code)
 	assert.Empty(t, stdout.String())
 	assert.Contains(t, stderr.String(), "Submitted transfer: tx "+capturedHash)
 	assert.Contains(t, stderr.String(), "transaction "+capturedHash+" was not found yet after 150ms")
 	assert.Contains(t, stderr.String(), "  transfer: tx "+capturedHash)
+}
+
+func TestRunExecuteProgress(t *testing.T) {
+	dir := t.TempDir()
+	kp := keypair.MustRandom()
+	t.Setenv(secretKeyEnv, kp.Seed())
+	base := writeFile(t, dir, "base.json", `{"schema_version": "2.0", "functions": []}`)
+	fixture := writeFile(t, dir, "fixture.json", `[{"name": "transfer", "fixture_id": "t", "xdr": "`+transferEnvelope(t, kp)+`"}]`)
+	f := &execRPC{t: t, sim: capturedFile(t, "simulate_execute_transfer.json"),
+		sends: []string{"sendtransaction_pending.json"}, gets: []string{"gettransaction_not_found.json", "gettransaction_success.json"}}
+	ts := f.serve()
+	defer ts.Close()
+
+	var stdout, stderr strings.Builder
+	code := run([]string{"--baseline", base, "--rpc-url", ts.URL, "--fixture", fixture, "--execute"}, strings.NewReader(""), &stdout, &stderr)
+	assert.Equal(t, exitOK, code, stderr.String())
+	for _, want := range []string{
+		"Executing transfer...",
+		"Submitted transfer: tx " + capturedHash,
+		"Waiting for confirmation: transfer (tx " + capturedHash + ")",
+		"Result transfer: RAN in ",
+	} {
+		assert.Contains(t, stderr.String(), want)
+	}
 }
 
 func TestRunExecuteOptions(t *testing.T) {
@@ -182,7 +206,7 @@ func TestRunExecuteOptions(t *testing.T) {
 			t.Setenv(secretKeyEnv, keypair.MustRandom().Seed())
 			var stdout, stderr strings.Builder
 			args := append([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", "http://127.0.0.1:9"}, tt.args...)
-			assert.Equal(t, exitError, run(args, &stdout, &stderr))
+			assert.Equal(t, exitError, run(args, strings.NewReader(""), &stdout, &stderr))
 			assert.Empty(t, stdout.String())
 			for _, w := range tt.wantErr {
 				assert.Contains(t, stderr.String(), w)

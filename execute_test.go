@@ -421,7 +421,7 @@ func TestRunExecute(t *testing.T) {
 
 			var stdout, stderr strings.Builder
 			args := append([]string{"--baseline", base, "--rpc-url", ts.URL, "--execute"}, tt.args...)
-			code := run(args, &stdout, &stderr)
+			code := run(args, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, tt.wantCode, code, stderr.String())
 			if tt.wantOut != "" {
 				assert.Contains(t, stdout.String(), tt.wantOut)
