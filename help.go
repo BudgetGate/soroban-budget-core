@@ -29,9 +29,9 @@ func helpGroups() []helpGroup {
 		{"Thresholds (0 disables a check)", []helpFlag{
 			{"thresholds", "file"}, {"max-delta-pct", "pct"}, {"max-cpu-increase", "n"}, {"max-read-bytes-increase", "n"},
 			{"max-write-bytes-increase", "n"}, {"max-read-entries-increase", "n"}, {"max-write-entries-increase", "n"},
-			{"cap-warning-pct", "pct"}, {"fail-on-cap-warning", ""},
+			{"cap-warning-pct", "pct"}, {"fail-on-cap-warning", ""}, {"ttl-warning-ledgers", "ledgers"},
 		}},
-		{"Network", []helpFlag{{"rpc-url", "url"}}},
+		{"Network", []helpFlag{{"rpc-url", "url"}, {"expect-network", "name"}, {"show-caps", ""}}},
 		{"Output", []helpFlag{{"output-json", "file"}}},
 		{"Execution (changes ledger state; needs --fixture)", []helpFlag{{"execute", ""}, {"execute-only", "name"}, {"execute-timeout", "duration"}, {"inclusion-fee", "stroops"}, {"max-total-fee", "stroops"}, {"explorer-url", "url"}}},
 		{"Other", []helpFlag{{"version", ""}, {"verbose", ""}}},

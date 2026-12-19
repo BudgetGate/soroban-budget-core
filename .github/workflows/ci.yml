@@ -73,3 +73,26 @@ jobs:
     # CHANGELOG.md, so the version is updated at every release.
     - name: README names the latest release
       run: python3 .github/scripts/check_readme_version.py
+
+  # The test suite on the other platforms releases ship for. Both legs run even when one fails, so
+  # one run shows every platform-specific failure. This job is separate from build-and-test so the
+  # required status check keeps its exact name.
+  platform-tests:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Set up Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: go.mod
+
+    - name: Build
+      run: go build -v ./...
+
+    - name: Test
+      run: go test -v ./...

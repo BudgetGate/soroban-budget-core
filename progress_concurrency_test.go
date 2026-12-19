@@ -28,7 +28,7 @@ func TestFixtureProgressSerial(t *testing.T) {
 	defer rpc.Close()
 
 	var stdout, stderr bytes.Buffer
-	code := run([]string{"--baseline", empty, "--fixture", fixture, "--rpc-url", rpc.URL}, &stdout, &stderr)
+	code := run([]string{"--baseline", empty, "--fixture", fixture, "--rpc-url", rpc.URL}, strings.NewReader(""), &stdout, &stderr)
 	require.Equal(t, exitOK, code, stderr.String())
 	assert.True(t, strings.HasPrefix(stdout.String(), "| Function | Metric |"))
 	stderrText := stderr.String()
@@ -57,7 +57,7 @@ func TestFixtureProgressHidesURLPathAndQuery(t *testing.T) {
 	defer rpc.Close()
 
 	var stdout, stderr bytes.Buffer
-	code := run([]string{"--baseline", empty, "--fixture", fixture, "--rpc-url", rpc.URL + "/SECRET-PATH?api-key=SECRET-QUERY"}, &stdout, &stderr)
+	code := run([]string{"--baseline", empty, "--fixture", fixture, "--rpc-url", rpc.URL + "/SECRET-PATH?api-key=SECRET-QUERY"}, strings.NewReader(""), &stdout, &stderr)
 	require.Equal(t, exitOK, code, stderr.String())
 	assert.NotContains(t, stderr.String(), "SECRET-PATH")
 	assert.NotContains(t, stderr.String(), "SECRET-QUERY")
@@ -113,7 +113,7 @@ func TestFixtureProgressRetry(t *testing.T) {
 	defer rpc.Close()
 
 	var stdout, stderr bytes.Buffer
-	code := run([]string{"--baseline", empty, "--fixture", fixture, "--rpc-url", rpc.URL}, &stdout, &stderr)
+	code := run([]string{"--baseline", empty, "--fixture", fixture, "--rpc-url", rpc.URL}, strings.NewReader(""), &stdout, &stderr)
 	require.Equal(t, exitOK, code, stderr.String())
 	assert.Contains(t, stderr.String(), "Ledger closed between simulations for f; measuring again (attempt 2/3)...")
 	assert.Contains(t, stderr.String(), "Measured 1/1: f in ")
@@ -133,7 +133,7 @@ func TestSimConcurrencyOrder(t *testing.T) {
 
 	serialOut := filepath.Join(dir, "serial.json")
 	var serialStdout, serialStderr bytes.Buffer
-	serialCode := run([]string{"--baseline", empty, "--fixture", fixture, "--rpc-url", rpc.URL, "--sim-concurrency", "1", "--output-json", serialOut}, &serialStdout, &serialStderr)
+	serialCode := run([]string{"--baseline", empty, "--fixture", fixture, "--rpc-url", rpc.URL, "--sim-concurrency", "1", "--output-json", serialOut}, strings.NewReader(""), &serialStdout, &serialStderr)
 	require.Equal(t, exitOK, serialCode, serialStderr.String())
 	serialLog := log.snapshot()
 	require.Equal(t, []string{"entry-a", "entry-b", "entry-c"}, serialLog, "serial completion order")
@@ -142,7 +142,7 @@ func TestSimConcurrencyOrder(t *testing.T) {
 	log.reset()
 	concurrentOut := filepath.Join(dir, "concurrent.json")
 	var concurrentStdout, concurrentStderr bytes.Buffer
-	concurrentCode := run([]string{"--baseline", empty, "--fixture", fixture, "--rpc-url", rpc.URL, "--sim-concurrency", "3", "--output-json", concurrentOut}, &concurrentStdout, &concurrentStderr)
+	concurrentCode := run([]string{"--baseline", empty, "--fixture", fixture, "--rpc-url", rpc.URL, "--sim-concurrency", "3", "--output-json", concurrentOut}, strings.NewReader(""), &concurrentStdout, &concurrentStderr)
 	require.Equal(t, exitOK, concurrentCode, concurrentStderr.String())
 	assert.Equal(t, []string{"entry-c", "entry-b", "entry-a"}, log.snapshot(), "concurrent completion order should be reversed by the delays")
 	assert.Equal(t, serialStdout.String(), concurrentStdout.String(), "report bytes must not depend on completion order")
@@ -172,7 +172,7 @@ func TestSimConcurrencyInvalid(t *testing.T) {
 	for _, v := range []string{"0", "-1", "9", "abc"} {
 		t.Run(v, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			code := run([]string{"--baseline", snap, "--new", snap, "--cap-warning-pct", "0", "--sim-concurrency", v}, &stdout, &stderr)
+			code := run([]string{"--baseline", snap, "--new", snap, "--cap-warning-pct", "0", "--sim-concurrency", v}, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, exitError, code)
 			assert.Empty(t, stdout.String())
 			assert.Contains(t, stderr.String(), "sim-concurrency")
@@ -223,7 +223,7 @@ func TestSimConcurrencyFailure(t *testing.T) {
 	defer rpc.Close()
 
 	var stdout, stderr bytes.Buffer
-	code := run([]string{"--baseline", empty, "--fixture", fixture, "--rpc-url", rpc.URL, "--sim-concurrency", "2"}, &stdout, &stderr)
+	code := run([]string{"--baseline", empty, "--fixture", fixture, "--rpc-url", rpc.URL, "--sim-concurrency", "2"}, strings.NewReader(""), &stdout, &stderr)
 	assert.Equal(t, exitError, code)
 	assert.Empty(t, stdout.String())
 	assert.Contains(t, stderr.String(), "Failed to measure resources for bad")

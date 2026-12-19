@@ -292,7 +292,7 @@ func TestRunPerFunctionThresholds(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			got := run(tt.args, &stdout, &stderr)
+			got := run(tt.args, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, tt.want, got, "stdout: %s\nstderr: %s", stdout.String(), stderr.String())
 			for _, w := range tt.wantStdout {
 				assert.Contains(t, stdout.String(), w)
@@ -311,7 +311,7 @@ func TestRunPerFunctionThresholds(t *testing.T) {
 
 	t.Run("no --thresholds leaves the report unchanged", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		got := run([]string{"--baseline", base, "--new", regressed, "--cap-warning-pct", "0"}, &stdout, &stderr)
+		got := run([]string{"--baseline", base, "--new", regressed, "--cap-warning-pct", "0"}, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitRegression, got)
 		assert.NotContains(t, stdout.String(), "†")
 		assert.NotContains(t, stdout.String(), "Judged with per-function")
