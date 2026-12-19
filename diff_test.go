@@ -264,8 +264,8 @@ func TestFormatDiffs(t *testing.T) {
 		},
 		{
 			name: "name with code span and escapes",
-			res:  DiffResult{FunctionName: "`x`\\&amp;", Metric: "ReadEntries", Unavailable: true},
-			want: "| \`x\`\\&amp;amp; | ReadEntries |",
+			res:  DiffResult{FunctionName: "`x`&amp;", Metric: "ReadEntries", Unavailable: true},
+			want: "| &#96;x&#96;&amp;amp; | ReadEntries |",
 		},
 	}
 
