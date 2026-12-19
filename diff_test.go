@@ -172,6 +172,22 @@ func TestCompareSnapshots(t *testing.T) {
 	}
 }
 
+func TestFormatDiffs_EscapesMentionsAndLinks(t *testing.T) {
+	results := []DiffResult{
+		{FunctionName: "@someone", Metric: "CPUInstructions", BaselineValue: 100, NewValue: 150, AbsoluteCapPct: 10, HasCap: true},
+		{FunctionName: "@org/team", Metric: "CPUInstructions", BaselineValue: 100, NewValue: 150, AbsoluteCapPct: 10, HasCap: true},
+		{FunctionName: "#123", Metric: "CPUInstructions", BaselineValue: 100, NewValue: 150, AbsoluteCapPct: 10, HasCap: true},
+		{FunctionName: "GH-123", Metric: "CPUInstructions", BaselineValue: 100, NewValue: 150, AbsoluteCapPct: 10, HasCap: true},
+		{FunctionName: "https://example.com", Metric: "CPUInstructions", BaselineValue: 100, NewValue: 150, AbsoluteCapPct: 10, HasCap: true},
+	}
+	report := FormatDiffs(results)
+	assert.Contains(t, report, "&#64;someone")
+	assert.Contains(t, report, "&#64;org/team")
+	assert.Contains(t, report, "&#35;123")
+	assert.Contains(t, report, "&#71;H-123")
+	assert.Contains(t, report, "https&#58;//example.com")
+}
+
 func TestFormatDiffs(t *testing.T) {
 	tests := []struct {
 		name string
@@ -244,12 +260,12 @@ func TestFormatDiffs(t *testing.T) {
 		{
 			name: "name with HTML and an image",
 			res:  DiffResult{FunctionName: "<!-- x --><img src=y>![p](https://e/b.svg)", Removed: true},
-			want: "| &lt;!-- x --&gt;&lt;img src=y&gt;!\\[p\\](https://e/b.svg) | — |",
+			want: "| &lt;!-- x --&gt;&lt;img src=y&gt;!\[p\](https&#58;//e/b.svg) | — |",
 		},
 		{
 			name: "name with code span and escapes",
 			res:  DiffResult{FunctionName: "`x`\\&amp;", Metric: "ReadEntries", Unavailable: true},
-			want: "| \\`x\\`\\\\&amp;amp; | ReadEntries |",
+			want: "| \`x\`\\&amp;amp; | ReadEntries |",
 		},
 	}
 
