@@ -47,7 +47,7 @@ type SimulateTransactionResponse struct {
 		StateChanges []stateChange `json:"stateChanges"`
 		// Error is set when the simulation itself failed (e.g. a contract panic).
 		Error string `json:"error"`
-		// Events are diagnostic events (base64 DiagnosticEvent XDR); also sent with a failure.
+		// Events are base64 DiagnosticEvent XDR; after a failure they carry the host's message.
 		Events []string `json:"events"`
 	} `json:"result,omitempty"`
 	Error *rpcError `json:"error,omitempty"`
@@ -234,7 +234,7 @@ func simulateTransaction(ctx context.Context, rpcURL string, txXDR string, leewa
 	}
 
 	if simResp.Result.Error != "" {
-		return nil, &simulationError{Message: simResp.Result.Error, Events: simResp.Result.Events}
+		return nil, &simulationError{Message: simResp.Result.Error, Events: simResp.Result.Events, Hint: simulationAdvice(simResp.Result.Error, simResp.Result.Events)}
 	}
 
 	// Fields core relies on must be present: a missing one would otherwise count as zero.

@@ -61,7 +61,7 @@ type options struct {
 	maxDeltaPct, capWarningPct                                                            *float64
 	failOnCapWarning, showVersion, verbose, execute, showCaps                             *bool
 	keepGoing, showResults, showStateChanges                                              *bool
-	executeTimeout                                                                        *time.Duration
+	executeTimeout, maxDuration                                                           *time.Duration
 	inclusionFee, maxTotalFee                                                             *int64
 	executeOnly                                                                           *stringList
 	simConcurrency                                                                        *int
@@ -79,6 +79,7 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	// The default is resolved after parsing, not set here: flag prints a default in -h, and a URL
 	// from SOROBAN_RPC_URL may carry an API token.
 	o.rpcURL = fs.String("rpc-url", "", "Soroban RPC URL (default: $"+rpcURLEnv+" if set, else "+defaultRPCURL+").")
+	o.maxDuration = fs.Duration("max-duration", 0, "Stop with exit code 2 when the whole run takes longer than this, such as 5m (default: no limit).")
 	o.expectNetwork = fs.String("expect-network", "", "Exit 2 unless the RPC's network is this one (testnet, mainnet, futurenet or a passphrase).")
 	o.outputJSON = fs.String("output-json", "", "Write the new snapshot to this file.")
 	o.showResults = fs.Bool("show-results", false, "With --fixture: add a section with the value each call returned. Display only.")
@@ -198,6 +199,9 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, server *r
 	if *maxTotalFee < 0 {
 		problems = append(problems, "--max-total-fee must not be negative.")
 	}
+	if *o.maxDuration < 0 {
+		problems = append(problems, "--max-duration must not be negative.")
+	}
 	if *failOnCapWarning && *capWarningPct == 0 {
 		problems = append(problems, "--fail-on-cap-warning needs --cap-warning-pct above 0.")
 	}
@@ -283,6 +287,21 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, server *r
 		}
 		thresholds.Overrides = overrides
 	}
+	// One context for every network call of the run.
+	ctx := context.Background()
+	if *o.maxDuration > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, *o.maxDuration)
+		defer cancel()
+	}
+	// outOfTime reports a run that hit --max-duration, saying where it was, and whether it did.
+	outOfTime := func(progress string) bool {
+		if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return false
+		}
+		fmt.Fprintf(stderr, "The run took longer than --max-duration %s and was stopped: %s. No snapshot was written.\n", *o.maxDuration, progress)
+		return true
+	}
 
 	var executor *Executor
 	if len(executeOnly) > 0 && !*execute {
@@ -295,7 +314,12 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, server *r
 			fmt.Fprintln(stderr, err)
 			return exitError
 		}
-		executor = &Executor{RPCURL: *rpcURL, Key: key, PollInterval: time.Second, Timeout: *o.executeTimeout, InclusionFee: *inclusionFee,
+		authKeys, err := loadAuthKeys(os.Getenv)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return exitError
+		}
+		executor = &Executor{RPCURL: *rpcURL, Key: key, AuthKeys: authKeys, PollInterval: time.Second, Timeout: *o.executeTimeout, InclusionFee: *inclusionFee,
 			OnSubmit: func(name, hash string) { fmt.Fprintf(stderr, "Submitted %s: tx %s\n", name, hash) },
 			OnWait:   func(name, hash string) { fmt.Fprintf(stderr, "Waiting for confirmation: %s (tx %s)\n", name, hash) }}
 		if *maxTotalFee > 0 {
@@ -329,12 +353,15 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, server *r
 	if needsCaps || *expectNetwork != "" {
 		fmt.Fprintf(stderr, "Reading network caps from %s...\n", redactURL(*rpcURL))
 		// Best effort, with its own short time limit: it never fails or slows the run.
-		if v, ok := FetchRPCVersion(context.Background(), *rpcURL); ok {
+		if v, ok := FetchRPCVersion(ctx, *rpcURL); ok {
 			server.Version = v
 		}
 		var err error
-		caps, err = FetchNetworkCaps(context.Background(), *rpcURL)
+		caps, err = FetchNetworkCaps(ctx, *rpcURL)
 		if err != nil {
+			if outOfTime("no call was measured, reading the network caps was in progress") {
+				return exitError
+			}
 			fmt.Fprintf(stderr, "Error reading network caps from %s: %v\n", redactURL(*rpcURL), err)
 			return exitError
 		}
@@ -403,7 +430,19 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, server *r
 		}
 
 		var stopped bool
-		calls, failures, stopped = measureFixture(context.Background(), *rpcURL, fixtures, caps.Limits, *o.keepGoing, *simConcurrency, stderr)
+		calls, failures, stopped = measureFixture(ctx, *rpcURL, fixtures, caps.Limits, *o.keepGoing, *simConcurrency, stderr)
+		if stopped {
+			progress := fmt.Sprintf("%d of %d calls were measured", len(calls), len(fixtures))
+			if len(failures) > 0 {
+				progress += ", measuring " + strconv.Quote(failures[len(failures)-1].Name) + " was in progress"
+			}
+			if executor != nil {
+				progress += "; no transaction was submitted"
+			}
+			if outOfTime(progress) {
+				return exitError
+			}
+		}
 		if stopped {
 			if *o.keepGoing {
 				writeFailureSummary(stderr, failures, len(fixtures), len(fixtures)-len(calls)-len(failures))
@@ -439,9 +478,9 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, server *r
 			}
 		} else if executor != nil {
 			// Ctrl-C stops the wait; the hashes of what was already submitted are printed below.
-			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+			execCtx, stop := signal.NotifyContext(ctx, os.Interrupt)
 			defer stop()
-			for _, f := range fixtures {
+			for i, f := range fixtures {
 				if reason, skip := skips[f.Name]; skip {
 					execResults = append(execResults, ExecResult{Name: f.Name, NotRun: reason})
 					fmt.Fprintf(stderr, "Result %s: NOT RUN: %s\n", f.Name, reason)
@@ -449,10 +488,13 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, server *r
 				}
 				fmt.Fprintf(stderr, "Executing %s...\n", f.Name)
 				start := time.Now()
-				res, err := executor.Execute(ctx, f)
+				res, err := executor.Execute(execCtx, f)
+				res.SimulatedCPU = funcs[i].CPUInstructions
 				if err != nil {
-					fmt.Fprintf(stderr, "Failed to execute %s: %v\n", f.Name, err)
-					writeDiagnostics(stderr, err)
+					if !outOfTime(fmt.Sprintf("%d of %d calls were measured, executing %s was in progress; submitted transactions may still be applied", len(funcs), len(fixtures), strconv.Quote(f.Name))) {
+						fmt.Fprintf(stderr, "Failed to execute %s: %v\n", f.Name, err)
+						writeDiagnostics(stderr, err)
+					}
 					reportSubmitted(stderr, append(execResults, res))
 					return exitError
 				}

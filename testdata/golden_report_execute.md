@@ -13,8 +13,8 @@ The RPC server software is built for protocol 30, but the network limits above a
 
 Executed on testnet after measuring, in fixture order:
 
-| Function | Execution |
-|----------|-----------|
-| transfer | ✅ RAN: SUCCESS (tx [`af658c97db23`](https://stellar.expert/explorer/testnet/tx/af658c97db2372f88b678c204a0cb8e13a404317da01a823b8e0b20f24e620fb)), fee charged 6276 stroops (0.0006276 XLM) of up to 11185 stroops (0.0011185 XLM) offered |
+| Function | Execution | Executed CPU | vs Simulated CPU | Memory (bytes) |
+|----------|-----------|--------------|------------------|----------------|
+| transfer | ✅ RAN: SUCCESS (tx [`af658c97db23`](https://stellar.expert/explorer/testnet/tx/af658c97db2372f88b678c204a0cb8e13a404317da01a823b8e0b20f24e620fb)), fee charged 6276 stroops (0.0006276 XLM) of up to 11185 stroops (0.0011185 XLM) offered | 203183 | -15480 (-7.08%) | 51585 |
 
 Limits in force: --max-delta-pct 10%, --max-cpu-increase off, --max-read-bytes-increase off, --max-write-bytes-increase off, --max-read-entries-increase off, --max-write-entries-increase off, --cap-warning-pct 80%, --fail-on-cap-warning off.

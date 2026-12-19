@@ -10,6 +10,10 @@ All notable changes to `soroban-budget-core`. The format follows [Keep a Changel
 - `--sim-concurrency` (1 to 8, default 1): measure fixture entries concurrently while keeping snapshot and report order equal to fixture order (#72).
 - Build-tagged live testnet integration tests (`go test -tags testnet -run TestLive ./...`, #71).
 - `--ttl-warning-ledgers`: with `--fixture`, warns on stderr when a measured call touches a contract instance or wasm that expires within this many ledgers (default 120,960, about seven days at 5 s per ledger; 0 disables), with ledgers left, an approximate duration, and the `stellar contract extend` (and, when expired, `stellar contract restore`) commands. Lookup failures are warnings too and never change the exit code or stdout report.
+- `--max-duration` limits the whole run. When time runs out, core exits `2`, names the call in progress and writes no snapshot (#159).
+- A `Hint:` line after common simulation failures: missing account, contract not found, wrong argument type, missing authorization, contract panic (#163).
+- `--execute` signs for other accounts with the keys in `BUDGET_GATE_AUTH_KEYS` (#167).
+- The execution table shows the executed CPU, its difference from the simulation, and the memory, from the transaction's `core_metrics` events (#168).
 - `--inclusion-fee` (stroops, default `100`, at most `4294967295`) and `--max-total-fee` for `--execute`; each executed call shows the fee charged next to the highest fee offered, and an account that cannot pay gets the balance that is needed in the message.
 - The report footer names the RPC server version from `getVersionInfo` when the server reports it, and says when the server software is built for another protocol than the limits came from. A failed run prints the version on stderr.
 - Benchmarks for `CompareSnapshots`, `FormatDiffs` and `ParseSnapshot`.

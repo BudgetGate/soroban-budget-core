@@ -206,11 +206,16 @@ The two sections change neither the snapshot nor the exit code. From a testnet r
 
 When a simulation fails, stderr also shows its diagnostic events in order, such as the failing contract, its error code and the values it reported. At most the last 20 are shown, each cut at 300 characters, and the output says when something was left out.
 
+### Limiting the whole run (`--max-duration`)
+
+`--max-duration` takes a duration such as `5m` and covers every network call of the run; without it (or at `0`) there is no limit. When time runs out, core exits `2`, says how many calls were measured and which one was in progress, and writes no snapshot. With `--execute`, transactions already submitted may still be applied, so the message says so and lists their hashes.
+
 ### Executing the calls (`--execute`)
 
 A simulation can succeed for a call that then fails on the network: the footprint and resources are fixed when the transaction is simulated, and the ledger can change before it is applied (a new ledger, a new timestamp, a call that ran just before). With `--execute`, core measures every fixture call first, exactly as without the flag, and then submits each call in fixture order and waits for the result:
 
 - The key comes from the `BUDGET_GATE_SECRET_KEY` environment variable, never a flag, and must be the source account of the fixture's transactions.
+- A call that other accounts must approve needs their secret keys in `BUDGET_GATE_AUTH_KEYS`, separated by commas or whitespace (never a flag, never printed). Each key signs the authorization entries of its own address, and the call is simulated again with the signatures before it is submitted. Without a matching key the call shows as `➖ NOT RUN` with every address it still needs. Contract addresses, delegated signatures and accounts that need more than one signature are not supported.
 - For each call, core reads the account's sequence number, simulates the call again on the current state, attaches that simulation's resources, fee and authorization, signs, submits with `sendTransaction` and polls `getTransaction` for up to `--execute-timeout` (default `90s`).
 - A call that needs a signature from an account other than the source is not run, and the report says so.
 - A call can be left out of execution (it is still measured, and shows as `➖ NOT RUN` with the reason). In the fixture, `"execute": false` on an entry does it ([`SCHEMA.md`](./SCHEMA.md#fields)). On the command line, `--execute-only <name>` submits only the named calls and can be repeated; every other call shows as `NOT RUN: not named in --execute-only`. A name that is not in the fixture exits `2` before anything is submitted, and `--execute-only` without `--execute` exits `2`. If an entry opts out in the fixture, it stays out even when `--execute-only` names it. When no call is submitted, core warns on stderr that nothing was executed.
@@ -235,6 +240,18 @@ On OpenZeppelin `stellar-contracts` before its PR #994 (2026-12-02, testnet, pro
 ```
 
 That is the failure OpenZeppelin fixed in #994 (issue #991: a vote checkpoint's storage key depends on the ledger the call lands in). With #994 applied, the same fixture runs every call and exits `0`.
+
+#### Executed cost next to the simulated cost
+
+The execution table also shows the CPU instructions the network reported for the executed call, the difference from the simulated figure in the report, and the memory in bytes, which a simulation does not give. They come from the transaction's `core_metrics` events (`cpu_insn`, `mem_byte`); a figure the RPC does not return shows as `not reported`. A failed call stopped early, so its CPU is not compared. These figures are for information only: the comparison, the snapshot and the exit code use simulated values.
+
+From a run on a throwaway testnet contract (2026-12-18, protocol 30); `both` and `transfer_from_other` were approved by a second account:
+
+| Function | Simulated CPU | Executed CPU | vs Simulated CPU | Memory (bytes) |
+|---|---|---|---|---|
+| typed | 275352 | 275976 | +624 (+0.23%) | 1133236 |
+| both | 1177257 | 1155545 | -21712 (-1.84%) | 1151106 |
+| transfer_from_other | 996584 | 967500 | -29084 (-2.92%) | 52123 |
 
 #### How long core waits (`--execute-timeout`)
 
@@ -271,6 +288,10 @@ Every answer from the RPC is checked before core uses it. A message such as `get
 1. **A proxy, gateway or rate limiter answers instead of the RPC.** The response is an HTML page, an empty body, or cut off in the middle. Check the status page of your provider, your plan's request limits, and whether a corporate proxy sits in the way.
 2. **The URL is not a Soroban RPC endpoint.** The server answers `{}`, plain text such as `Unsupported path`, or a response to another request (a different `id`). Check the URL's path (some providers need one) and that it is the JSON-RPC endpoint, not a Horizon or website address.
 3. **The server software does not match the network.** An old or non-standard RPC may answer with another `jsonrpc` version or leave out fields core needs (`transactionData`, `minResourceFee`, `latestLedger`). The report footer names the RPC server version when the server reports it, and on a failed run it is printed on stderr; compare it with a public endpoint such as `https://soroban-testnet.stellar.org`.
+
+### Failed simulations
+
+When a simulation fails for a reason core recognises, the error is followed by one `Hint:` line. The network's own text is always kept, and an unknown failure is printed without a guess. Hints cover a missing account, a contract that is not on this network, a value of the wrong type, a missing authorization and a contract panic. The network reports a panic and an argument the contract cannot decode in the same way, so that hint names both.
 
 ### Network caps
 

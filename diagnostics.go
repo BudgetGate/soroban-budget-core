@@ -22,9 +22,16 @@ const (
 type simulationError struct {
 	Message string
 	Events  []string
+	// Hint is advice for a common failure, or empty.
+	Hint string
 }
 
-func (e *simulationError) Error() string { return "simulation failed: " + e.Message }
+func (e *simulationError) Error() string {
+	if e.Hint != "" {
+		return "simulation failed: " + e.Message + "\nHint: " + e.Hint
+	}
+	return "simulation failed: " + e.Message
+}
 
 // writeDiagnostics prints the diagnostic events of a failed simulation in err's chain, in order,
 // after the error itself has been printed. It prints nothing for any other error.
