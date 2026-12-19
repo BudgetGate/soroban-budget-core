@@ -131,6 +131,11 @@ func TestRunExitCodes(t *testing.T) {
 			assert.Equal(t, tt.want, got, "stdout: %s\nstderr: %s", stdout.String(), stderr.String())
 			assert.Contains(t, stdout.String(), tt.wantStdout)
 			assert.Contains(t, stderr.String(), tt.wantStderr)
+			if tt.name == "fixture regresses" {
+				for _, want := range []string{"Measuring 1/1: f...", "Measured 1/1: f in ", "Measured 1 call in "} {
+					assert.Contains(t, stderr.String(), want)
+				}
+			}
 
 			// stdout carries the report and nothing else, so callers can use it as-is.
 			// (TestRunOutputJSON covers the one error that comes after the report.)

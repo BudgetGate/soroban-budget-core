@@ -9,10 +9,11 @@ import (
 // Thresholds decide which metric changes are regressions or cap warnings. A zero value
 // disables that check.
 type Thresholds struct {
-	MaxDeltaPct   float64          // regression when a metric rises by more than this percentage
-	CapWarningPct float64          // warning when a metric exceeds this percentage of its cap
-	MaxIncrease   map[string]int64 // per metric name: regression when it rises by more than this
-	NetworkCaps   map[string]int64 // per metric name: the network's per-transaction limit; nil when not read
+	MaxDeltaPct   float64                      // regression when a metric rises by more than this percentage
+	CapWarningPct float64                      // warning when a metric exceeds this percentage of its cap
+	MaxIncrease   map[string]int64             // per metric name: regression when it rises by more than this
+	NetworkCaps   map[string]int64             // per metric name: the network's per-transaction limit; nil when not read
+	Overrides     map[string]FunctionOverrides // per function: values that replace the global ones
 }
 
 type DiffResult struct {
@@ -35,6 +36,7 @@ type DiffResult struct {
 	Unavailable    bool // metric missing from the baseline or the new snapshot
 	Added          bool // function is not in the baseline; only NewValue and the cap figures apply
 	Removed        bool // function is in the baseline but not in the new snapshot; one row, no metric
+	Override       bool // judged with per-function thresholds from --thresholds
 }
 
 func CompareSnapshots(baseline, newSnapshot *Snapshot, thresholds Thresholds) []DiffResult {
@@ -75,6 +77,7 @@ func CompareSnapshots(baseline, newSnapshot *Snapshot, thresholds Thresholds) []
 // addedFunction reports a function that has no baseline: its values and cap usage, never a
 // regression, since there is nothing to compare against.
 func addedFunction(fn FunctionCost, thresholds Thresholds) []DiffResult {
+	effective, overridden := thresholds.forFunction(fn.Name)
 	values := []struct {
 		metric string
 		value  *int64
@@ -89,10 +92,10 @@ func addedFunction(fn FunctionCost, thresholds Thresholds) []DiffResult {
 	results := make([]DiffResult, 0, len(values))
 	for _, v := range values {
 		if v.value == nil {
-			results = append(results, DiffResult{FunctionName: fn.Name, Metric: v.metric, Added: true, Unavailable: true})
+			results = append(results, DiffResult{FunctionName: fn.Name, Metric: v.metric, Added: true, Unavailable: true, Override: overridden})
 			continue
 		}
-		capPct, hasCap, capWarning := capUsage(v.metric, *v.value, thresholds)
+		capPct, hasCap, capWarning := capUsage(v.metric, *v.value, effective)
 		results = append(results, DiffResult{
 			FunctionName:   fn.Name,
 			Metric:         v.metric,
@@ -102,6 +105,7 @@ func addedFunction(fn FunctionCost, thresholds Thresholds) []DiffResult {
 			CapLimit:       thresholds.NetworkCaps[v.metric],
 			CapWarning:     capWarning,
 			Added:          true,
+			Override:       overridden,
 		})
 	}
 	return results
@@ -109,12 +113,14 @@ func addedFunction(fn FunctionCost, thresholds Thresholds) []DiffResult {
 
 func compareOptionalMetric(funcName, metric string, baseVal, newVal *int64, thresholds Thresholds) DiffResult {
 	if baseVal == nil || newVal == nil {
-		return DiffResult{FunctionName: funcName, Metric: metric, Unavailable: true}
+		_, overridden := thresholds.forFunction(funcName)
+		return DiffResult{FunctionName: funcName, Metric: metric, Unavailable: true, Override: overridden}
 	}
 	return compareMetric(funcName, metric, *baseVal, *newVal, thresholds)
 }
 
 func compareMetric(funcName, metric string, baseVal, newVal int64, thresholds Thresholds) DiffResult {
+	effective, overridden := thresholds.forFunction(funcName)
 	delta := newVal - baseVal
 	var deltaPct float64
 	riseFromZero := false
@@ -127,12 +133,12 @@ func compareMetric(funcName, metric string, baseVal, newVal int64, thresholds Th
 		riseFromZero = true
 	}
 
-	brokenPct := thresholds.MaxDeltaPct > 0 && deltaPct > thresholds.MaxDeltaPct
-	absLimit := thresholds.MaxIncrease[metric]
+	brokenPct := effective.MaxDeltaPct > 0 && deltaPct > effective.MaxDeltaPct
+	absLimit := effective.MaxIncrease[metric]
 	brokenAbsolute := absLimit > 0 && delta > absLimit
 	regression := brokenPct || brokenAbsolute
 
-	absCapPct, hasCap, capWarning := capUsage(metric, newVal, thresholds)
+	absCapPct, hasCap, capWarning := capUsage(metric, newVal, effective)
 
 	return DiffResult{
 		FunctionName:   funcName,
@@ -147,10 +153,11 @@ func compareMetric(funcName, metric string, baseVal, newVal int64, thresholds Th
 		Regression:     regression,
 		BrokenPct:      brokenPct,
 		BrokenAbsolute: brokenAbsolute,
-		PctLimit:       thresholds.MaxDeltaPct,
+		PctLimit:       effective.MaxDeltaPct,
 		AbsLimit:       absLimit,
 		CapLimit:       thresholds.NetworkCaps[metric],
 		CapWarning:     capWarning,
+		Override:       overridden,
 	}
 }
 
@@ -335,13 +342,19 @@ func FormatDiffs(results []DiffResult) string {
 	markdown.WriteString("| Function | Metric | Baseline | New | Delta | % Change | % of Cap | Status |\n")
 	markdown.WriteString("|----------|--------|----------|-----|-------|----------|----------|--------|\n")
 
+	anyOverride := false
 	for _, res := range results {
+		name := escapeCell(res.FunctionName)
+		if res.Override {
+			name += "†"
+			anyOverride = true
+		}
 		if res.Removed {
-			fmt.Fprintf(&markdown, "| %s | — | n/a | n/a | n/a | n/a | n/a | 🗑️ REMOVED |\n", escapeCell(res.FunctionName))
+			fmt.Fprintf(&markdown, "| %s | — | n/a | n/a | n/a | n/a | n/a | 🗑️ REMOVED |\n", name)
 			continue
 		}
 		if res.Unavailable {
-			fmt.Fprintf(&markdown, "| %s | %s | n/a | n/a | n/a | n/a | n/a | ➖ NOT REPORTED |\n", escapeCell(res.FunctionName), res.Metric)
+			fmt.Fprintf(&markdown, "| %s | %s | n/a | n/a | n/a | n/a | n/a | ➖ NOT REPORTED |\n", name, res.Metric)
 			continue
 		}
 		if res.Added {
@@ -350,7 +363,7 @@ func FormatDiffs(results []DiffResult) string {
 				status = "🆕 NEW & ⚠️ CAP WARNING"
 			}
 			fmt.Fprintf(&markdown, "| %s | %s | n/a | %d | n/a | n/a | %s | %s |\n",
-				escapeCell(res.FunctionName), res.Metric, res.NewValue, formatCapPct(res), status)
+				name, res.Metric, res.NewValue, formatCapPct(res), status)
 			continue
 		}
 
@@ -364,7 +377,10 @@ func FormatDiffs(results []DiffResult) string {
 		}
 
 		fmt.Fprintf(&markdown, "| %s | %s | %d | %d | %d | %s | %s | %s |\n",
-			escapeCell(res.FunctionName), res.Metric, res.BaselineValue, res.NewValue, res.Delta, formatChangePct(res), formatCapPct(res), status)
+			name, res.Metric, res.BaselineValue, res.NewValue, res.Delta, formatChangePct(res), formatCapPct(res), status)
+	}
+	if anyOverride {
+		markdown.WriteString("\n† Judged with per-function thresholds from --thresholds.\n")
 	}
 
 	return markdown.String()

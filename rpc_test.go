@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -240,6 +241,94 @@ func TestParseTransactionData(t *testing.T) {
 // paddingRPC mimics soroban-testnet: declared instructions are actual + max(leeway, minPad).
 // It answers getLedgerEntries and getNetwork with the captured testnet responses, so a CLI run
 // against it can read network caps.
+
+// fixtureRPC serves caps and a fixed measurement for each fixture transaction XDR. Delays are
+// keyed by the transaction XDR, so a test can force entries to finish in a chosen order. When
+// completions is not nil, the first completion of each transaction XDR is appended to it.
+func fixtureRPC(t *testing.T, actual, minPad int64, delays map[string]time.Duration, completions *completionLog) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Method string `json:"method"`
+			Params struct {
+				Transaction    string `json:"transaction"`
+				ResourceConfig struct {
+					InstructionLeeway int64 `json:"instructionLeeway"`
+				} `json:"resourceConfig"`
+			} `json:"params"`
+		}
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+
+		switch req.Method {
+		case "getLedgerEntries":
+			w.Write(capturedFile(t, "getledgerentries_config.json"))
+			return
+		case "getNetwork":
+			w.Write(capturedFile(t, "getnetwork.json"))
+			return
+		case "getVersionInfo":
+			w.WriteHeader(http.StatusNotFound)
+			return
+		case "simulateTransaction":
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+
+		tx := req.Params.Transaction
+		if d := delays[tx]; d > 0 {
+			time.Sleep(d)
+		}
+		if completions != nil && !strings.HasPrefix(tx, "AAAA") {
+			completions.add(tx)
+		}
+		pad := max(req.Params.ResourceConfig.InstructionLeeway, minPad)
+		txData := xdr.SorobanTransactionData{
+			Resources: xdr.SorobanResources{
+				Instructions:  xdr.Uint32(actual + pad),
+				DiskReadBytes: 144,
+				WriteBytes:    52,
+			},
+		}
+		b64, err := xdr.MarshalBase64(txData)
+		assert.NoError(t, err)
+		w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"transactionData":"` + b64 + `","minResourceFee":"1000","latestLedger":1}}`))
+	}))
+}
+
+// completionLog records the first completion of each fixture transaction XDR, in order.
+type completionLog struct {
+	mu    sync.Mutex
+	seen  map[string]bool
+	order []string
+}
+
+func (c *completionLog) add(tx string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.seen == nil {
+		c.seen = map[string]bool{}
+	}
+	if c.seen[tx] {
+		return
+	}
+	c.seen[tx] = true
+	c.order = append(c.order, tx)
+}
+
+func (c *completionLog) snapshot() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.order...)
+}
+
+func (c *completionLog) reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.seen = nil
+	c.order = nil
+}
+
 func paddingRPC(t *testing.T, actual, minPad int64) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {

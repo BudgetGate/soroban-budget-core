@@ -334,6 +334,12 @@ const measureAttempts = 3
 // response is also returned for callers that need other fields from it. Each escalated pair makes two
 // fresh simulations, so values from different pairs or ledgers are never mixed.
 func MeasureResources(ctx context.Context, rpcURL string, txXDR string) (Resources, *SimulateTransactionResponse, error) {
+	return measureResources(ctx, rpcURL, txXDR, nil)
+}
+
+// measureResources is MeasureResources with an optional callback. onRetry is called with the next
+// attempt number (2 or 3) when a ledger closed between the two simulations and the pair is repeated.
+func measureResources(ctx context.Context, rpcURL string, txXDR string, onRetry func(attempt int)) (Resources, *SimulateTransactionResponse, error) {
 	var attempted []string
 	for pair := 0; pair < measureLeewayPairs; pair++ {
 		leewayLow := int64(pair+1) * measureLeewayStep
@@ -374,6 +380,9 @@ func MeasureResources(ctx context.Context, rpcURL string, txXDR string) (Resourc
 			changed := lowResp.Result.LatestLedger != highResp.Result.LatestLedger
 			if changed {
 				if attempt < measureAttempts {
+					if onRetry != nil {
+						onRetry(attempt + 1)
+					}
 					continue
 				}
 				msg := fmt.Sprintf("cannot measure exact CPU instructions: a ledger closed between the two simulations in each of %d attempts, and the call's cost changed with it (declared %d at ledger %d with leeway %d, %d at ledger %d with leeway %d)",
