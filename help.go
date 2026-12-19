@@ -29,7 +29,7 @@ func helpGroups() []helpGroup {
 		{"Thresholds (0 disables a check)", []helpFlag{
 			{"max-delta-pct", "pct"}, {"max-cpu-increase", "n"}, {"max-read-bytes-increase", "n"},
 			{"max-write-bytes-increase", "n"}, {"max-read-entries-increase", "n"}, {"max-write-entries-increase", "n"},
-			{"cap-warning-pct", "pct"}, {"fail-on-cap-warning", ""},
+			{"cap-warning-pct", "pct"}, {"fail-on-cap-warning", ""}, {"ttl-warning-ledgers", "ledgers"},
 		}},
 		{"Network", []helpFlag{{"rpc-url", "url"}, {"show-caps", ""}}},
 		{"Output", []helpFlag{{"output-json", "file"}}},

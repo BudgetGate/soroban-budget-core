@@ -155,6 +155,7 @@ echo '{"schema_version":"2.0","functions":[]}' > empty.json
 | `--max-write-entries-increase` | `0` | Same for write entries. |
 | `--cap-warning-pct` | `80` | `⚠️ CAP WARNING` when a metric is above this percentage of the network's per-transaction cap. |
 | `--fail-on-cap-warning` | off | Exit `1` when any metric has a cap warning. Without it, a warning never fails the run. Needs `--cap-warning-pct` above `0`. |
+| `--ttl-warning-ledgers` | `120960` | With `--fixture`: warn on stderr when a contract instance or wasm touched by the fixture expires within this many ledgers. `120960` is about seven days at 5 seconds per ledger, testnet's minimum persistent TTL; `0` disables the check. |
 
 A metric regresses if it breaks either its percentage or its absolute limit.
 
@@ -246,6 +247,10 @@ Example:
 ```
 
 The CLI produces a Markdown table comparing the costs, flagging regressions and metrics close to the network's caps.
+
+### Contract TTL warnings (`--ttl-warning-ledgers`)
+
+After a fixture run core checks the live-until ledger of every contract instance and wasm the measured calls touch. When one has `--ttl-warning-ledgers` or fewer ledgers left (the default `120960`, about seven days at 5 seconds per ledger, testnet's minimum persistent TTL; `0` disables the check), it prints a warning on stderr with how many ledgers remain, roughly how long that is, and the `stellar contract extend` command for the instance or wasm hash. Expired entries also get the matching `stellar contract restore` command. The check never changes the report on stdout or the exit code, and a lookup that fails is a warning on stderr too, since the measurement itself succeeded.
 
 ### Example Output
 
