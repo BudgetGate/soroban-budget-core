@@ -25,7 +25,7 @@ type helpGroup struct {
 // newFlagSet is missing here, or listed here but not defined.
 func helpGroups() []helpGroup {
 	return []helpGroup{
-		{"Inputs", []helpFlag{{"baseline", "file"}, {"new", "file"}, {"fixture", "file"}, {"commit-sha", "sha"}}},
+		{"Inputs", []helpFlag{{"baseline", "file"}, {"new", "file"}, {"fixture", "file|glob"}, {"commit-sha", "sha"}}},
 		{"Thresholds (0 disables a check)", []helpFlag{
 			{"max-delta-pct", "pct"}, {"max-cpu-increase", "n"}, {"max-read-bytes-increase", "n"},
 			{"max-write-bytes-increase", "n"}, {"max-read-entries-increase", "n"}, {"max-write-entries-increase", "n"},

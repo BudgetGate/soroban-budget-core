@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -51,13 +52,14 @@ func envOrDefault(key, fallback string) string {
 
 // options holds the value of every flag of one run.
 type options struct {
-	baseline, newPath, fixture, rpcURL, outputJSON, commitSHA, explorerURL *string
-	maxDeltaPct, capWarningPct                                             *float64
-	failOnCapWarning, showVersion, verbose, execute                        *bool
-	executeTimeout                                                         *time.Duration
-	inclusionFee, maxTotalFee                                              *int64
-	executeOnly                                                            *stringList
-	maxIncrease                                                            map[string]*int64
+	baseline, newPath, rpcURL, outputJSON, commitSHA, explorerURL *string
+	fixture                                                       *stringList
+	maxDeltaPct, capWarningPct                                    *float64
+	failOnCapWarning, showVersion, verbose, execute               *bool
+	executeTimeout                                                *time.Duration
+	inclusionFee, maxTotalFee                                     *int64
+	executeOnly                                                   *stringList
+	maxIncrease                                                   map[string]*int64
 }
 
 // newFlagSet defines every flag. The usage text of each flag is what --help prints (see help.go).
@@ -66,7 +68,8 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	o := &options{}
 	o.baseline = fs.String("baseline", "", "Path to baseline snapshot JSON (required).")
 	o.newPath = fs.String("new", "", "Path to new snapshot JSON. Not needed with --fixture.")
-	o.fixture = fs.String("fixture", "", "Path to fixture JSON with the calls to simulate. Wins over --new.")
+	o.fixture = &stringList{}
+	fs.Var(o.fixture, "fixture", "Path or glob pattern to a fixture JSON file with the calls to simulate. Can be repeated. Wins over --new.")
 	// The default is resolved after parsing, not set here: flag prints a default in -h, and a URL
 	// from SOROBAN_RPC_URL may carry an API token.
 	o.rpcURL = fs.String("rpc-url", "", "Soroban RPC URL (default: $"+rpcURLEnv+" if set, else "+defaultRPCURL+").")
@@ -112,6 +115,80 @@ type runServer struct {
 	Version RPCVersion
 }
 
+type namedFixture struct {
+	Entry FixtureEntry
+	File  string
+}
+
+func loadFixtureEntries(args []string) ([]namedFixture, error) {
+	var paths []string
+	for _, arg := range args {
+		matches, err := filepath.Glob(arg)
+		if err != nil {
+			return nil, fmt.Errorf("Error reading fixture pattern %s: %v", arg, err)
+		}
+		if len(matches) == 0 {
+			if hasGlobMeta(arg) {
+				return nil, fmt.Errorf("Fixture pattern %s matched no files.", arg)
+			}
+			matches = []string{arg}
+		}
+		sortStrings(matches)
+		for _, m := range matches {
+			if !containsString(paths, m) {
+				paths = append(paths, m)
+			}
+		}
+	}
+	var out []namedFixture
+	for _, p := range paths {
+		entries, err := readFixtureFile(p)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range entries {
+			out = append(out, namedFixture{Entry: e, File: p})
+		}
+	}
+	return out, nil
+}
+
+func readFixtureFile(path string) ([]FixtureEntry, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("Error opening fixture: %v", err)
+	}
+	defer f.Close()
+	var fixtures []FixtureEntry
+	if err := json.NewDecoder(f).Decode(&fixtures); err != nil {
+		return nil, fmt.Errorf("Error decoding fixture JSON %s: %v", path, err)
+	}
+	return fixtures, nil
+}
+
+func duplicateFixtureName(fixtures []namedFixture) (name, file1, file2 string, ok bool) {
+	seen := map[string]string{}
+	for _, f := range fixtures {
+		if first, exists := seen[f.Entry.Name]; exists {
+			return f.Entry.Name, first, f.File, true
+		}
+		seen[f.Entry.Name] = f.File
+	}
+	return "", "", "", false
+}
+
+func hasGlobMeta(s string) bool {
+	return strings.ContainsAny(s, "*?[")
+}
+
+func sortStrings(ss []string) {
+	slices.Sort(ss)
+}
+
+func containsString(ss []string, v string) bool {
+	return slices.Contains(ss, v)
+}
+
 func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	fs, o := newFlagSet()
 	// The flag package would print its own message and usage; both are written below instead.
@@ -126,7 +203,8 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		fmt.Fprintln(stderr, shortUsage)
 		return exitError
 	}
-	baselinePath, newPath, fixturePath, rpcURL := o.baseline, o.newPath, o.fixture, o.rpcURL
+	baselinePath, newPath, rpcURL := o.baseline, o.newPath, o.rpcURL
+	fixtureArgs := *o.fixture
 	outputJSON, commitSHA := o.outputJSON, o.commitSHA
 	maxDeltaPct, capWarningPct := o.maxDeltaPct, o.capWarningPct
 	failOnCapWarning, showVersion, execute := o.failOnCapWarning, o.showVersion, o.execute
@@ -185,10 +263,10 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	if *baselinePath == "" {
 		problems = append(problems, "--baseline is required.")
 	}
-	if *fixturePath == "" && *newPath == "" {
+	if len(fixtureArgs) == 0 && *newPath == "" {
 		problems = append(problems, "Must provide either --new or --fixture.")
 	}
-	if *execute && *fixturePath == "" {
+	if *execute && len(fixtureArgs) == 0 {
 		problems = append(problems, "--execute needs --fixture.")
 	}
 	if !*execute {
@@ -258,7 +336,7 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	// built-in fallback. A fixture run needs the network anyway. A --new run skips the lookup when
 	// cap warnings are off, so it can work offline; % of Cap then shows n/a.
 	var caps NetworkCaps
-	if *fixturePath != "" || *capWarningPct > 0 {
+	if len(fixtureArgs) > 0 || *capWarningPct > 0 {
 		fmt.Fprintf(stderr, "Reading network caps from %s...\n", redactURL(*rpcURL))
 		// Best effort, with its own short time limit: it never fails or slows the run.
 		if v, ok := FetchRPCVersion(context.Background(), *rpcURL); ok {
@@ -276,29 +354,26 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	var newSnapshot *Snapshot
 	var execResults []ExecResult
 
-	if *fixturePath != "" {
+	if len(fixtureArgs) > 0 {
 		fmt.Fprintf(stderr, "Simulating transactions from fixture via %s...\n", redactURL(*rpcURL))
 
-		fixtureFile, err := os.Open(*fixturePath)
+		fixtures, err := loadFixtureEntries(fixtureArgs)
 		if err != nil {
-			fmt.Fprintf(stderr, "Error opening fixture: %v\n", err)
+			fmt.Fprintln(stderr, err)
 			return exitError
 		}
-		defer fixtureFile.Close()
-
-		var fixtures []FixtureEntry
-		if err := json.NewDecoder(fixtureFile).Decode(&fixtures); err != nil {
-			fmt.Fprintf(stderr, "Error decoding fixture JSON: %v\n", err)
-			return exitError
-		}
-		if dups := duplicateNames(fixtures, func(f FixtureEntry) string { return f.Name }); len(dups) > 0 {
-			fmt.Fprintf(stderr, "Fixture has more than one entry named %s; each name must be unique, since the baseline is matched by name.\n", quotedList(dups))
+		if dup, f1, f2, ok := duplicateFixtureName(fixtures); ok {
+			fmt.Fprintf(stderr, "Fixture entry %s appears in %s and %s; each name must be unique, since the baseline is matched by name.\n", strconv.Quote(dup), f1, f2)
 			return exitError
 		}
 
+		entries := make([]FixtureEntry, len(fixtures))
+		for i, f := range fixtures {
+			entries[i] = f.Entry
+		}
 		// Checked before anything is measured or submitted: a typo must not run the wrong calls. An
 		// "execute" value is checked even without --execute, but only --execute makes use of it.
-		skips, err := executionSkips(fixtures, executeOnly)
+		skips, err := executionSkips(entries, executeOnly)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return exitError
@@ -313,7 +388,8 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		}
 
 		var funcs []FunctionCost
-		for _, f := range fixtures {
+		for _, nf := range fixtures {
+			f := nf.Entry
 			res, simResp, err := MeasureResources(context.Background(), *rpcURL, f.XDR)
 			if err != nil {
 				fmt.Fprintf(stderr, "Failed to measure resources for %s: %v\n", f.Name, err)
@@ -358,7 +434,8 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 			// Ctrl-C stops the wait; the hashes of what was already submitted are printed below.
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 			defer stop()
-			for _, f := range fixtures {
+			for _, nf := range fixtures {
+				f := nf.Entry
 				if reason, skip := skips[f.Name]; skip {
 					execResults = append(execResults, ExecResult{Name: f.Name, NotRun: reason})
 					continue
