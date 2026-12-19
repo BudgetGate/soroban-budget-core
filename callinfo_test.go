@@ -306,7 +306,7 @@ func TestRun_KeepGoing(t *testing.T) {
 		args := append([]string{"--baseline", writeFile(t, dir, "base.json", base), "--fixture", writeFile(t, dir, "f.json", "["+strings.Join(entries, ",")+"]"),
 			"--rpc-url", ts.URL, "--output-json", out}, extra...)
 		var stdout, stderr strings.Builder
-		code := run(args, &stdout, &stderr)
+		code := run(args, strings.NewReader(""), &stdout, &stderr)
 		return code, stdout.String(), stderr.String(), out, *seen
 	}
 	entries := []string{entry("bad", "FAIL"), entry("good", "OK"), entry("proxied", "PROXY")}
@@ -362,7 +362,7 @@ func TestRun_KeepGoing(t *testing.T) {
 
 func TestRun_FixtureOnlyFlags(t *testing.T) {
 	var stdout, stderr strings.Builder
-	assert.Equal(t, exitError, run([]string{"--baseline", "a", "--new", "b", "--keep-going", "--show-results", "--show-state-changes"}, &stdout, &stderr))
+	assert.Equal(t, exitError, run([]string{"--baseline", "a", "--new", "b", "--keep-going", "--show-results", "--show-state-changes"}, strings.NewReader(""), &stdout, &stderr))
 	assert.Contains(t, stderr.String(), "--keep-going and --show-results and --show-state-changes only work with --fixture.")
 	assert.Empty(t, stdout.String())
 }

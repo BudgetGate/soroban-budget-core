@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -25,8 +26,8 @@ func (f callFailure) write(w io.Writer) {
 }
 
 // measureCall measures one fixture call.
-func measureCall(ctx context.Context, rpcURL string, f FixtureEntry, caps map[string]int64) (measuredCall, *callFailure) {
-	res, sim, err := MeasureResources(ctx, rpcURL, f.XDR)
+func measureCall(ctx context.Context, rpcURL string, f FixtureEntry, caps map[string]int64, onRetry func(attempt int)) (measuredCall, *callFailure) {
+	res, sim, err := measureResources(ctx, rpcURL, f.XDR, onRetry)
 	if err != nil {
 		return measuredCall{}, &callFailure{Name: f.Name, What: "Failed to measure resources for", Err: err}
 	}
@@ -51,34 +52,92 @@ func measureCall(ctx context.Context, rpcURL string, f FixtureEntry, caps map[st
 		WriteEntries:    &res.WriteEntries,
 	}
 	fc.PctOfNetworkCap = pctOfNetworkCap(fc, caps)
-	return measuredCall{Name: f.Name, Cost: fc, Sim: sim}, nil
+	return measuredCall{Name: f.Name, Cost: fc, Sim: sim, Footprint: res.Footprint}, nil
 }
 
 // measureFixture measures the calls in order. Without keepGoing it stops at the first failure.
 // With it, a failed call is recorded and the rest are still measured, unless the RPC itself has
 // stopped answering: then every later call would fail the same way, and stopped is true.
 // Each failure is printed to stderr as it happens.
-func measureFixture(ctx context.Context, rpcURL string, fixtures []FixtureEntry, caps map[string]int64, keepGoing bool, stderr io.Writer) (calls []measuredCall, failures []callFailure, stopped bool) {
-	for _, f := range fixtures {
-		call, failure := measureCall(ctx, rpcURL, f, caps)
-		if failure == nil {
-			calls = append(calls, call)
+func measureFixture(ctx context.Context, rpcURL string, fixtures []FixtureEntry, caps map[string]int64, keepGoing bool, concurrency int, stderr io.Writer) (calls []measuredCall, failures []callFailure, stopped bool) {
+	type result struct {
+		call    measuredCall
+		failure *callFailure
+		done    bool
+	}
+	total := len(fixtures)
+	results := make([]result, total)
+	measureStart := time.Now()
+	progress := &progressWriter{w: stderr}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	for range max(1, min(concurrency, total)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				if ctx.Err() != nil {
+					continue
+				}
+				f := fixtures[idx]
+				progress.printf("Measuring %d/%d: %s...\n", idx+1, total, f.Name)
+				start := time.Now()
+				call, failure := measureCall(ctx, rpcURL, f, caps, func(attempt int) {
+					progress.printf("Ledger closed between simulations for %s; measuring again (attempt %d/%d)...\n", f.Name, attempt, measureAttempts)
+				})
+				results[idx] = result{call: call, failure: failure, done: true}
+				if failure != nil {
+					if !keepGoing {
+						cancel() // the run stops at the first failure, as it does with one call at a time
+					}
+					continue
+				}
+				progress.printf("Measured %d/%d: %s in %s\n", idx+1, total, f.Name, time.Since(start).Round(time.Millisecond))
+			}
+		}()
+	}
+	for i := range fixtures {
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
+
+	// Results are reported in fixture order, whatever order the calls finished in.
+	for i, r := range results {
+		if !r.done {
+			continue // not started: an earlier failure stopped the run
+		}
+		if r.failure == nil {
+			calls = append(calls, r.call)
 			continue
 		}
-		failure.write(stderr)
-		failures = append(failures, *failure)
+		if !keepGoing && errors.Is(r.failure.Err, context.Canceled) {
+			continue // cancelled because another call failed first
+		}
+		r.failure.write(stderr)
+		failures = append(failures, *r.failure)
 		if !keepGoing {
 			return calls, failures, true
 		}
 		var unusable *unusableRPCError
-		if !errors.As(failure.Err, &unusable) {
+		if !errors.As(r.failure.Err, &unusable) {
 			continue // the RPC answered, so the problem is this call
+		}
+		if i == total-1 {
+			continue
 		}
 		if err := probeRPC(ctx, rpcURL); err != nil {
 			fmt.Fprintf(stderr, "Stopping early: the RPC does not answer other requests either (%v), so the remaining calls would fail too.\n", err)
 			return calls, failures, true
 		}
 	}
+	noun := "calls"
+	if total == 1 {
+		noun = "call"
+	}
+	progress.printf("Measured %d %s in %s.\n", total, noun, time.Since(measureStart).Round(time.Millisecond))
 	return calls, failures, false
 }
 

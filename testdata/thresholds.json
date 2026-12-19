@@ -1,0 +1,6 @@
+{
+  "functions": {
+    "transfer": { "max_delta_pct": 5 },
+    "batch_mint": { "max_delta_pct": 25, "max_cpu_increase": 2000000 }
+  }
+}

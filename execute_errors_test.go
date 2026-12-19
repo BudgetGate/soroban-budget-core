@@ -199,7 +199,7 @@ func TestRun_ExecuteErrorWritesNothing(t *testing.T) {
 	defer ts.Close()
 
 	var stdout, stderr strings.Builder
-	code := run([]string{"--baseline", base, "--rpc-url", ts.URL, "--fixture", fixture, "--execute", "--output-json", out}, &stdout, &stderr)
+	code := run([]string{"--baseline", base, "--rpc-url", ts.URL, "--fixture", fixture, "--execute", "--output-json", out}, strings.NewReader(""), &stdout, &stderr)
 	assert.Equal(t, exitError, code)
 	assert.Contains(t, stderr.String(), "Failed to execute transfer: the network rejected the transaction: TxBadSeq")
 	assert.Empty(t, stdout.String())

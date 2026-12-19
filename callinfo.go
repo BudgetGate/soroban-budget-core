@@ -22,6 +22,8 @@ type measuredCall struct {
 	Name string
 	Cost FunctionCost
 	Sim  *SimulateTransactionResponse
+	// Footprint is the ledger keys the call touches, for the TTL check.
+	Footprint Footprint
 }
 
 // stateChange is one ledger entry a simulated call would change. Before is null for a created
