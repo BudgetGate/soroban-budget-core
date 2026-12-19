@@ -57,11 +57,12 @@ func envOrDefault(key, fallback string) string {
 type options struct {
 	baseline, newPath, fixture, rpcURL, outputJSON, commitSHA, explorerURL, expectNetwork *string
 	maxDeltaPct, capWarningPct                                                            *float64
-	failOnCapWarning, showVersion, verbose, execute                                       *bool
+	failOnCapWarning, showVersion, verbose, execute, showCaps                             *bool
 	executeTimeout                                                                        *time.Duration
 	inclusionFee, maxTotalFee                                                             *int64
 	executeOnly                                                                           *stringList
 	maxIncrease                                                                           map[string]*int64
+	ttlWarningLedgers                                                                     *int64
 }
 
 // newFlagSet defines every flag. The usage text of each flag is what --help prints (see help.go).
@@ -81,11 +82,13 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	o.capWarningPct = fs.Float64("cap-warning-pct", 80.0, "Warn when a metric exceeds this percentage of its network cap. At 0, a --new run needs no network.")
 	o.failOnCapWarning = fs.Bool("fail-on-cap-warning", false, "Exit 1 when any metric has a cap warning. Needs --cap-warning-pct above 0.")
 	o.showVersion = fs.Bool("version", false, "Print the version and exit.")
+	o.showCaps = fs.Bool("show-caps", false, "Print the network's protocol version, ledger and per-transaction limits, then exit. Works alone.")
 	o.verbose = fs.Bool("verbose", false, "With --version: also print the Go version, platform and commit, for bug reports.")
 	o.execute = fs.Bool("execute", false, "After measuring, submit each fixture call signed with $"+secretKeyEnv+" and exit 1 if one fails. Changes ledger state; refuses the public network.")
 	o.executeTimeout = fs.Duration("execute-timeout", defaultExecuteTimeout, "With --execute: how long to wait for each call to be applied (default 90s, at most 5m). One call can take up to twice this.")
 	o.inclusionFee = fs.Int64("inclusion-fee", minInclusionFee, "With --execute: fee in stroops paid on top of each call's resource fee (at least 100, the network minimum).")
 	o.maxTotalFee = fs.Int64("max-total-fee", 0, "With --execute: stop before a call that could take the run's fees above this many stroops (0 disables).")
+	o.ttlWarningLedgers = fs.Int64("ttl-warning-ledgers", defaultTTLWarningLedgers, "With --fixture: warn on stderr when a touched contract instance or wasm expires within this many ledgers (0 disables).")
 	o.executeOnly = &stringList{}
 	fs.Var(o.executeOnly, "execute-only", "With --execute: submit only the fixture call with this name (repeat the flag for several); the others are measured and shown as NOT RUN.")
 	o.explorerURL = fs.String("explorer-url", "", "With --execute: https address that a transaction hash is appended to, for the links in the report. Replaces the built-in explorer.")
@@ -134,8 +137,9 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, server *r
 	baselinePath, newPath, fixturePath, rpcURL := o.baseline, o.newPath, o.fixture, o.rpcURL
 	outputJSON, commitSHA, expectNetwork := o.outputJSON, o.commitSHA, o.expectNetwork
 	maxDeltaPct, capWarningPct := o.maxDeltaPct, o.capWarningPct
-	failOnCapWarning, showVersion, execute := o.failOnCapWarning, o.showVersion, o.execute
+	failOnCapWarning, showVersion, execute, showCaps := o.failOnCapWarning, o.showVersion, o.execute, o.showCaps
 	maxIncrease := o.maxIncrease
+	ttlWarningLedgers := *o.ttlWarningLedgers
 	inclusionFee, maxTotalFee, verbose, executeOnly := o.inclusionFee, o.maxTotalFee, o.verbose, *o.executeOnly
 	if *rpcURL == "" {
 		*rpcURL = envOrDefault(rpcURLEnv, defaultRPCURL)
@@ -165,7 +169,7 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, server *r
 			break
 		}
 	}
-	negative := *maxDeltaPct < 0 || *capWarningPct < 0
+	negative := *maxDeltaPct < 0 || *capWarningPct < 0 || ttlWarningLedgers < 0
 	for metric, v := range maxIncrease {
 		negative = negative || *v < 0
 		thresholds.MaxIncrease[metric] = *v
@@ -187,8 +191,17 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, server *r
 	if *failOnCapWarning && *capWarningPct == 0 {
 		problems = append(problems, "--fail-on-cap-warning needs --cap-warning-pct above 0.")
 	}
-	if *baselinePath == "" {
-		problems = append(problems, "--baseline is required.")
+	if *showCaps {
+		if *baselinePath != "" || *newPath != "" || *fixturePath != "" {
+			problems = append(problems, "--show-caps works alone; do not combine it with --baseline, --new or --fixture.")
+		}
+	} else {
+		if *baselinePath == "" {
+			problems = append(problems, "--baseline is required.")
+		}
+		if *fixturePath == "" && *newPath == "" {
+			problems = append(problems, "Must provide either --new or --fixture.")
+		}
 	}
 	stdinUses := 0
 	for _, p := range []*string{baselinePath, newPath, fixturePath} {
@@ -198,9 +211,6 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, server *r
 	}
 	if stdinUses > 1 {
 		problems = append(problems, "Standard input can be used with - only once, since it can only be read once.")
-	}
-	if *fixturePath == "" && *newPath == "" {
-		problems = append(problems, "Must provide either --new or --fixture.")
 	}
 	if *execute && *fixturePath == "" {
 		problems = append(problems, "--execute needs --fixture.")
@@ -236,6 +246,10 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, server *r
 	if len(problems) > 0 {
 		fmt.Fprintln(stderr, shortUsage)
 		return exitError
+	}
+
+	if *showCaps {
+		return runShowCaps(*rpcURL, stdout, stderr)
 	}
 
 	var executor *Executor
@@ -297,6 +311,7 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, server *r
 
 	var newSnapshot *Snapshot
 	var execResults []ExecResult
+	var footprints []Footprint
 
 	if *fixturePath != "" {
 		fmt.Fprintf(stderr, "Simulating transactions from fixture via %s...\n", redactURL(*rpcURL))
@@ -375,6 +390,7 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, server *r
 			}
 			fc.PctOfNetworkCap = pctOfNetworkCap(fc, caps.Limits)
 			funcs = append(funcs, fc)
+			footprints = append(footprints, res.Footprint)
 		}
 
 		// A fixture run always reads the network caps, so the network is known here.
@@ -385,6 +401,10 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, server *r
 			CommitSHA:     *commitSHA,
 			Functions:     funcs,
 		}
+
+		// Check TTLs after measuring every call, before any execution can change state. Warnings
+		// never affect the exit code or the report.
+		CheckExpiringContracts(context.Background(), *rpcURL, footprints, caps.Passphrase, ttlWarningLedgers, stderr)
 
 		// Every call is measured before any runs, so execution never changes the measured state.
 		if executor != nil {
@@ -449,6 +469,7 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, server *r
 	}
 	if caps.Limits != nil {
 		fmt.Fprintf(reportOut, "\n%% of Cap uses the network's per-transaction limits at protocol %d, ledger %d.\n", caps.ProtocolVersion, caps.Ledger)
+		fmt.Fprintln(reportOut, formatLimits(caps.Limits))
 		if line := server.Version.Line(); line != "" {
 			fmt.Fprintln(reportOut, line)
 		}
@@ -521,6 +542,19 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, server *r
 		}
 		return exitRegression
 	}
+	return exitOK
+}
+
+// runShowCaps prints the network's protocol version, ledger and limits from the RPC. Everything
+// printed comes from FetchNetworkCaps at run time; nothing is hardcoded.
+func runShowCaps(rpcURL string, stdout, stderr io.Writer) int {
+	fmt.Fprintf(stderr, "Reading network caps from %s...\n", redactURL(rpcURL))
+	caps, err := FetchNetworkCaps(context.Background(), rpcURL)
+	if err != nil {
+		fmt.Fprintf(stderr, "Error reading network caps from %s: %v\n", redactURL(rpcURL), err)
+		return exitError
+	}
+	fmt.Fprintf(stdout, "Network: %s\nCaps from protocol %d, ledger %d.\n%s\n", networkName(caps.Passphrase), caps.ProtocolVersion, caps.Ledger, formatLimits(caps.Limits))
 	return exitOK
 }
 

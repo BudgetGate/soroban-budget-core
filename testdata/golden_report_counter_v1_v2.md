@@ -13,5 +13,6 @@ Regression reasons:
 - bump WriteEntries: +300.00% > 10% (--max-delta-pct)
 
 % of Cap uses the network's per-transaction limits at protocol 29, ledger 5406471.
+Limits: CPUInstructions 400000000, ReadBytes 200000, WriteBytes 132096, ReadEntries 400, WriteEntries 200.
 
 Limits in force: --max-delta-pct 10%, --max-cpu-increase off, --max-read-bytes-increase off, --max-write-bytes-increase off, --max-read-entries-increase off, --max-write-entries-increase off, --cap-warning-pct 80%, --fail-on-cap-warning off.
