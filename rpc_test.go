@@ -231,6 +231,7 @@ func TestParseTransactionData(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+			res.Footprint = Footprint{} // covered by TestParseTransactionData_Footprints
 			assert.Equal(t, tt.want, res)
 		})
 	}

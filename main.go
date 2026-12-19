@@ -58,6 +58,7 @@ type options struct {
 	inclusionFee, maxTotalFee                                              *int64
 	executeOnly                                                            *stringList
 	maxIncrease                                                            map[string]*int64
+	ttlWarningLedgers                                                      *int64
 }
 
 // newFlagSet defines every flag. The usage text of each flag is what --help prints (see help.go).
@@ -81,6 +82,7 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	o.executeTimeout = fs.Duration("execute-timeout", defaultExecuteTimeout, "With --execute: how long to wait for each call to be applied (default 90s, at most 5m). One call can take up to twice this.")
 	o.inclusionFee = fs.Int64("inclusion-fee", minInclusionFee, "With --execute: fee in stroops paid on top of each call's resource fee (at least 100, the network minimum).")
 	o.maxTotalFee = fs.Int64("max-total-fee", 0, "With --execute: stop before a call that could take the run's fees above this many stroops (0 disables).")
+	o.ttlWarningLedgers = fs.Int64("ttl-warning-ledgers", defaultTTLWarningLedgers, "With --fixture: warn on stderr when a touched contract instance or wasm expires within this many ledgers (0 disables).")
 	o.executeOnly = &stringList{}
 	fs.Var(o.executeOnly, "execute-only", "With --execute: submit only the fixture call with this name (repeat the flag for several); the others are measured and shown as NOT RUN.")
 	o.explorerURL = fs.String("explorer-url", "", "With --execute: https address that a transaction hash is appended to, for the links in the report. Replaces the built-in explorer.")
@@ -131,6 +133,7 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	maxDeltaPct, capWarningPct := o.maxDeltaPct, o.capWarningPct
 	failOnCapWarning, showVersion, execute := o.failOnCapWarning, o.showVersion, o.execute
 	maxIncrease := o.maxIncrease
+	ttlWarningLedgers := *o.ttlWarningLedgers
 	inclusionFee, maxTotalFee, verbose, executeOnly := o.inclusionFee, o.maxTotalFee, o.verbose, *o.executeOnly
 	if *rpcURL == "" {
 		*rpcURL = envOrDefault(rpcURLEnv, defaultRPCURL)
@@ -160,7 +163,7 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 			break
 		}
 	}
-	negative := *maxDeltaPct < 0 || *capWarningPct < 0
+	negative := *maxDeltaPct < 0 || *capWarningPct < 0 || ttlWarningLedgers < 0
 	for metric, v := range maxIncrease {
 		negative = negative || *v < 0
 		thresholds.MaxIncrease[metric] = *v
@@ -275,6 +278,7 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 
 	var newSnapshot *Snapshot
 	var execResults []ExecResult
+	var footprints []Footprint
 
 	if *fixturePath != "" {
 		fmt.Fprintf(stderr, "Simulating transactions from fixture via %s...\n", redactURL(*rpcURL))
@@ -342,6 +346,7 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 			}
 			fc.PctOfNetworkCap = pctOfNetworkCap(fc, caps.Limits)
 			funcs = append(funcs, fc)
+			footprints = append(footprints, res.Footprint)
 		}
 
 		// A fixture run always reads the network caps, so the network is known here.
@@ -352,6 +357,10 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 			CommitSHA:     *commitSHA,
 			Functions:     funcs,
 		}
+
+		// Check TTLs after measuring every call, before any execution can change state. Warnings
+		// never affect the exit code or the report.
+		CheckExpiringContracts(context.Background(), *rpcURL, footprints, caps.Passphrase, ttlWarningLedgers, stderr)
 
 		// Every call is measured before any runs, so execution never changes the measured state.
 		if executor != nil {
