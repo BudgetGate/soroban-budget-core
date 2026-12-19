@@ -282,8 +282,11 @@ func TestMeasureResources(t *testing.T) {
 	}{
 		// Pad observed on soroban-testnet for the balance_check fixture.
 		{name: "removes the provider pad", minPad: 50000},
-		// A provider whose minimum pad exceeds our leeway must not yield a silently wrong figure.
-		{name: "pad larger than leeway", minPad: 1_500_000, wantErr: "cannot measure exact CPU instructions"},
+		// A pad above the first pair's low leeway escalates to the next pair.
+		{name: "escalates past a 1.2M pad", minPad: 1_200_000},
+		{name: "escalates past a 2.5M pad", minPad: 2_500_000},
+		// A provider whose minimum pad exceeds every pair must not yield a silently wrong figure.
+		{name: "pad larger than every pair", minPad: 4_500_000, wantErr: "cannot measure exact CPU instructions: no leeway pair differed by 1000000"},
 	}
 
 	for _, tt := range tests {
@@ -444,7 +447,9 @@ func TestMeasureResources_LedgerChange(t *testing.T) {
 		// ledger and 2,312,999 at the next, so the pair differed by 999,700 instead of 1,000,000.
 		{name: "retries when a ledger closed between the simulations", sims: [][2]int64{{100, 2313299}, {101, 2312999}, {101, 2312999}, {101, 2312999}}, want: 2312999, wantCalls: 4},
 		{name: "gives up after every attempt changed ledger", sims: [][2]int64{{100, 1}, {101, 2}, {101, 1}, {102, 2}, {102, 1}, {103, 2}}, wantCalls: 6, wantErr: "a ledger closed between the two simulations in each of 3 attempts"},
-		{name: "a mismatch on one ledger is not retried", sims: [][2]int64{{100, 2313299}, {100, 2312999}}, wantCalls: 2, wantErr: "cannot measure exact CPU instructions: declared 3313299 with leeway 1000000 and 4312999 with leeway 2000000"},
+		// A mismatch on one ledger escalates to the next pair instead of retrying the same pair.
+		{name: "a mismatch on one ledger escalates", sims: [][2]int64{{100, 2313299}, {100, 2312999}}, want: 2312999, wantCalls: 4},
+		{name: "names every pair when each mismatches on one ledger", sims: [][2]int64{{100, 0}, {100, 1000}, {100, 0}, {100, 1000}, {100, 0}, {100, 1000}}, wantCalls: 6, wantErr: "cannot measure exact CPU instructions: no leeway pair differed by 1000000; tried (1000000,2000000): declared 1000000 and 2001000; (2000000,3000000): declared 2000000 and 3001000; (3000000,4000000): declared 3000000 and 4001000"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
