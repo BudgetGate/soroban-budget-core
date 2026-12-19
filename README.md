@@ -155,9 +155,10 @@ echo '{"schema_version":"2.0","functions":[]}' > empty.json
 | `--max-write-entries-increase` | `0` | Same for write entries. |
 | `--cap-warning-pct` | `80` | `⚠️ CAP WARNING` when a metric is above this percentage of the network's per-transaction cap. |
 | `--fail-on-cap-warning` | off | Exit `1` when any metric has a cap warning. Without it, a warning never fails the run. Needs `--cap-warning-pct` above `0`. |
+| `--expect-network` | none | Exit `2` unless the RPC reports this network (`testnet`, `mainnet`, `futurenet` or a passphrase). |
 | `--ttl-warning-ledgers` | `120960` | With `--fixture`: warn on stderr when a contract instance or wasm touched by the fixture expires within this many ledgers. `120960` is about seven days at 5 seconds per ledger, testnet's minimum persistent TTL; `0` disables the check. |
 
-A metric regresses if it breaks either its percentage or its absolute limit.
+A metric regresses if it breaks either its percentage or its absolute limit. `--expect-network testnet` exits `2` when the RPC reports another network, before any comparison.
 
 ### Executing the calls (`--execute`)
 
@@ -270,15 +271,33 @@ Output of the example above on 2026-10-27 (exit code 0; the costs had not change
 | transfer_to_contract | ReadEntries | 3 | 3 | 0 | 0.00% | 0.75% | ✅ OK |
 | transfer_to_contract | WriteEntries | 2 | 2 | 0 | 0.00% | 1.00% | ✅ OK |
 
-% of Cap uses the network's per-transaction limits at protocol 29, ledger 5406551.
+% of Cap uses the network's per-transaction limits at protocol 29, ledger 5406471.
 Limits: CPUInstructions 400000000, ReadBytes 200000, WriteBytes 132096, ReadEntries 400, WriteEntries 200.
+
+Limits in force: --max-delta-pct 10%, --max-cpu-increase off, --max-read-bytes-increase off, --max-write-bytes-increase off, --max-read-entries-increase off, --max-write-entries-increase off, --cap-warning-pct 80%, --fail-on-cap-warning off.
 ```
 
 A row turns `❌ REGRESSION` when a metric breaks its percentage or absolute limit, and the CLI then exits `1`. When a metric rises from a baseline of `0` there is no percentage to report, so `% Change` shows `from 0`; the row is still a regression whenever the rise exceeds `--max-delta-pct` or an absolute limit. Function names are escaped in the table (`|`, line breaks, HTML, `[`, `]` and backticks), so a name from a fixture cannot add rows, links or images to a PR comment. If the baseline was measured on a different network than the new snapshot (both snapshots' `network`), every function is compared as new, with a note under the table and a warning on stderr. All statuses, including `🆕 NEW` and `🗑️ REMOVED` functions, are listed in the [report reference](https://budgetgate.github.io/docs/core/api-reference#report).
 
+Under the table, `Regression reasons:` names every limit a row broke, and `Cap warnings:` names the network limit that is close and how much room is left. A metric that breaks both limits shows both, for example `+375.00% > 10% (--max-delta-pct); +300 > 100 (--max-write-bytes-increase)`. The other forms are `+53.99% > 10% (--max-delta-pct)` for a percentage limit, `+500 > 100 (--max-cpu-increase)` for an absolute limit, and `rose from 0, above --max-delta-pct 10%` when the baseline was `0`. The same reasons are printed on stderr next to the exit code, so a CI log explains the failure without the report. A failed call with `--execute` is listed separately as `Failing: a fixture call failed when executed.` and is not mixed up with a cost limit. The report ends with `Limits in force:`, listing every threshold used for that run.
+
+### Standard input and pipes
+
+`--baseline -`, `--new -` and `--fixture -` read from standard input instead of a file. Standard input can be used only once in a run; using `-` for two inputs exits `2`. A UTF-8 byte order mark is accepted (PowerShell can add one), input over 16 MiB is rejected, and empty input gives a clear error. When standard input is a terminal, core prints that it is waiting. Ctrl-C stops the read with exit `2`. Two real pipelines:
+
+```bash
+# Filter a fixture before measuring it
+jq 'map(select(.name == "bump"))' fixture.json | ./budget-core --baseline snapshot.json --fixture -
+
+# Measure and save the snapshot, passing a generated fixture straight in
+go run ./cmd/genfixture | ./budget-core --baseline empty.json --fixture - --output-json baseline.json
+```
+
+`--output-json -` writes the snapshot JSON to standard output. The Markdown report goes to standard error in that mode, so the snapshot and the report never mix. In every other mode standard output carries only the Markdown report.
+
 ### Files core writes
 
-`--output-json` is written atomically: core writes a temporary file next to it, flushes it to disk and renames it over the target, so an interrupted run or a full disk leaves the old file whole, and no temporary file behind. Missing folders in the path are created. The file ends with a newline, keeps the permissions of the file it replaces (a new file gets `0644` less the umask, as before), and two runs writing the same path leave one complete file. A path that is a folder, a read-only file or a disk that fills up exits `2` with a message naming the path and the cause. The tests run on Windows in the `Windows tests` workflow.
+`--output-json` is written atomically: core writes a temporary file next to it, flushes it to disk and renames it over the target, so an interrupted run or a full disk leaves the old file whole, and no temporary file behind. Missing folders in the path are created. The file ends with a newline, keeps the permissions of the file it replaces (a new file gets `0644` less the umask, as before), and two runs writing the same path leave one complete file. A path that is a folder, a read-only file or a disk that fills up exits `2` with a message naming the path and the cause. With `--output-json -`, the snapshot goes to standard output and the report goes to standard error. The tests run on Windows in the `Windows tests` workflow.
 
 ## Reference Tables
 
@@ -303,7 +322,7 @@ A row turns `❌ REGRESSION` when a metric breaks its percentage or absolute lim
 | `1` | At least one metric regressed, a cap warning with `--fail-on-cap-warning`, or a call failed on the network with `--execute`. |
 | `2` | The run could not compare: bad or missing flags (including `--inclusion-fee` outside 100 to 4294967295, or `--inclusion-fee` and `--max-total-fee` without `--execute`), an RPC response that does not answer the request, unreadable or invalid files, an unsupported `schema_version`, a fixture or `--new` snapshot that repeats a function name, an RPC failure, a call whose simulation would restore archived contract state (its cost would not be the call's own), a `--output-json` file that could not be written, or, with `--execute`, a missing or invalid key, a fixture transaction from another account, the public network, or a call that could not be submitted or was not applied in time. |
 
-stdout carries only the Markdown report, so it can be redirected or posted as-is. Usage, progress and error messages go to stderr; on an error, stdout is empty, except when only writing `--output-json` failed: the report is printed first, then the run exits `2`.
+stdout carries only the Markdown report, so it can be redirected or posted as-is, except with `--output-json -` where stdout carries the snapshot JSON and the report goes to stderr. Usage, progress and error messages go to stderr; on an error, stdout is empty, except when only writing `--output-json` failed: the report is printed first, then the run exits `2`.
 
 ## Contributing
 
