@@ -57,6 +57,7 @@ type options struct {
 	executeTimeout                                                         *time.Duration
 	inclusionFee, maxTotalFee                                              *int64
 	executeOnly                                                            *stringList
+	only, skip                                                             *stringList
 	maxIncrease                                                            map[string]*int64
 }
 
@@ -83,6 +84,10 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	o.maxTotalFee = fs.Int64("max-total-fee", 0, "With --execute: stop before a call that could take the run's fees above this many stroops (0 disables).")
 	o.executeOnly = &stringList{}
 	fs.Var(o.executeOnly, "execute-only", "With --execute: submit only the fixture call with this name (repeat the flag for several); the others are measured and shown as NOT RUN.")
+	o.only = &stringList{}
+	fs.Var(o.only, "only", "With --fixture: measure only calls whose name matches this pattern (repeat for several; * and ? are wildcards). Refused with --output-json.")
+	o.skip = &stringList{}
+	fs.Var(o.skip, "skip", "With --fixture: skip calls whose name matches this pattern (repeat for several; * and ? are wildcards).")
 	o.explorerURL = fs.String("explorer-url", "", "With --execute: https address that a transaction hash is appended to, for the links in the report. Replaces the built-in explorer.")
 	o.maxIncrease = map[string]*int64{
 		"CPUInstructions": fs.Int64("max-cpu-increase", 0, "Regression when CPU instructions rise by more than this."),
@@ -132,6 +137,8 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	failOnCapWarning, showVersion, execute := o.failOnCapWarning, o.showVersion, o.execute
 	maxIncrease := o.maxIncrease
 	inclusionFee, maxTotalFee, verbose, executeOnly := o.inclusionFee, o.maxTotalFee, o.verbose, *o.executeOnly
+	only, skip := *o.only, *o.skip
+	hasFilter := len(only) > 0 || len(skip) > 0
 	if *rpcURL == "" {
 		*rpcURL = envOrDefault(rpcURLEnv, defaultRPCURL)
 	}
@@ -190,6 +197,12 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	}
 	if *execute && *fixturePath == "" {
 		problems = append(problems, "--execute needs --fixture.")
+	}
+	if hasFilter && *fixturePath == "" {
+		problems = append(problems, "--only and --skip need --fixture.")
+	}
+	if hasFilter && *outputJSON != "" {
+		problems = append(problems, "--output-json cannot be used with --only or --skip: the snapshot would leave out the skipped calls.")
 	}
 	if !*execute {
 		var orphans []string
@@ -275,34 +288,44 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 
 	var newSnapshot *Snapshot
 	var execResults []ExecResult
+	var fixtures []FixtureEntry
+	totalFixtures := 0
 
 	if *fixturePath != "" {
-		fmt.Fprintf(stderr, "Simulating transactions from fixture via %s...\n", redactURL(*rpcURL))
-
+		var err error
+		var skips map[string]string
 		fixtureFile, err := os.Open(*fixturePath)
 		if err != nil {
 			fmt.Fprintf(stderr, "Error opening fixture: %v\n", err)
 			return exitError
 		}
-		defer fixtureFile.Close()
-
-		var fixtures []FixtureEntry
 		if err := json.NewDecoder(fixtureFile).Decode(&fixtures); err != nil {
+			fixtureFile.Close()
 			fmt.Fprintf(stderr, "Error decoding fixture JSON: %v\n", err)
 			return exitError
 		}
+		fixtureFile.Close()
 		if dups := duplicateNames(fixtures, func(f FixtureEntry) string { return f.Name }); len(dups) > 0 {
 			fmt.Fprintf(stderr, "Fixture has more than one entry named %s; each name must be unique, since the baseline is matched by name.\n", quotedList(dups))
 			return exitError
 		}
-
+		totalFixtures = len(fixtures)
+		if hasFilter {
+			fixtures, err = filterFixtures(fixtures, only, skip)
+			if err != nil {
+				fmt.Fprintln(stderr, err)
+				return exitError
+			}
+		}
 		// Checked before anything is measured or submitted: a typo must not run the wrong calls. An
 		// "execute" value is checked even without --execute, but only --execute makes use of it.
-		skips, err := executionSkips(fixtures, executeOnly)
+		skips, err = executionSkips(fixtures, executeOnly)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return exitError
 		}
+
+		fmt.Fprintf(stderr, "Simulating transactions from fixture via %s...\n", redactURL(*rpcURL))
 
 		if executor != nil {
 			if caps.Passphrase == network.PublicNetworkPassphrase {
@@ -397,10 +420,17 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		baseline.Functions = nil
 	}
 
+	if hasFilter {
+		baseline.Functions = filterFunctions(baseline.Functions, only, skip)
+	}
+
 	results := CompareSnapshots(baseline, newSnapshot, thresholds)
 
 	markdown := FormatDiffs(results)
 	fmt.Fprint(stdout, markdown)
+	if hasFilter {
+		fmt.Fprintf(stdout, "\nMeasured %d of %d fixture calls; %d skipped by --only/--skip.\n", len(fixtures), totalFixtures, totalFixtures-len(fixtures))
+	}
 	fmt.Fprint(stdout, networkNote)
 	if caps.Limits != nil {
 		fmt.Fprintf(stdout, "\n%% of Cap uses the network's per-transaction limits at protocol %d, ledger %d.\n", caps.ProtocolVersion, caps.Ledger)
