@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"result\": {\n    \"friendbotUrl\": \"https://friendbot.stellar.org/\",\n    \"passphrase\": \"Test SDF Network ; September 2015\",\n    \"protocolVersion\": 29\n  }\n}\n")

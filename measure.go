@@ -69,7 +69,8 @@ func measureFixture(ctx context.Context, rpcURL string, fixtures []FixtureEntry,
 	results := make([]result, total)
 	measureStart := time.Now()
 	progress := &progressWriter{w: stderr}
-	ctx, cancel := context.WithCancel(ctx)
+	parent := ctx
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	jobs := make(chan int)
 	var wg sync.WaitGroup
@@ -113,7 +114,7 @@ func measureFixture(ctx context.Context, rpcURL string, fixtures []FixtureEntry,
 			calls = append(calls, r.call)
 			continue
 		}
-		if !keepGoing && errors.Is(r.failure.Err, context.Canceled) {
+		if !keepGoing && parent.Err() == nil && errors.Is(r.failure.Err, context.Canceled) {
 			continue // cancelled because another call failed first
 		}
 		r.failure.write(stderr)
@@ -132,6 +133,10 @@ func measureFixture(ctx context.Context, rpcURL string, fixtures []FixtureEntry,
 			fmt.Fprintf(stderr, "Stopping early: the RPC does not answer other requests either (%v), so the remaining calls would fail too.\n", err)
 			return calls, failures, true
 		}
+	}
+	// Ctrl-C or --max-duration ended the run: whatever was not measured is missing.
+	if parent.Err() != nil {
+		return calls, failures, true
 	}
 	noun := "calls"
 	if total == 1 {

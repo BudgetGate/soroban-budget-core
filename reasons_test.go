@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -115,7 +116,7 @@ func TestRunStderrReasons(t *testing.T) {
 
 	t.Run("percentage and absolute reasons on stderr", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		got := run([]string{"--baseline", base, "--new", cur, "--rpc-url", rpc.URL, "--max-delta-pct", "10", "--max-cpu-increase", "500"}, strings.NewReader(""), &stdout, &stderr)
+		got := run(context.Background(), []string{"--baseline", base, "--new", cur, "--rpc-url", rpc.URL, "--max-delta-pct", "10", "--max-cpu-increase", "500"}, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitRegression, got)
 		assert.Contains(t, stderr.String(), "Failing: a cost limit was broken.")
 		assert.Contains(t, stderr.String(), "f CPUInstructions: +100.00% > 10% (--max-delta-pct)")
@@ -126,7 +127,7 @@ func TestRunStderrReasons(t *testing.T) {
 
 	t.Run("cap warning reason on stderr with --fail-on-cap-warning", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		got := run([]string{"--baseline", base, "--new", base, "--rpc-url", rpc.URL, "--cap-warning-pct", "0.0001", "--fail-on-cap-warning"}, strings.NewReader(""), &stdout, &stderr)
+		got := run(context.Background(), []string{"--baseline", base, "--new", base, "--rpc-url", rpc.URL, "--cap-warning-pct", "0.0001", "--fail-on-cap-warning"}, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitRegression, got)
 		assert.Contains(t, stderr.String(), "--fail-on-cap-warning is set.")
 		assert.Contains(t, stderr.String(), "left (--cap-warning-pct 0.0001%)")
@@ -187,7 +188,7 @@ func TestExpectNetwork(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			got := run(tt.args, strings.NewReader(""), &stdout, &stderr)
+			got := run(context.Background(), tt.args, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, tt.want, got, "stdout: %s\nstderr: %s", stdout.String(), stderr.String())
 			assert.Contains(t, stdout.String(), tt.wantStdout)
 			assert.Contains(t, stderr.String(), tt.wantStderr)

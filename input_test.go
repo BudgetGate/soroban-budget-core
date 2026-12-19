@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -110,7 +111,7 @@ func TestStdinInputs(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			got := run(tt.args, strings.NewReader(tt.stdin), &stdout, &stderr)
+			got := run(context.Background(), tt.args, strings.NewReader(tt.stdin), &stdout, &stderr)
 			assert.Equal(t, tt.want, got, "stdout: %s\nstderr: %s", stdout.String(), stderr.String())
 			assert.Contains(t, stdout.String(), tt.wantStdout)
 			assert.Contains(t, stderr.String(), tt.wantStderr)
@@ -130,7 +131,7 @@ func TestStdinInputs(t *testing.T) {
 	t.Run("standard input has a size limit", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		big := strings.NewReader(strings.Repeat(" ", maxInputBytes+1))
-		got := run([]string{"--baseline", "-", "--new", base}, big, &stdout, &stderr)
+		got := run(context.Background(), []string{"--baseline", "-", "--new", base}, big, &stdout, &stderr)
 		assert.Equal(t, exitError, got)
 		assert.Contains(t, stderr.String(), "larger than")
 		assert.Empty(t, stdout.String())
@@ -138,7 +139,7 @@ func TestStdinInputs(t *testing.T) {
 
 	t.Run("fixture file and snapshot file still work", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		got := run([]string{"--baseline", emptyPath, "--fixture", fixture, "--rpc-url", rpc.URL}, strings.NewReader(""), &stdout, &stderr)
+		got := run(context.Background(), []string{"--baseline", emptyPath, "--fixture", fixture, "--rpc-url", rpc.URL}, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitOK, got, stderr.String())
 		assert.Contains(t, stdout.String(), "| f | CPUInstructions | n/a | 1000 |")
 	})

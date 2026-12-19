@@ -9,12 +9,14 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/url"
 	"os"
 	"os/signal"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/stellar/go-stellar-sdk/network"
@@ -43,7 +45,9 @@ const maxInputBytes = 16 << 20
 var version = ""
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	os.Exit(run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
 // envOrDefault returns the value of the environment variable key, or fallback when it is unset or empty.
@@ -56,32 +60,33 @@ func envOrDefault(key, fallback string) string {
 
 // options holds the value of every flag of one run.
 type options struct {
-	baseline, newPath, fixture, rpcURL, outputJSON, commitSHA, explorerURL, expectNetwork *string
-	thresholds                                                                            *string
-	maxDeltaPct, capWarningPct                                                            *float64
-	failOnCapWarning, showVersion, verbose, execute, showCaps                             *bool
-	keepGoing, showResults, showStateChanges                                              *bool
-	executeTimeout, maxDuration                                                           *time.Duration
-	inclusionFee, maxTotalFee                                                             *int64
-	executeOnly                                                                           *stringList
-	simConcurrency                                                                        *int
-	maxIncrease                                                                           map[string]*int64
-	ttlWarningLedgers                                                                     *int64
+	baseline, newPath, fixture, rpcURL, outputJSON, outputReportJSON, commitSHA, explorerURL, expectNetwork *string
+	thresholds                                                                                              *string
+	maxDeltaPct, capWarningPct                                                                              *float64
+	failOnCapWarning, showVersion, verbose, execute, showCaps                                               *bool
+	keepGoing, showResults, showStateChanges                                                                *bool
+	executeTimeout, maxDuration                                                                             *time.Duration
+	inclusionFee, maxTotalFee                                                                               *int64
+	executeOnly                                                                                             *stringList
+	simConcurrency                                                                                          *int
+	maxIncrease                                                                                             map[string]*int64
+	ttlWarningLedgers                                                                                       *int64
 }
 
 // newFlagSet defines every flag. The usage text of each flag is what --help prints (see help.go).
 func newFlagSet() (*flag.FlagSet, *options) {
 	fs := flag.NewFlagSet("budget-core", flag.ContinueOnError)
 	o := &options{}
-	o.baseline = fs.String("baseline", "", "Path to baseline snapshot JSON (required).")
+	o.baseline = fs.String("baseline", "", "Path to baseline snapshot JSON (optional: without it, every function is compared as new).")
 	o.newPath = fs.String("new", "", "Path to new snapshot JSON. Not needed with --fixture.")
-	o.fixture = fs.String("fixture", "", "Path to fixture JSON with the calls to simulate. Wins over --new.")
+	o.fixture = fs.String("fixture", "", "Path to fixture JSON with the calls to simulate. Give only one of --new or --fixture.")
 	// The default is resolved after parsing, not set here: flag prints a default in -h, and a URL
 	// from SOROBAN_RPC_URL may carry an API token.
 	o.rpcURL = fs.String("rpc-url", "", "Soroban RPC URL (default: $"+rpcURLEnv+" if set, else "+defaultRPCURL+").")
 	o.maxDuration = fs.Duration("max-duration", 0, "Stop with exit code 2 when the whole run takes longer than this, such as 5m (default: no limit).")
 	o.expectNetwork = fs.String("expect-network", "", "Exit 2 unless the RPC's network is this one (testnet, mainnet, futurenet or a passphrase).")
 	o.outputJSON = fs.String("output-json", "", "Write the new snapshot to this file.")
+	o.outputReportJSON = fs.String("output-report-json", "", "Write the diff report as JSON to this file.")
 	o.showResults = fs.Bool("show-results", false, "With --fixture: add a section with the value each call returned. Display only.")
 	o.showStateChanges = fs.Bool("show-state-changes", false, "With --fixture: add a section with the ledger entries each call creates, updates and deletes, with their sizes.")
 	o.keepGoing = fs.Bool("keep-going", false, "With --fixture: after a call that cannot be measured, measure the rest and list every failure. Still exits 2, and writes no --output-json.")
@@ -115,12 +120,15 @@ func newFlagSet() (*flag.FlagSet, *options) {
 // run executes the CLI and returns its exit code. stdout carries only the Markdown report, so
 // callers can use it as-is; progress and error messages go to stderr. Help asked for with -h goes
 // to stdout and exits 0; usage shown after an error goes to stderr and exits 2.
-func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var server runServer
-	code := runWith(args, stdin, stdout, stderr, &server)
+	code := runWith(ctx, args, stdin, stdout, stderr, &server)
 	// The server's version matters most when a run fails, so it is also reported then.
 	if code == exitError && server.Version.Line() != "" {
 		fmt.Fprintln(stderr, server.Version.Line())
+	}
+	if code == exitError && ctx.Err() != nil {
+		fmt.Fprintln(stderr, "Run interrupted (context cancelled).")
 	}
 	return code
 }
@@ -130,7 +138,7 @@ type runServer struct {
 	Version RPCVersion
 }
 
-func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, server *runServer) int {
+func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, server *runServer) int {
 	fs, o := newFlagSet()
 	// The flag package would print its own message and usage; both are written below instead.
 	fs.SetOutput(io.Discard)
@@ -145,7 +153,7 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, server *r
 		return exitError
 	}
 	baselinePath, newPath, fixturePath, rpcURL := o.baseline, o.newPath, o.fixture, o.rpcURL
-	outputJSON, commitSHA, expectNetwork, thresholdsPath := o.outputJSON, o.commitSHA, o.expectNetwork, o.thresholds
+	outputJSON, outputReportJSON, commitSHA, expectNetwork, thresholdsPath := o.outputJSON, o.outputReportJSON, o.commitSHA, o.expectNetwork, o.thresholds
 	maxDeltaPct, capWarningPct := o.maxDeltaPct, o.capWarningPct
 	simConcurrency := o.simConcurrency
 	failOnCapWarning, showVersion, execute, showCaps := o.failOnCapWarning, o.showVersion, o.execute, o.showCaps
@@ -205,6 +213,9 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, server *r
 	if *failOnCapWarning && *capWarningPct == 0 {
 		problems = append(problems, "--fail-on-cap-warning needs --cap-warning-pct above 0.")
 	}
+	if *fixturePath != "" && *newPath != "" {
+		problems = append(problems, "Provide only one of --new or --fixture.")
+	}
 	if *simConcurrency < 1 || *simConcurrency > 8 {
 		problems = append(problems, "--sim-concurrency must be between 1 and 8.")
 	}
@@ -213,9 +224,6 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, server *r
 			problems = append(problems, "--show-caps works alone; do not combine it with --baseline, --new or --fixture.")
 		}
 	} else {
-		if *baselinePath == "" {
-			problems = append(problems, "--baseline is required.")
-		}
 		if *fixturePath == "" && *newPath == "" {
 			problems = append(problems, "Must provide either --new or --fixture.")
 		}
@@ -239,6 +247,9 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, server *r
 		if len(orphans) > 0 {
 			problems = append(problems, strings.Join(orphans, " and ")+" only work with --fixture.")
 		}
+	}
+	if u, err := url.Parse(*rpcURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		problems = append(problems, "--rpc-url must be an absolute http(s) URL.")
 	}
 	if *execute && *fixturePath == "" {
 		problems = append(problems, "--execute needs --fixture.")
@@ -287,8 +298,7 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, server *r
 		}
 		thresholds.Overrides = overrides
 	}
-	// One context for every network call of the run.
-	ctx := context.Background()
+	// One context for every network call of the run: Ctrl-C (from main) and --max-duration cancel it.
 	if *o.maxDuration > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, *o.maxDuration)
@@ -327,9 +337,16 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, server *r
 		}
 	}
 
-	baseline, code := readSnapshot("baseline", *baselinePath, stdin, stderr)
-	if code != exitOK {
-		return code
+	var baseline *Snapshot
+	var code int
+	if *baselinePath == "" {
+		fmt.Fprintln(stderr, "No --baseline: comparing against an empty baseline.")
+		baseline = &Snapshot{SchemaVersion: CurrentSchemaVersion}
+	} else {
+		baseline, code = readSnapshot("baseline", *baselinePath, stdin, stderr)
+		if code != exitOK {
+			return code
+		}
 	}
 	// A baseline written before names had to be unique may repeat one. Comparing against either
 	// entry would be a guess, so those functions get no baseline and show as new; the next
@@ -610,6 +627,13 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, server *r
 			}
 		} else if err := writeSnapshot(*outputJSON, newSnapshot); err != nil {
 			fmt.Fprintf(stderr, "Error writing --output-json: %v\n", err)
+			return exitError
+		}
+	}
+	if *outputReportJSON != "" {
+		report := buildReport(newSnapshot, caps, results, time.Now().UTC())
+		if err := writeReportJSON(*outputReportJSON, report); err != nil {
+			fmt.Fprintf(stderr, "Error writing --output-report-json %s: %v\n", *outputReportJSON, err)
 			return exitError
 		}
 	}

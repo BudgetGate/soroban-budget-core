@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,7 +28,7 @@ func TestReportGolden(t *testing.T) {
 		t.Helper()
 		args = append(args, "--rpc-url", rpc.URL)
 		var stdout, stderr bytes.Buffer
-		code := run(args, strings.NewReader(stdin), &stdout, &stderr)
+		code := run(context.Background(), args, strings.NewReader(stdin), &stdout, &stderr)
 		return code, stdout.String(), stderr.String()
 	}
 
@@ -71,7 +72,7 @@ func TestReportGolden(t *testing.T) {
 		defer ts.Close()
 
 		var stdout, stderr bytes.Buffer
-		code := run([]string{
+		code := run(context.Background(), []string{
 			"--baseline", filepath.Join("testdata", "golden_input_empty.json"),
 			"--fixture", filepath.Join("testdata", "golden_fixture_execute.json"),
 			"--rpc-url", ts.URL, "--execute",

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -85,7 +86,7 @@ func TestMaxDuration(t *testing.T) {
 			}
 			var stdout, stderr strings.Builder
 			start := time.Now()
-			assert.Equal(t, exitError, run(args, strings.NewReader(""), &stdout, &stderr))
+			assert.Equal(t, exitError, run(context.Background(), args, strings.NewReader(""), &stdout, &stderr))
 			assert.Less(t, time.Since(start), 10*time.Second)
 			assert.Empty(t, stdout.String())
 			assert.NoFileExists(t, out)
@@ -112,7 +113,7 @@ func TestMaxDuration_Values(t *testing.T) {
 	}{{"5m", exitOK, ""}, {"0", exitOK, ""}, {"-1s", exitError, "--max-duration must not be negative."}, {"5", exitError, "max-duration"}} {
 		t.Run(tt.value, func(t *testing.T) {
 			var stdout, stderr strings.Builder
-			code := run([]string{"--baseline", base, "--new", base, "--cap-warning-pct", "0", "--max-duration", tt.value}, strings.NewReader(""), &stdout, &stderr)
+			code := run(context.Background(), []string{"--baseline", base, "--new", base, "--cap-warning-pct", "0", "--max-duration", tt.value}, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, tt.code, code, stderr.String())
 			assert.Contains(t, stderr.String(), tt.want)
 		})
