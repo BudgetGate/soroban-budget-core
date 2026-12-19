@@ -106,7 +106,7 @@ func TestRunExitCodes(t *testing.T) {
 		{name: "no cap warning with --fail-on-cap-warning", args: []string{"--baseline", base, "--new", same, "--fail-on-cap-warning"}, want: exitOK},
 		{name: "--fail-on-cap-warning without warnings enabled", args: []string{"--baseline", base, "--new", same, "--cap-warning-pct", "0", "--fail-on-cap-warning"}, want: exitError, wantStderr: "--fail-on-cap-warning needs --cap-warning-pct above 0."},
 		{name: "caps provenance under the table", args: []string{"--baseline", base, "--new", same}, want: exitOK, wantStdout: "% of Cap uses the network's per-transaction limits at protocol 29, ledger 5406471."},
-		{name: "duplicate name in fixture", args: []string{"--baseline", base, "--fixture", dupFixture}, want: exitError, wantStderr: `Fixture has more than one entry named "f"`},
+		{name: "duplicate name in fixture", args: []string{"--baseline", base, "--fixture", dupFixture}, want: exitError, wantStderr: `Fixture entry "f" appears in`},
 		{name: "duplicate name in new snapshot", args: []string{"--baseline", base, "--new", dupSnapshot}, want: exitError, wantStderr: `New snapshot has more than one function named "f"`},
 		{name: "duplicate name in baseline is compared as new", args: []string{"--baseline", dupSnapshot, "--new", same}, want: exitOK, wantStdout: "| f | CPUInstructions | n/a | 1000 | n/a | n/a | 0.00% | 🆕 NEW |", wantStderr: `Warning: the baseline has more than one function named "f"`},
 		{name: "baseline from another network is compared as new", args: []string{"--baseline", onMainnet, "--new", onTestnet}, want: exitOK, wantStdout: "The baseline was measured on mainnet, not testnet, so every function is compared as new.", wantStderr: `Warning: the baseline was measured on "mainnet" and the new snapshot on "testnet"`},
@@ -352,6 +352,78 @@ func TestRPCURLEnvDefault(t *testing.T) {
 		assert.Contains(t, stdout.String(), rpcURLEnv)
 		assert.NotContains(t, stdout.String(), "SECRET-TOKEN")
 	})
+}
+
+func TestRunMultipleFixtures(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "base.json")
+	require.NoError(t, os.WriteFile(base, []byte(`{"schema_version":"2.0","functions":[]}`), 0o644))
+	f1 := filepath.Join(dir, "a.json")
+	f2 := filepath.Join(dir, "b.json")
+	require.NoError(t, os.WriteFile(f1, []byte(`[{"name":"balance_check","fixture_id":"test_balance","xdr":"AAAA"}]`), 0o644))
+	require.NoError(t, os.WriteFile(f2, []byte(`[{"name":"transfer_to_contract","fixture_id":"test_transfer_to_contract","xdr":"AAAA"}]`), 0o644))
+	rpc := paddingRPC(t, 1000, 50000)
+	defer rpc.Close()
+
+	var stdout, stderr bytes.Buffer
+	got := run([]string{"--baseline", base, "--fixture", f1, "--fixture", f2, "--rpc-url", rpc.URL, "--cap-warning-pct", "0"}, &stdout, &stderr)
+	assert.Equal(t, exitOK, got, "stdout: %s\nstderr: %s", stdout.String(), stderr.String())
+	out := stdout.String()
+	assert.Contains(t, out, "| balance_check | CPUInstructions |")
+	assert.Contains(t, out, "| transfer_to_contract | CPUInstructions |")
+	assert.Less(t, strings.Index(out, "| balance_check | CPUInstructions |"), strings.Index(out, "| transfer_to_contract | CPUInstructions |"))
+}
+
+func TestRunMultipleFixturesGlobDeterministicOrder(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "base.json")
+	require.NoError(t, os.WriteFile(base, []byte(`{"schema_version":"2.0","functions":[]}`), 0o644))
+	fdir := filepath.Join(dir, "fx")
+	require.NoError(t, os.MkdirAll(fdir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(fdir, "b.json"), []byte(`[{"name":"b","fixture_id":"b","xdr":"AAAA"}]`), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(fdir, "a.json"), []byte(`[{"name":"a","fixture_id":"a","xdr":"AAAA"}]`), 0o644))
+	rpc := paddingRPC(t, 1000, 50000)
+	defer rpc.Close()
+
+	var stdout, stderr bytes.Buffer
+	got := run([]string{"--baseline", base, "--fixture", filepath.Join(fdir, "*.json"), "--rpc-url", rpc.URL, "--cap-warning-pct", "0"}, &stdout, &stderr)
+	assert.Equal(t, exitOK, got, "stdout: %s\nstderr: %s", stdout.String(), stderr.String())
+	out := stdout.String()
+	assert.Less(t, strings.Index(out, "| a | CPUInstructions |"), strings.Index(out, "| b | CPUInstructions |"))
+}
+
+func TestRunMultipleFixturesDuplicateAcrossFiles(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "base.json")
+	require.NoError(t, os.WriteFile(base, []byte(`{"schema_version":"2.0","functions":[]}`), 0o644))
+	f1 := filepath.Join(dir, "one.json")
+	f2 := filepath.Join(dir, "two.json")
+	require.NoError(t, os.WriteFile(f1, []byte(`[{"name":"dup","fixture_id":"a","xdr":"AAAA"}]`), 0o644))
+	require.NoError(t, os.WriteFile(f2, []byte(`[{"name":"dup","fixture_id":"b","xdr":"AAAA"}]`), 0o644))
+	rpc := paddingRPC(t, 1000, 50000)
+	defer rpc.Close()
+
+	var stdout, stderr bytes.Buffer
+	got := run([]string{"--baseline", base, "--fixture", f1, "--fixture", f2, "--rpc-url", rpc.URL, "--cap-warning-pct", "0"}, &stdout, &stderr)
+	assert.Equal(t, exitError, got)
+	assert.Empty(t, stdout.String())
+	assert.Contains(t, stderr.String(), `Fixture entry "dup" appears in`)
+	assert.Contains(t, stderr.String(), filepath.Base(f1))
+	assert.Contains(t, stderr.String(), filepath.Base(f2))
+}
+
+func TestRunFixturePatternNoMatch(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "base.json")
+	require.NoError(t, os.WriteFile(base, []byte(`{"schema_version":"2.0","functions":[]}`), 0o644))
+	rpc := paddingRPC(t, 1000, 50000)
+	defer rpc.Close()
+
+	var stdout, stderr bytes.Buffer
+	got := run([]string{"--baseline", base, "--fixture", filepath.Join(dir, "nope-*.json"), "--rpc-url", rpc.URL, "--cap-warning-pct", "0"}, &stdout, &stderr)
+	assert.Equal(t, exitError, got)
+	assert.Empty(t, stdout.String())
+	assert.Contains(t, stderr.String(), "matched no files")
 }
 
 func TestRunOutputJSON(t *testing.T) {
