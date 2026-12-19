@@ -142,6 +142,16 @@ go build -o budget-core .
 
 A metric regresses if it breaks either its percentage or its absolute limit.
 
+### Checking the setup first (`--dry-run`)
+
+`--dry-run` checks every input that can be checked without simulating: the options and thresholds, the baseline and new snapshot files and their schema, the fixture JSON, duplicate names and `execute` fields, and with `--execute` that each call to be submitted is a valid transaction from the key in `BUDGET_GATE_SECRET_KEY`. It reads the same network caps a real run reads (only when a fixture run or cap warnings are enabled), then stops: it does not simulate or submit anything, and it does not write `--output-json`.
+
+It prints the plan to stdout: the redacted RPC host and network, the number and names of fixture calls (or the snapshot being compared), what `--execute` would submit or skip, the output file that would be written, and every threshold in force. It exits `0` when the run could start and `2` when an input or check fails, with the error on stderr and nothing on stdout.
+
+```bash
+./budget-core --baseline snapshot.json --fixture fixture.json --dry-run
+```
+
 ### Executing the calls (`--execute`)
 
 A simulation can succeed for a call that then fails on the network: the footprint and resources are fixed when the transaction is simulated, and the ledger can change before it is applied (a new ledger, a new timestamp, a call that ran just before). With `--execute`, core measures every fixture call first, exactly as without the flag, and then submits each call in fixture order and waits for the result:

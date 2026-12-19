@@ -53,7 +53,7 @@ func envOrDefault(key, fallback string) string {
 type options struct {
 	baseline, newPath, fixture, rpcURL, outputJSON, commitSHA, explorerURL *string
 	maxDeltaPct, capWarningPct                                             *float64
-	failOnCapWarning, showVersion, verbose, execute                        *bool
+	failOnCapWarning, showVersion, verbose, execute, dryRun                *bool
 	executeTimeout                                                         *time.Duration
 	inclusionFee, maxTotalFee                                              *int64
 	executeOnly                                                            *stringList
@@ -78,6 +78,7 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	o.showVersion = fs.Bool("version", false, "Print the version and exit.")
 	o.verbose = fs.Bool("verbose", false, "With --version: also print the Go version, platform and commit, for bug reports.")
 	o.execute = fs.Bool("execute", false, "After measuring, submit each fixture call signed with $"+secretKeyEnv+" and exit 1 if one fails. Changes ledger state; refuses the public network.")
+	o.dryRun = fs.Bool("dry-run", false, "Check all inputs, including the key and fixture source accounts, print what would run, and exit without simulating or submitting.")
 	o.executeTimeout = fs.Duration("execute-timeout", defaultExecuteTimeout, "With --execute: how long to wait for each call to be applied (default 90s, at most 5m). One call can take up to twice this.")
 	o.inclusionFee = fs.Int64("inclusion-fee", minInclusionFee, "With --execute: fee in stroops paid on top of each call's resource fee (at least 100, the network minimum).")
 	o.maxTotalFee = fs.Int64("max-total-fee", 0, "With --execute: stop before a call that could take the run's fees above this many stroops (0 disables).")
@@ -240,6 +241,9 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		if *maxTotalFee > 0 {
 			executor.Budget = &feeBudget{Limit: *maxTotalFee}
 		}
+	}
+	if *o.dryRun {
+		return runDryRun(o, thresholds, executor, stdout, stderr)
 	}
 
 	baseline, code := readSnapshot("baseline", *baselinePath, stderr)
