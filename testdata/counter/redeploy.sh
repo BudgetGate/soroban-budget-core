@@ -30,6 +30,7 @@ trap 'cp contracts/counter/src/lib_v1.rs contracts/counter/src/lib.rs' EXIT
 retry() {
   local attempt
   for attempt in 1 2 3; do
+    # shellcheck disable=SC2015
     "$@" && return 0
     echo "Attempt $attempt of '$1 $2 $3' failed." >&2
     [ "$attempt" -lt 3 ] && sleep 15
@@ -39,9 +40,9 @@ retry() {
 
 deploy() {
   local version="$1"
+  local id xdr
   cp "contracts/counter/src/lib_$version.rs" contracts/counter/src/lib.rs
   stellar contract build >&2
-  local id xdr
   id="$(retry stellar contract deploy --wasm target/wasm32v1-none/release/counter.wasm --source "$key" --network "$network")"
   # A new contract lives for testnet's minimum TTL, about 7 days. An archived contract cannot be
   # measured, so keep this one for about 86 days.
