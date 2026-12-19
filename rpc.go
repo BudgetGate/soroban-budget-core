@@ -266,9 +266,18 @@ type Resources struct {
 	// DiskReadBytes, so entry counts are the only signal for added contract-storage access.
 	ReadEntries  int64 // every footprint entry (read-only and read-write)
 	WriteEntries int64 // read-write footprint entries
+	// Footprint is the ledger keys the call touches. The counts above are its lengths.
+	Footprint Footprint
 	// Footprint entries the transaction would restore from the archive. Since protocol 23 a
 	// simulation restores archived entries automatically, and its figures include that work.
 	ArchivedEntries int64
+}
+
+// Footprint is the ledger entries a call reads and writes: ReadOnly is read-only, ReadWrite is
+// read-write. Their lengths are Resources.ReadEntries (both) and WriteEntries (ReadWrite only).
+type Footprint struct {
+	ReadOnly  []xdr.LedgerKey
+	ReadWrite []xdr.LedgerKey
 }
 
 // ParseTransactionData decodes the base64 SorobanTransactionData XDR returned by simulateTransaction.
@@ -294,6 +303,10 @@ func ParseTransactionData(b64 string) (Resources, error) {
 		WriteBytes:      int64(txData.Resources.WriteBytes),
 		ReadEntries:     int64(len(footprint.ReadOnly) + len(footprint.ReadWrite)),
 		WriteEntries:    int64(len(footprint.ReadWrite)),
+		Footprint: Footprint{
+			ReadOnly:  footprint.ReadOnly,
+			ReadWrite: footprint.ReadWrite,
+		},
 		ArchivedEntries: archived,
 	}, nil
 }

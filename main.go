@@ -53,7 +53,7 @@ func envOrDefault(key, fallback string) string {
 type options struct {
 	baseline, newPath, fixture, rpcURL, outputJSON, commitSHA, explorerURL *string
 	maxDeltaPct, capWarningPct                                             *float64
-	failOnCapWarning, showVersion, verbose, execute                        *bool
+	failOnCapWarning, showVersion, verbose, execute, showFootprint         *bool
 	executeTimeout                                                         *time.Duration
 	inclusionFee, maxTotalFee                                              *int64
 	executeOnly                                                            *stringList
@@ -78,6 +78,7 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	o.showVersion = fs.Bool("version", false, "Print the version and exit.")
 	o.verbose = fs.Bool("verbose", false, "With --version: also print the Go version, platform and commit, for bug reports.")
 	o.execute = fs.Bool("execute", false, "After measuring, submit each fixture call signed with $"+secretKeyEnv+" and exit 1 if one fails. Changes ledger state; refuses the public network.")
+	o.showFootprint = fs.Bool("show-footprint", false, "With --fixture: after the report, list the ledger entries each measured call reads and writes.")
 	o.executeTimeout = fs.Duration("execute-timeout", defaultExecuteTimeout, "With --execute: how long to wait for each call to be applied (default 90s, at most 5m). One call can take up to twice this.")
 	o.inclusionFee = fs.Int64("inclusion-fee", minInclusionFee, "With --execute: fee in stroops paid on top of each call's resource fee (at least 100, the network minimum).")
 	o.maxTotalFee = fs.Int64("max-total-fee", 0, "With --execute: stop before a call that could take the run's fees above this many stroops (0 disables).")
@@ -129,7 +130,7 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	baselinePath, newPath, fixturePath, rpcURL := o.baseline, o.newPath, o.fixture, o.rpcURL
 	outputJSON, commitSHA := o.outputJSON, o.commitSHA
 	maxDeltaPct, capWarningPct := o.maxDeltaPct, o.capWarningPct
-	failOnCapWarning, showVersion, execute := o.failOnCapWarning, o.showVersion, o.execute
+	failOnCapWarning, showVersion, execute, showFootprint := o.failOnCapWarning, o.showVersion, o.execute, o.showFootprint
 	maxIncrease := o.maxIncrease
 	inclusionFee, maxTotalFee, verbose, executeOnly := o.inclusionFee, o.maxTotalFee, o.verbose, *o.executeOnly
 	if *rpcURL == "" {
@@ -190,6 +191,9 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 	}
 	if *execute && *fixturePath == "" {
 		problems = append(problems, "--execute needs --fixture.")
+	}
+	if *showFootprint && *fixturePath == "" {
+		problems = append(problems, "--show-footprint needs --fixture.")
 	}
 	if !*execute {
 		var orphans []string
@@ -275,6 +279,7 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 
 	var newSnapshot *Snapshot
 	var execResults []ExecResult
+	var footprints []FunctionFootprint
 
 	if *fixturePath != "" {
 		fmt.Fprintf(stderr, "Simulating transactions from fixture via %s...\n", redactURL(*rpcURL))
@@ -342,6 +347,9 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 			}
 			fc.PctOfNetworkCap = pctOfNetworkCap(fc, caps.Limits)
 			funcs = append(funcs, fc)
+			if *showFootprint {
+				footprints = append(footprints, FunctionFootprint{Name: f.Name, Footprint: res.Footprint})
+			}
 		}
 
 		// A fixture run always reads the network caps, so the network is known here.
@@ -412,6 +420,9 @@ func runWith(args []string, stdout, stderr io.Writer, server *runServer) int {
 		}
 	}
 	execFailed := false
+	if *showFootprint {
+		fmt.Fprint(stdout, FormatFootprints(footprints))
+	}
 	if executor != nil {
 		fmt.Fprint(stdout, FormatExecutions(newSnapshot.Network, *o.explorerURL, execResults))
 		for _, r := range execResults {
