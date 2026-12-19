@@ -13,6 +13,10 @@ All notable changes to `soroban-budget-core`. The format follows [Keep a Changel
 - `--inclusion-fee` (stroops, default `100`, at most `4294967295`) and `--max-total-fee` for `--execute`; each executed call shows the fee charged next to the highest fee offered, and an account that cannot pay gets the balance that is needed in the message.
 - The report footer names the RPC server version from `getVersionInfo` when the server reports it, and says when the server software is built for another protocol than the limits came from. A failed run prints the version on stderr.
 - Benchmarks for `CompareSnapshots`, `FormatDiffs` and `ParseSnapshot`.
+- When a simulation fails, stderr shows its diagnostic events in order, for example which contract failed and with what values (the last 20, each shortened to 300 characters) (#164).
+- `--keep-going` measures the remaining calls after one that cannot be measured, shows the failed ones as `❗ NOT MEASURED`, lists every error and exits `2`. `--output-json` is not written and nothing is executed. It stops early when the RPC no longer answers (#165).
+- `--show-results` adds a section with the value each measured call returned; error values are marked (#172).
+- `--show-state-changes` adds a section with the ledger entries each call creates, updates and deletes, with their sizes before and after (#173).
 
 ### Changed
 - Every RPC response is checked once, for every method: an empty body, an HTML page, a cut-off response, a wrong `jsonrpc` version, an `id` that is not the request's, or neither `result` nor `error` exits `2` with a message naming the method and host. A simulation that lacks `transactionData`, `minResourceFee` or `latestLedger` is an error.

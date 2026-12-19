@@ -181,6 +181,31 @@ The keys mirror the flags (`max_delta_pct`, `cap_warning_pct`, `max_cpu_increase
 
 With `--fixture`, core prints progress on stderr for each entry: `Measuring i/N: name...`, then `Measured i/N: name in <time>`. When a ledger closes between the two leeway simulations and the pair is measured again, a line says so and gives the attempt. The run ends with the number of calls and total time. With `--execute`, stderr also shows `Executing`, `Submitted`, `Waiting for confirmation`, and the result of each call. Every line is plain text (no cursor movement or colour), and no line contains the RPC URL's path or query. `--sim-concurrency N` measures up to `N` fixture entries at once (default `1`); the snapshot and report stay in fixture order, while execution still submits calls one at a time in fixture order.
 
+### Seeing more than the cost
+
+These flags need `--fixture`.
+
+- `--show-results` adds a section with the value each call returned, shortened to 200 characters. A call can simulate successfully and still return an error value early, which makes it look cheap: such a value is marked `⚠️ ERROR RETURNED`, or `⚠️ CONTAINS AN ERROR` when it is inside a vector or map. Core only displays values; it does not check them.
+- `--show-state-changes` adds a section with the ledger entries each call creates, updates and deletes, and the size of each in bytes before and after (at most 50 entries per call). It comes from `stateChanges` in the simulation. A call that declares written entries while the server sends none shows as `not reported`.
+- `--keep-going` measures the remaining calls after one that cannot be measured. The report shows the failed ones as `❗ NOT MEASURED`, stderr ends with a list of every failure, and the run still exits `2`. `--output-json` is not written, since a partial snapshot must not become a baseline, and with `--execute` nothing is submitted. When the RPC stops answering altogether, the run stops early without a report.
+
+The two sections change neither the snapshot nor the exit code. From a testnet run on 2026-12-18 (protocol 30) of `testdata/fixture.json`:
+
+```markdown
+| Function | Returned |
+|----------|----------|
+| balance_check | 100000000000 |
+| transfer_to_contract | void |
+
+| Function | Change | Entry | Before | After |
+|----------|--------|-------|--------|-------|
+| balance_check | none | — | — | — |
+| transfer_to_contract | updated | account GAUCRY35HXVR46RCJVZ6TEDTWAKIAYEXBC25POJ4MPEPEBELU2RDCQJJ | 144 | 144 |
+| transfer_to_contract | updated | persistent data \[Balance, CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC\] of CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC | 224 | 224 |
+```
+
+When a simulation fails, stderr also shows its diagnostic events in order, such as the failing contract, its error code and the values it reported. At most the last 20 are shown, each cut at 300 characters, and the output says when something was left out.
+
 ### Executing the calls (`--execute`)
 
 A simulation can succeed for a call that then fails on the network: the footprint and resources are fixed when the transaction is simulated, and the ledger can change before it is applied (a new ledger, a new timestamp, a call that ran just before). With `--execute`, core measures every fixture call first, exactly as without the flag, and then submits each call in fixture order and waits for the result:
@@ -343,7 +368,7 @@ go run ./cmd/genfixture | ./budget-core --baseline empty.json --fixture - --outp
 | `1` | At least one metric regressed, a cap warning with `--fail-on-cap-warning`, or a call failed on the network with `--execute`. |
 | `2` | The run could not compare: bad or missing flags (including `--inclusion-fee` outside 100 to 4294967295, or `--inclusion-fee` and `--max-total-fee` without `--execute`), an RPC response that does not answer the request, unreadable or invalid files, an unsupported `schema_version`, a fixture or `--new` snapshot that repeats a function name, an RPC failure, a call whose simulation would restore archived contract state (its cost would not be the call's own), a `--output-json` file that could not be written, or, with `--execute`, a missing or invalid key, a fixture transaction from another account, the public network, or a call that could not be submitted or was not applied in time. |
 
-stdout carries only the Markdown report, so it can be redirected or posted as-is, except with `--output-json -` where stdout carries the snapshot JSON and the report goes to stderr. Usage, progress and error messages go to stderr; on an error, stdout is empty, except when only writing `--output-json` failed: the report is printed first, then the run exits `2`.
+stdout carries only the Markdown report, so it can be redirected or posted as-is, except with `--output-json -` where stdout carries the snapshot JSON and the report goes to stderr. Usage, progress and error messages go to stderr; on an error, stdout is empty, except when only writing `--output-json` failed: the report is printed first, then the run exits `2`, and except with `--keep-going`, which reports the calls that worked.
 
 ## Contributing
 
