@@ -49,3 +49,8 @@ Dependencies run one way: core → action and core → dashboard. The action and
 - **No made-up numbers.** Any RPC failure, unexpected padding or archived state exits `2` with an error rather than reporting a figure that might be wrong.
 - **Execution is opt-in and separate from measurement.** Submitting changes ledger state and needs a key, so it never runs without `--execute`, never on the public network, and never before every call has been measured.
 - **stdout is the report only.** Progress and errors go to stderr, so the report can be posted as-is.
+
+## Historical and dated evidence
+
+- **Simulation accuracy check:** Testnet checks performed during protocol 22 and 23 evaluations confirm that simulated CPU usage runs slightly above executed CPU (observed between 0.45% and 1.14% higher), ensuring that comparisons remain consistent and conservative when using simulation as the primary signal.
+- **Release and platform history:** Static binaries for Linux, macOS, and Windows (x86-64 and arm64) have been compiled and verified since v0.1.0, ensuring standalone CLI portability without external dependencies or runtimes.

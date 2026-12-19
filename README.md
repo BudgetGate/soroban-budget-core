@@ -14,11 +14,20 @@
 
 `soroban-budget-core` is the Go CLI at the heart of Budget Gate. It simulates Soroban contract calls with the RPC method `simulateTransaction`, compares the measured resource cost against a baseline snapshot, and prints a Markdown report.
 
-**Documentation:** [budgetgate.github.io/docs](https://budgetgate.github.io/docs/core/). This README covers building and running core; the docs site explains how the numbers are measured.
+**Documentation:** [budgetgate.github.io/docs](https://budgetgate.github.io/docs/core/). This README covers building and running core; the docs site explains how the numbers are measured. Dated evidence and architecture details are in [ARCHITECTURE.md](./ARCHITECTURE.md).
 
 > **Status:** early-stage. Not audited and not production-ready. Latest release: [v0.2.5](https://github.com/BudgetGate/soroban-budget-core/releases/tag/v0.2.5) (Linux, macOS and Windows; x86-64 and arm64).
 
-## 🚀 Features
+## Table of Contents
+
+- [What it is](#what-it-is)
+- [Quick Example](#quick-example)
+- [Installation](#installation)
+- [Usage](#usage)
+- [Reference Tables](#reference-tables)
+- [Contributing](#contributing)
+
+## What it is
 
 - **Resource Tracking:** Compares CPU instructions, read/write bytes, and the number of ledger entries read and written. Memory is not compared: current Soroban RPC versions no longer report it from `simulateTransaction`.
 - **Regression Detection:** Flags a metric that rises by more than a percentage (10% by default) or by more than an absolute amount you set. Functions added to or removed from the fixture are reported too.
@@ -117,7 +126,14 @@ cd soroban-budget-core
 go build -o budget-core .
 ```
 
-## 🛠️ Usage
+## Quick Example
+
+```bash
+echo '{"schema_version":"2.0","functions":[]}' > empty.json
+./budget-core --baseline empty.json --fixture testdata/fixture.json --rpc-url https://soroban-testnet.stellar.org --output-json baseline.json
+```
+
+## Usage
 
 1. Provide a baseline snapshot with `--baseline`. For the first run, start from an empty one and save the result as your baseline:
    ```bash
@@ -259,7 +275,22 @@ A row turns `❌ REGRESSION` when a metric breaks its percentage or absolute lim
 
 `--output-json` is written atomically: core writes a temporary file next to it, flushes it to disk and renames it over the target, so an interrupted run or a full disk leaves the old file whole, and no temporary file behind. Missing folders in the path are created. The file ends with a newline, keeps the permissions of the file it replaces (a new file gets `0644` less the umask, as before), and two runs writing the same path leave one complete file. A path that is a folder, a read-only file or a disk that fills up exits `2` with a message naming the path and the cause. The tests run on Windows in the `Windows tests` workflow.
 
-### Exit codes
+## Reference Tables
+
+### Flags Reference
+
+| Flag | Default | Effect |
+|------|---------|--------|
+| `--max-delta-pct` | `10` | Regression when a metric rises by more than this percentage. |
+| `--max-cpu-increase` | `0` | Regression when CPU instructions rise by more than this many. |
+| `--max-read-bytes-increase` | `0` | Same for read bytes. |
+| `--max-write-bytes-increase` | `0` | Same for write bytes. |
+| `--max-read-entries-increase` | `0` | Same for read entries. |
+| `--max-write-entries-increase` | `0` | Same for write entries. |
+| `--cap-warning-pct` | `80` | `⚠️ CAP WARNING` when a metric is above this percentage of the network's per-transaction cap. |
+| `--fail-on-cap-warning` | off | Exit `1` when any metric has a cap warning. Without it, a warning never fails the run. Needs `--cap-warning-pct` above `0`. |
+
+### Exit Codes Reference
 
 | Code | Meaning |
 |------|---------|
@@ -269,29 +300,17 @@ A row turns `❌ REGRESSION` when a metric breaks its percentage or absolute lim
 
 stdout carries only the Markdown report, so it can be redirected or posted as-is. Usage, progress and error messages go to stderr; on an error, stdout is empty, except when only writing `--output-json` failed: the report is printed first, then the run exits `2`.
 
-## 📄 JSON Schema
+## Contributing
 
-The tool expects snapshots to follow a specific JSON schema. See the [`SCHEMA.md`](./SCHEMA.md) file for the exact data structure required.
-
-How core fits with the Action and the dashboard, how it measures, and why: [`ARCHITECTURE.md`](./ARCHITECTURE.md). Changes per release: [`CHANGELOG.md`](./CHANGELOG.md).
-
-## 🧪 Development & Testing
-
-```bash
-gofmt -l .        # must print nothing
-go vet ./...
-go test ./...     # no network access needed
-```
-
-See [`CONTRIBUTING.md`](./CONTRIBUTING.md) before opening a pull request.
-
-## 🤝 Integration
-
-This core binary is designed to be used independently or wrapped by our GitHub Action (`soroban-budget-action`) for seamless CI/CD integration.
-## Community
-
-Questions and ideas: [GitHub Discussions](https://github.com/BudgetGate/soroban-budget-core/discussions). Contributions are welcome; see [`CONTRIBUTING.md`](CONTRIBUTING.md) and the [open issues](https://github.com/BudgetGate/soroban-budget-core/issues).
-
-## 🔒 Security
-
-Report vulnerabilities privately; see [`SECURITY.md`](./SECURITY.md).
+- **Development & Testing:**
+  ```bash
+  gofmt -l .        # must print nothing
+  go vet ./...
+  go test ./...     # no network access needed
+  ```
+- See [`CONTRIBUTING.md`](./CONTRIBUTING.md) before opening a pull request.
+- **JSON Schema:** The tool expects snapshots to follow a specific JSON schema. See the [`SCHEMA.md`](./SCHEMA.md) file for the exact data structure required.
+- **Architecture & History:** How core fits with the Action and the dashboard, how it measures, and why: [`ARCHITECTURE.md`](./ARCHITECTURE.md). Changes per release: [`CHANGELOG.md`](./CHANGELOG.md).
+- **Integration:** This core binary is designed to be used independently or wrapped by our GitHub Action (`soroban-budget-action`) for seamless CI/CD integration.
+- **Community:** Questions and ideas: [GitHub Discussions](https://github.com/BudgetGate/soroban-budget-core/discussions). Contributions are welcome; see [`CONTRIBUTING.md`](CONTRIBUTING.md) and the [open issues](https://github.com/BudgetGate/soroban-budget-core/issues).
+- **Security:** Report vulnerabilities privately; see [`SECURITY.md`](./SECURITY.md).
