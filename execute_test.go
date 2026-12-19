@@ -265,6 +265,8 @@ func TestExecute(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+			// The metrics are covered in metrics_test.go.
+			got.ExecutedCPU, got.ExecutedMemory = nil, nil
 			assert.Equal(t, tt.want, got)
 		})
 	}
@@ -373,11 +375,11 @@ func TestFormatExecutions(t *testing.T) {
 		{Name: "d", NotRun: "needs a signature from GABC"},
 	})
 	assert.Equal(t, "\nExecuted on testnet after measuring, in fixture order:\n\n"+
-		"| Function | Execution |\n"+
-		"|----------|-----------|\n"+
-		"| a | ✅ RAN: SUCCESS (tx [`af658c97db23`](https://stellar.expert/explorer/testnet/tx/af658c97db2372f88b678c204a0cb8e13a404317da01a823b8e0b20f24e620fb)), fee charged 6276 stroops (0.0006276 XLM) of up to 11185 stroops (0.0011185 XLM) offered |\n"+
-		"| b\\|c | ❌ FAILED: Trapped: Storage(ExceededLimit) \\| &lt;b&gt;x&lt;/b&gt; (tx `620d334be2d1`), fee offered up to 20000 stroops (0.0020000 XLM) |\n"+
-		"| d | ➖ NOT RUN: needs a signature from GABC |\n"+
+		"| Function | Execution | Executed CPU | vs Simulated CPU | Memory (bytes) |\n"+
+		"|----------|-----------|--------------|------------------|----------------|\n"+
+		"| a | ✅ RAN: SUCCESS (tx [`af658c97db23`](https://stellar.expert/explorer/testnet/tx/af658c97db2372f88b678c204a0cb8e13a404317da01a823b8e0b20f24e620fb)), fee charged 6276 stroops (0.0006276 XLM) of up to 11185 stroops (0.0011185 XLM) offered | not reported | – | not reported |\n"+
+		"| b\\|c | ❌ FAILED: Trapped: Storage(ExceededLimit) \\| &lt;b&gt;x&lt;/b&gt; (tx `620d334be2d1`), fee offered up to 20000 stroops (0.0020000 XLM) | not reported | – | not reported |\n"+
+		"| d | ➖ NOT RUN: needs a signature from GABC | – | – | – |\n"+
 		"\nA call that simulates but fails when it runs usually has a footprint or resource estimate that is wrong for the ledger state it runs on.\n", got)
 
 	assert.NotContains(t, FormatExecutions("testnet", "", []ExecResult{{Name: "a", Ran: true, TxHash: "ab"}}), "simulates but fails")
@@ -419,7 +421,7 @@ func TestRunExecute(t *testing.T) {
 
 			var stdout, stderr strings.Builder
 			args := append([]string{"--baseline", base, "--rpc-url", ts.URL, "--execute"}, tt.args...)
-			code := run(context.Background(), args, &stdout, &stderr)
+			code := run(context.Background(), args, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, tt.wantCode, code, stderr.String())
 			if tt.wantOut != "" {
 				assert.Contains(t, stdout.String(), tt.wantOut)

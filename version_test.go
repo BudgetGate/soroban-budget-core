@@ -74,19 +74,19 @@ func TestVersionVerboseFlag(t *testing.T) {
 	t.Cleanup(func() { version = old })
 
 	var stdout, stderr bytes.Buffer
-	assert.Equal(t, exitOK, run(context.Background(), []string{"--version", "--verbose"}, &stdout, &stderr))
+	assert.Equal(t, exitOK, run(context.Background(), []string{"--version", "--verbose"}, strings.NewReader(""), &stdout, &stderr))
 	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
 	assert.Equal(t, "budget-core v0.2.8", lines[0])
 	assert.Len(t, lines, 4)
 	assert.Empty(t, stderr.String())
 
 	stdout.Reset()
-	assert.Equal(t, exitOK, run(context.Background(), []string{"--version"}, &stdout, &stderr))
+	assert.Equal(t, exitOK, run(context.Background(), []string{"--version"}, strings.NewReader(""), &stdout, &stderr))
 	assert.Equal(t, "budget-core v0.2.8\n", stdout.String(), "--version alone stays one line")
 
 	stdout.Reset()
 	stderr.Reset()
-	assert.Equal(t, exitError, run(context.Background(), []string{"--verbose"}, &stdout, &stderr))
+	assert.Equal(t, exitError, run(context.Background(), []string{"--verbose"}, strings.NewReader(""), &stdout, &stderr))
 	assert.Contains(t, stderr.String(), "--verbose only works with --version")
 }
 

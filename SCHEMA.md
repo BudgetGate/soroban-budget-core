@@ -55,6 +55,28 @@ Core writes `2.0`. Snapshots written by core before this version was introduced 
 
 **Changing the schema.** Any change to a field's name, type or meaning bumps `schema_version`, updates this file, and states the impact on the Action and the dashboard in the PR description.
 
+## Thresholds File (Input)
+
+The optional `--thresholds <file>` JSON file gives per-function threshold overrides. It is an input, not a measurement, so it does not change the snapshot schema or `schema_version`.
+
+```json
+{
+  "functions": {
+    "transfer": { "max_delta_pct": 5 },
+    "batch_mint": { "max_delta_pct": 25, "max_cpu_increase": 2000000 }
+  }
+}
+```
+
+### Fields
+- `functions`: An object keyed by function name, the same `name` the snapshot compares by. A function not listed uses the command-line flags. A listed function replaces only the keys it sets; each omitted key falls back to the command-line flag. A value of `0` disables that check for the function, like a `0` flag.
+- Each function object may contain these keys, mirroring the flags:
+  - `max_delta_pct` (number, `>= 0`): regression when a metric rises by more than this percentage.
+  - `cap_warning_pct` (number, `>= 0`): cap warning when a metric exceeds this percentage of its network cap.
+  - `max_cpu_increase`, `max_read_bytes_increase`, `max_write_bytes_increase`, `max_read_entries_increase`, `max_write_entries_increase` (integer, `>= 0`): regression when that metric rises by more than this amount.
+
+The file is validated strictly. An unreadable or invalid JSON file, an unknown key at either level (for example `max_delta`), a wrong JSON type, a negative value, or a non-finite number exits `2` with a message on stderr. A function name that is in neither the baseline nor the new snapshot produces a warning on stderr and is otherwise ignored, since a function can be added or removed. Rows judged with an override are marked `†` in the report, with a line under the table saying so.
+
 ## Fixture Schema (Input)
 
 The fixture JSON file contains an array of inputs for simulation:
