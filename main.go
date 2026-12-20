@@ -177,6 +177,14 @@ func newFlagSet() (*flag.FlagSet, *options) {
 // callers can use it as-is; progress and error messages go to stderr. Help asked for with -h goes
 // to stdout and exits 0; usage shown after an error goes to stderr and exits 2.
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	// Custom RPC headers are read first, so every command that calls an RPC sends them. The error
+	// names the pair, never its value.
+	headers, err := parseRPCHeaders(os.Getenv(rpcHeadersEnv))
+	if err != nil {
+		fmt.Fprintf(stderr, "%s.\n", upperFirst(err.Error()))
+		return exitError
+	}
+	ctx = withRPCHeaders(ctx, headers)
 	if len(args) > 0 {
 		switch args[0] {
 		case "accept":
@@ -195,6 +203,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return runInspect(args[1:], stdin, stdout, stderr)
 		case "doctor":
 			return runDoctor(ctx, args[1:], stdin, stdout, stderr)
+		case "scaffold":
+			return runScaffold(ctx, args[1:], stdin, stdout, stderr)
 		}
 	}
 	var server runServer
@@ -606,6 +616,10 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 			fmt.Fprintln(stderr, err)
 			return exitError
 		}
+		if err := validateFixtureEntries(fixtures); err != nil {
+			fmt.Fprintf(stderr, "%s.\n", upperFirst(err.Error()))
+			return exitError
+		}
 		totalFixtures = len(fixtures)
 		if hasFilter {
 			var err error
@@ -683,6 +697,13 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 				return exitError
 			}
 			executor.Passphrase = caps.Passphrase
+		}
+
+		// Plain-JSON fixture calls are built here, after the network caps are known and before any
+		// measurement, so they use the same measure and execution path as XDR fixtures.
+		if err := resolveFixtureCalls(ctx, currentURL, fixtures); err != nil {
+			fmt.Fprintf(stderr, "Error: %v\n", err)
+			return exitError
 		}
 
 		var stopped bool

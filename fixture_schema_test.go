@@ -63,12 +63,12 @@ func TestFixtureSchema_ValidatesSchemaShape(t *testing.T) {
 	require.NoError(t, json.Unmarshal(schema, &doc))
 	assert.Equal(t, "https://json-schema.org/draft/2020-12/schema", doc["$schema"])
 	assert.Equal(t, "https://raw.githubusercontent.com/BudgetGate/soroban-budget-core/main/schema/fixture.schema.json", doc["$id"])
-	assert.Equal(t, "1.0", doc["x-schema-version"])
+	assert.Equal(t, "1.1", doc["x-schema-version"])
 	assert.Equal(t, "array", doc["type"])
 
 	items := doc["items"].(map[string]any)
 	props := items["properties"].(map[string]any)
-	for _, field := range []string{"name", "fixture_id", "xdr", "execute"} {
+	for _, field := range []string{"name", "fixture_id", "xdr", "contract", "function", "args", "source", "execute"} {
 		p, ok := props[field].(map[string]any)
 		require.True(t, ok, "schema needs a %s property", field)
 		desc, _ := p["description"].(string)

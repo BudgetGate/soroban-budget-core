@@ -68,6 +68,7 @@ jobs:
       run: |
         python3 .github/scripts/test_check_coverage.py
         python3 .github/scripts/test_check_readme_version.py
+        python3 .github/scripts/test_check_counter_relations.py
 
     # Fails when the install steps in README.md name an older release than the newest entry in
     # CHANGELOG.md, so the version is updated at every release.

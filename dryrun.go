@@ -137,7 +137,14 @@ func readDryRunFixtures(args []string, stdin io.Reader, stderr io.Writer) ([]Fix
 	if dups := duplicateNames(fixtures, func(f FixtureEntry) string { return f.Name }); len(dups) > 0 {
 		return nil, fmt.Errorf("fixture has more than one entry named %s; each name must be unique, since the baseline is matched by name", quotedList(dups))
 	}
+	if err := validateFixtureEntries(fixtures); err != nil {
+		return nil, err
+	}
 	for _, f := range fixtures {
+		if f.isJSONCall() {
+			// Built and checked against the network by a real run; --dry-run does not simulate.
+			continue
+		}
 		if f.XDR == "" {
 			return nil, fmt.Errorf("fixture entry %s has no xdr", strconv.Quote(f.Name))
 		}

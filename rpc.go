@@ -375,8 +375,33 @@ func postRaw(ctx context.Context, cfg rpcConfig, rpcURL, method string, params i
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", userAgent(ctx))
+	customHeaders := rpcHeadersFrom(ctx)
+	for name, values := range customHeaders {
+		if len(values) > 0 {
+			req.Header.Set(name, values[len(values)-1])
+		}
+	}
 
-	resp, err := cfg.httpClient().Do(req)
+	client := cfg.httpClient()
+	if len(customHeaders) > 0 {
+		// Custom headers (which may hold API keys) must not follow a redirect to another host. The
+		// run's client is shared by concurrent requests, so the redirect rule goes on a copy.
+		initialHost := req.URL.Host
+		perRequest := *client
+		perRequest.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			if next.URL.Host != initialHost {
+				for name := range customHeaders {
+					next.Header.Del(name)
+				}
+			}
+			return nil
+		}
+		client = &perRequest
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, &rpcTransportError{fmt.Errorf("rpc post failed: %w", hideURL(err))}
 	}

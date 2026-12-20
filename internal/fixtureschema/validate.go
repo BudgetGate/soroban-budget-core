@@ -41,6 +41,21 @@ func ValidateFixture(schemaJSON, data []byte) []string {
 	}
 	seen := map[string]int{}
 	for i, entry := range entries {
+		// An entry has one of two forms, which the schema cannot require: xdr, or a plain-JSON
+		// call with contract, function and source.
+		xdr, _ := entry["xdr"].(string)
+		hasCall := false
+		for _, k := range []string{"contract", "function", "source", "args"} {
+			if _, ok := entry[k]; ok {
+				hasCall = true
+			}
+		}
+		switch {
+		case xdr != "" && hasCall:
+			errs = append(errs, fmt.Sprintf("entry %d field %q: give either xdr or contract, function and source, not both", i, "xdr"))
+		case xdr == "" && !hasCall:
+			errs = append(errs, fmt.Sprintf("entry %d field %q: required unless contract, function and source describe the call", i, "xdr"))
+		}
 		name, _ := entry["name"].(string)
 		if first, ok := seen[name]; ok {
 			errs = append(errs, fmt.Sprintf("entry %d field %q: duplicate name %q (already used by entry %d; names must be unique)", i, "name", name, first))

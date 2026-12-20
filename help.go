@@ -11,7 +11,7 @@ import (
 const helpWidth = 78
 
 // shortUsage is the line shown after a usage error, with a pointer to the full help.
-const shortUsage = "Usage: budget-core [--baseline <file>] [options]\n       budget-core [--baseline <file>] --new <file> | --fixture <file>\nRun budget-core --help for every option, with examples."
+const shortUsage = "Usage: budget-core [--baseline <file>] [options]\n       budget-core [--baseline <file>] --new <file> | --fixture <file>\n       budget-core scaffold --contract <C...> [--output <file>]\nRun budget-core --help for every option, with examples."
 
 // helpFlag is a flag as --help lists it: its name and the placeholder shown for its value.
 type helpFlag struct{ name, value string }
@@ -60,7 +60,10 @@ const helpExamples = `Examples:
     budget-core validate snapshot.json
     budget-core merge a.json b.json --output merged.json
     budget-core history append --history history.json snapshot.json
-    budget-core history report history.json`
+    budget-core history report history.json
+
+  Write a fixture skeleton from a deployed contract's spec:
+    budget-core scaffold --contract C... --output fixture.json`
 
 const helpExit = `Exit codes:
   0  no regression (also -h and --version)
@@ -80,6 +83,11 @@ const helpEnv = `Environment:
                           needs with --execute, separated by commas or spaces.
                           Never printed.
   BUDGET_GATE_ASCII       Set to 1 to turn on --ascii; the flag wins when given.
+  SOROBAN_RPC_HEADERS     Custom HTTP headers for RPC requests, as
+                          "Name: value" pairs separated by semicolons or
+                          newlines (for example "Authorization: Bearer ...;
+                          X-API-Key: ..."). Values are never printed, and
+                          headers are not sent after a redirect to another host.
 
 Config file:
   --config reads JSON whose keys are flag names (for example "max-delta-pct").
