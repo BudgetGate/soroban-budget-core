@@ -13,9 +13,11 @@ type junitTestSuites struct {
 }
 
 type junitTestSuite struct {
-	Name      string          `xml:"name,attr"`
-	Tests     int             `xml:"tests,attr"`
-	Failures  int             `xml:"failures,attr"`
+	Name     string `xml:"name,attr"`
+	Tests    int    `xml:"tests,attr"`
+	Failures int    `xml:"failures,attr"`
+	// Required by the JUnit schema; core has no error outcome, so it is always 0.
+	Errors    int             `xml:"errors,attr"`
 	Skipped   int             `xml:"skipped,attr"`
 	TestCases []junitTestCase `xml:"testcase"`
 }

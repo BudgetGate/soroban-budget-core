@@ -248,3 +248,109 @@ func TestCLILayoutAndReportOutputs(t *testing.T) {
 		assert.FileExists(t, htmlPath)
 	})
 }
+
+func TestCompactLayoutOnlyWithMarkdown(t *testing.T) {
+	dir := t.TempDir()
+	snapPath := filepath.Join(dir, "snap.json")
+	if err := os.WriteFile(snapPath, []byte(`{"schema_version":"2.0","network":"testnet","functions":[{"name":"mint","cpu_instructions":1000,"read_bytes":10,"write_bytes":10}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name string
+		args []string
+		code int
+	}{
+		{"compact markdown", []string{"--layout", "compact"}, exitOK},
+		{"compact text", []string{"--layout", "compact", "--format", "text"}, exitError},
+		{"compact template", []string{"--layout", "compact", "--template", filepath.Join("examples", "report.tmpl")}, exitError},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			args := append([]string{"--baseline", snapPath, "--new", snapPath, "--cap-warning-pct", "0"}, tt.args...)
+			if code := run(context.Background(), args, strings.NewReader(""), &stdout, &stderr); code != tt.code {
+				t.Fatalf("code %d, want %d; stderr: %s", code, tt.code, stderr.String())
+			}
+		})
+	}
+}
+
+// Every kind of row through every report writer: unknown values stay empty, statuses stay
+// plain, and the counts match.
+func TestReportWritersEveryRowKind(t *testing.T) {
+	results := []DiffResult{
+		{FunctionName: "gone", Removed: true},
+		{FunctionName: "broken", Failed: true},
+		{FunctionName: "mint", Metric: "ReadEntries", Unavailable: true},
+		{FunctionName: "fresh", Metric: "CPUInstructions", Added: true, NewValue: 500, HasCap: true, AbsoluteCapPct: 0.5},
+		{FunctionName: "mint", Metric: "WriteBytes", BaselineValue: 0, NewValue: 64, Delta: 64, RiseFromZero: true, Regression: true, BrokenAbsolute: true, AbsLimit: 10, HasCap: true, AbsoluteCapPct: 0.1},
+		{FunctionName: "mint", Metric: "CPUInstructions", BaselineValue: 100, NewValue: 108, Delta: 8, DeltaPct: 8, Warning: true, CapWarning: true, Override: true},
+		{FunctionName: "swap", Metric: "CPUInstructions", BaselineValue: 200, NewValue: 100, Delta: -100, DeltaPct: -50, Improved: true},
+		{FunctionName: "+evil", Metric: "CPUInstructions", BaselineValue: 1, NewValue: 1},
+	}
+
+	csvOut, err := formatReportCSV(results)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(csvOut)), "\n")
+	if len(lines) != len(results)+1 {
+		t.Fatalf("want %d CSV lines, got %d:\n%s", len(results)+1, len(lines), csvOut)
+	}
+	for _, want := range []string{"gone,,,,,,,", "fresh,CPUInstructions,,500,,,0.50,", "mint,WriteBytes,0,64,64,,0.10,", "'+evil,"} {
+		if !strings.Contains(string(csvOut), want) {
+			t.Errorf("CSV misses %q:\n%s", want, csvOut)
+		}
+	}
+	if strings.ContainsAny(string(csvOut), "✅❌⚠🆕🗑") {
+		t.Errorf("CSV statuses must be plain words:\n%s", csvOut)
+	}
+
+	junit, err := formatReportJUnit(results)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc junitTestSuites
+	if err := xml.Unmarshal(junit, &doc); err != nil {
+		t.Fatalf("JUnit does not parse: %v", err)
+	}
+	if s := doc.Suites[0]; s.Tests != len(results) || s.Failures != 1 || s.Skipped != 2 {
+		t.Errorf("JUnit counts: tests %d failures %d skipped %d", s.Tests, s.Failures, s.Skipped)
+	}
+
+	html, err := formatReportHTML(&Snapshot{Network: "testnet", CommitSHA: "abc", GeneratedAt: "2026-12-20T00:00:00Z"}, results, Thresholds{MaxDeltaPct: 10}, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`class="regression"`, `class="warning"`, `class="improved"`, "from 0", "-50.00%", "0.50%"} {
+		if !strings.Contains(string(html), want) {
+			t.Errorf("HTML misses %q", want)
+		}
+	}
+
+	compact := formatCompactDiffs(results, false)
+	for _, want := range []string{"64 (from 0)", "100 (-50.0%)"} {
+		if !strings.Contains(compact, want) {
+			t.Errorf("compact misses %q:\n%s", want, compact)
+		}
+	}
+	notReported := formatCompactDiffs([]DiffResult{{FunctionName: "x", Metric: "ReadEntries", Unavailable: true}}, true)
+	if !strings.Contains(notReported, "NOT REPORTED") {
+		t.Errorf("a function with no value must read not reported:\n%s", notReported)
+	}
+}
+
+func TestReportWritersUnwritablePath(t *testing.T) {
+	// A directory cannot be replaced by a report file.
+	path := t.TempDir()
+	results := []DiffResult{{FunctionName: "mint", Metric: "CPUInstructions", BaselineValue: 1, NewValue: 1}}
+	for name, write := range map[string]func() error{
+		"csv":   func() error { return writeReportCSV(path, results) },
+		"junit": func() error { return writeReportJUnit(path, results) },
+		"html":  func() error { return writeReportHTML(path, &Snapshot{}, results, Thresholds{}, false, "") },
+	} {
+		if err := write(); err == nil {
+			t.Errorf("%s: writing over a directory must fail", name)
+		}
+	}
+}
