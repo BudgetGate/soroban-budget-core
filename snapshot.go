@@ -39,6 +39,20 @@ func (f FixtureEntry) executeEnabled() (bool, error) {
 	}
 }
 
+// validateFixtureFields checks the fields the fixture format requires: every entry needs a
+// non-empty name, fixture_id and xdr. It matches schema/fixture.schema.json so a malformed fixture
+// is rejected before anything is simulated, with the entry and field named.
+func validateFixtureFields(fixtures []FixtureEntry) error {
+	for i, f := range fixtures {
+		for _, req := range []struct{ field, value string }{{"name", f.Name}, {"fixture_id", f.FixtureID}, {"xdr", f.XDR}} {
+			if req.value == "" {
+				return fmt.Errorf("fixture entry %d: %q is required", i, req.field)
+			}
+		}
+	}
+	return nil
+}
+
 // stringList is a flag that can be repeated.
 type stringList []string
 

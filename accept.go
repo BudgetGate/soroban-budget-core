@@ -1,8 +1,8 @@
 package main
 
 import (
-	"flag"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"strconv"
@@ -27,7 +27,7 @@ func newAcceptFlagSet() (*flag.FlagSet, *acceptOptions) {
 }
 
 // runAccept handles the budget-core accept subcommand logic.
-func runAccept(args []string, stdout, stderr io.Writer) int {
+func runAccept(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs, o := newAcceptFlagSet()
 	fs.SetOutput(io.Discard)
 	fs.Usage = func() {}
@@ -62,12 +62,12 @@ func runAccept(args []string, stdout, stderr io.Writer) int {
 		return exitError
 	}
 
-	base, code := readSnapshot("baseline", *o.baseline, io.Discard, stderr)
+	base, code := readSnapshot("baseline", *o.baseline, stdin, stderr)
 	if code != exitOK {
 		return code
 	}
 
-	newSnap, code := readSnapshot("new snapshot", *o.newPath, io.Discard, stderr)
+	newSnap, code := readSnapshot("new snapshot", *o.newPath, stdin, stderr)
 	if code != exitOK {
 		return code
 	}
@@ -133,15 +133,10 @@ func runAccept(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	// Add any requested --only functions that weren't in the original baseline at all
+	added := make(map[string]bool)
 	for _, name := range *o.only {
-		foundInBase := false
-		for _, fn := range base.Functions {
-			if fn.Name == name {
-				foundInBase = true
-				break
-			}
-		}
-		if !foundInBase {
+		if _, inBase := baseMap[name]; !inBase && !added[name] {
+			added[name] = true
 			acceptedFuncs = append(acceptedFuncs, newMap[name])
 		}
 	}

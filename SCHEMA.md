@@ -79,7 +79,7 @@ The file is validated strictly. An unreadable or invalid JSON file, an unknown k
 
 ## Fixture Schema (Input)
 
-The fixture JSON file contains an array of inputs for simulation:
+The fixture JSON file contains an array of inputs for simulation. Its machine-readable schema is [`schema/fixture.schema.json`](./schema/fixture.schema.json) (JSON Schema draft 2020-12, version `1.0`), with the stable address `https://raw.githubusercontent.com/BudgetGate/soroban-budget-core/main/schema/fixture.schema.json`. The field descriptions below are the schema's descriptions, so there is one source for them.
 
 ```json
 [
@@ -92,10 +92,33 @@ The fixture JSON file contains an array of inputs for simulation:
 ```
 
 ### Fields
-- `name`: The logical name of the function or test, written to the snapshot as `functions[].name`. Must be non-empty and unique within the fixture, since the baseline is matched by it; a fixture with an empty or repeated `name` is rejected with exit code `2` before anything is simulated. To measure one function with different arguments, give each call its own name.
-- `fixture_id`: A non-empty unique identifier for this fixture item, unique within the file; a missing, empty or repeated `fixture_id` is rejected with exit code `2`.
+- `name`: The logical name of the function or test, written to the snapshot as `functions[].name`. Must be unique within the fixture, since the baseline is matched by it. It must not be empty; a fixture with an empty or repeated `name` is rejected with exit code `2` before anything is simulated. To measure one function with different arguments, give each call its own name.
+- `fixture_id`: A unique identifier for this fixture item. It must be a non-empty string, unique within the file; a missing, empty or repeated `fixture_id` is rejected with exit code `2`.
 - `xdr`: The base64-encoded XDR of the transaction envelope. An envelope the RPC cannot decode fails that call's simulation (exit code `2`). Names, `fixture_id` values and the JSON itself are checked before any network call, and trailing content after the JSON array (including a second JSON value) is rejected.
-- `execute` (optional): `true` (the default) or `false`, as a JSON boolean. With `--execute`, an entry with `"execute": false` is still measured and written to the snapshot, but its call is not submitted; the execution table shows it as `NOT RUN` with the reason (`the fixture entry sets "execute": false`). Use it for a call that cannot run twice, or that would change the state later calls depend on. Without `--execute` the field has no effect. Any other value (a string, a number, `null`) is rejected with exit code `2` and a message naming the entry, whether or not `--execute` is set. If every entry opts out, core warns on stderr that nothing was executed. The snapshot does not record the field. The command line can narrow the same set from the other side: `--execute-only <name>` (repeatable) submits only the named calls.
+- `execute` (optional): Whether `--execute` submits this call. True (the default) submits it; false skips submission and the report shows NOT RUN. Without `--execute` the field has no effect. `true` (the default) or `false`, as a JSON boolean. With `--execute`, an entry with `"execute": false` is still measured and written to the snapshot, but its call is not submitted; the execution table shows it as `NOT RUN` with the reason (`the fixture entry sets "execute": false`). Use it for a call that cannot run twice, or that would change the state later calls depend on. Without `--execute` the field has no effect. Any other value (a string, a number, `null`) is rejected with exit code `2` and a message naming the entry, whether or not `--execute` is set. If every entry opts out, core warns on stderr that nothing was executed. The snapshot does not record the field. The command line can narrow the same set from the other side: `--execute-only <name>` (repeatable) submits only the named calls.
+
+### Rules JSON Schema cannot express
+- **Unique names.** JSON Schema cannot require that a property value is unique across array items. `budget-core` rejects a repeated `name` with exit code `2`, and `go run ./cmd/validate-fixture` checks the same rule and names the repeated entry.
+- **Unique `fixture_id`.** The same limit applies: the schema cannot require it, but `budget-core` rejects a missing, empty or repeated `fixture_id` with exit code `2` before any network call.
+
+### Unknown fields
+Unknown fields are ignored by core (Go's JSON decoder leaves them out of `FixtureEntry`) and allowed by the schema (it does not set `additionalProperties: false`). Both accept the same fixtures, so a tool can add metadata such as a comment or source path without breaking validation. A future version that needs to reject unknown fields would be a breaking change and would publish a new schema version.
+
+### Validating a fixture
+```bash
+go run ./cmd/validate-fixture testdata/fixture.json
+```
+The command validates one or more fixture files against `schema/fixture.schema.json`, checks the unique-name rule, and prints the entry and field that are wrong. It exits `0` when every fixture is valid, `1` when one is invalid, and `2` when a file or the schema cannot be read. The broken fixtures under `testdata/broken/` show the mistakes both the schema and core reject; a Go test checks that they agree.
+
+To connect the schema in VS Code, add this to `.vscode/settings.json`:
+
+```json
+{
+  "json.schemas": [
+    { "fileMatch": ["*fixture*.json"], "url": "./schema/fixture.schema.json" }
+
+### Schema versioning and address
+The schema at `schema/fixture.schema.json` has `"$id": "https://raw.githubusercontent.com/BudgetGate/soroban-budget-core/main/schema/fixture.schema.json"` and `"x-schema-version": "1.0"`. A change that stays compatible (clarifying a description, for example) updates this file in place. A breaking change (a new required field, a changed type or meaning, or rejecting unknown fields) is published as a new versioned file such as `schema/fixture-2.0.schema.json`, with its own `$id` and `x-schema-version`; the old versioned file stays available, and the unversioned `fixture.schema.json` address starts serving the current version. `SCHEMA.md` and the docs page on fixtures are updated with it.
 
 ## Report Schema (Output)
 
