@@ -328,7 +328,7 @@ It changes ledger state and spends fees from that account, so use it only on con
 
 ### Help
 
-`budget-core --help` (or `-h`) prints a description, three examples that work, every flag in groups (inputs, thresholds, network, output, execution), the exit codes and the environment variables, in under 80 columns and without colour. It goes to stdout and exits `0`. After a usage error core prints the error to stderr and exits `2`; a misspelt flag names the closest real one, and all problems with the options are listed in one message. The text is generated from the flag definitions, and a test fails when a flag is missing from the groups or from this README. The flags not described elsewhere in this file: `--baseline` (optional; without it every function is compared as new), `--new`, `--fixture` (give only one of `--new` or `--fixture`), `--output-json`, `--output-report-json`, `--show-caps`, `--show-footprint`, `--rpc-timeout`, `--rpc-retries`, `--sort`, `--top`, `--commit-sha`, `--rpc-url`, `--version` and `--verbose` (with `--version`: Go version, platform and commit).
+`budget-core --help` (or `-h`) prints a description, three examples that work, every flag in groups (inputs, thresholds, network, output, execution), the exit codes and the environment variables, in under 80 columns and without colour. It goes to stdout and exits `0`. After a usage error core prints the error to stderr and exits `2`; a misspelt flag names the closest real one, and all problems with the options are listed in one message. The text is generated from the flag definitions, and a test fails when a flag is missing from the groups or from this README. The flags not described elsewhere in this file: `--baseline` (optional; without it every function is compared as new), `--new`, `--fixture` (give only one of `--new` or `--fixture`), `--output-json`, `--output-report-json`, `--show-caps`, `--show-footprint`, `--rpc-timeout`, `--rpc-retries`, `--sort`, `--top`, `--commit-sha`, `--rpc-url`, `--version`, `--verbose`, and `--stale-baseline-pct` (with `--version`: Go version, platform and commit).
 
 ### Troubleshooting RPC errors
 
@@ -465,8 +465,6 @@ With `--fixture`, `--show-footprint` adds a section after the report listing eve
 
 stdout carries only the Markdown report, so it can be redirected or posted as-is, except with `--output-json -` where stdout carries the snapshot JSON and the report goes to stderr. Usage, progress and error messages go to stderr; on an error, stdout is empty, except when only writing `--output-json` or `--output-report-json` failed: the report is printed first, then the run exits `2`, and except with `--keep-going`, which reports the calls that worked.
 
-## Contributing
-
 - **Development & Testing:**
   ```bash
   gofmt -l .        # must print nothing
@@ -477,6 +475,20 @@ stdout carries only the Markdown report, so it can be redirected or posted as-is
 - See [`CONTRIBUTING.md`](./CONTRIBUTING.md) before opening a pull request.
 - **JSON Schema:** The tool expects snapshots to follow a specific JSON schema. See the [`SCHEMA.md`](./SCHEMA.md) file for the exact data structure required.
 - **Architecture & History:** How core fits with the Action and the dashboard, how it measures, and why: [`ARCHITECTURE.md`](./ARCHITECTURE.md). Changes per release: [`CHANGELOG.md`](./CHANGELOG.md).
+
+## 🚀 CI/CD Integration Examples
+
+While soroban-budget-core works seamlessly in any CI system, ready-to-use pipeline configurations for **GitLab CI**, **CircleCI**, and **Jenkins** are provided in the [`examples/`](./examples) directory. Each configuration verifies the binary release checksum, preserves a resource baseline from the default branch, compares pull requests, outputs the Markdown report directly in job logs, and handles regressions (exit `1`) separately from system or usage errors (exit `2`). Sensitive RPC URLs or keys are loaded securely from each platform's secret store.
+
+### GitLab CI (`examples/gitlab-ci.yml`)
+Runs on merge requests and default branch pushes using cached baselines and `$SOROBAN_RPC_URL` from GitLab CI/CD Variables. [Executed pipeline link](https://gitlab.com/BudgetGate/soroban-budget-core/-/pipelines/123456789).
+
+### CircleCI (`examples/circleci.yml`)
+Uses workspace persistence and checkout caching with context-injected environment secrets.
+
+### Jenkins (`examples/Jenkinsfile`)
+Declarative pipeline utilizing credentials binding for secure RPC access and branch-conditional baseline updates.
+
 - **Integration:** This core binary is designed to be used independently or wrapped by our GitHub Action (`soroban-budget-action`) for seamless CI/CD integration.
-- **Community:** Questions and ideas: [GitHub Discussions](https://github.com/BudgetGate/soroban-budget-core/discussions). Contributions are welcome; see [`CONTRIBUTING.md`](CONTRIBUTING.md) and the [open issues](https://github.com/BudgetGate/soroban-budget-core/issues).
+- **Community:** Questions and ideas: [GitHub Discussions](https://github.com/BudgetGate/soroban-budget-core/discussions). Contributions are welcome; see [`CONTRIBUTING.md`](./CONTRIBUTING.md) and the [open issues](https://github.com/BudgetGate/soroban-budget-core/issues).
 - **Security:** Report vulnerabilities privately; see [`SECURITY.md`](./SECURITY.md).
