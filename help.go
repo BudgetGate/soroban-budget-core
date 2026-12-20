@@ -33,7 +33,7 @@ func helpGroups() []helpGroup {
 			{"fail-on-removed", ""}, {"allow-removed", "name"},
 		}},
 		{"Network", []helpFlag{{"rpc-url", "url"}, {"user-agent-suffix", "token"}, {"expect-network", "name"}, {"show-caps", ""}, {"keep-going", ""}, {"max-duration", "duration"}}},
-		{"Output", []helpFlag{{"output-json", "file"}, {"output-report-json", "file"}, {"full-table", ""}, {"show-results", ""}, {"show-state-changes", ""}, {"show-footprint", ""}}},
+		{"Output", []helpFlag{{"output-json", "file"}, {"output-report-json", "file"}, {"full-table", ""}, {"show-results", ""}, {"show-state-changes", ""}, {"show-footprint", ""}, {"dry-run", ""}}},
 		{"Execution (changes ledger state; needs --fixture)", []helpFlag{{"execute", ""}, {"execute-only", "name"}, {"execute-timeout", "duration"}, {"inclusion-fee", "stroops"}, {"max-total-fee", "stroops"}, {"explorer-url", "url"}}},
 		{"Other", []helpFlag{{"version", ""}, {"verbose", ""}}},
 	}

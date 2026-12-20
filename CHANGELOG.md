@@ -23,6 +23,7 @@ All notable changes to `soroban-budget-core`. The format follows [Keep a Changel
 - `--show-results` adds a section with the value each measured call returned; error values are marked (#172).
 - `--show-state-changes` adds a section with the ledger entries each call creates, updates and deletes, with their sizes before and after (#173).
 - `--only` and `--skip` (repeatable names or simple `*`/`?`/`[...]` patterns) with `--fixture` measure only the selected calls; filtered calls are omitted from the report and never shown as removed, a line under the report gives measured and skipped counts, and `--output-json` is refused because the snapshot would be partial. A malformed or unmatched pattern, or a selection that leaves no calls, exits `2`.
+- `--dry-run`: checks all inputs that need no simulation, reads network caps as a real run does, then prints the plan (call count, redacted RPC host, thresholds in force and output files) without simulating, submitting or writing any file; with `--execute` it reports a key that does not match a fixture transaction's source account. Exits `0` when the run could start and `2` otherwise.
 
 ### Changed
 - Every RPC response is checked once, for every method: an empty body, an HTML page, a cut-off response, a wrong `jsonrpc` version, an `id` that is not the request's, or neither `result` nor `error` exits `2` with a message naming the method and host. A simulation that lacks `transactionData`, `minResourceFee` or `latestLedger` is an error.

@@ -64,7 +64,7 @@ type options struct {
 	thresholds                                                                                              *string
 	maxDeltaPct, capWarningPct                                                                              *float64
 	failOnCapWarning, showVersion, verbose, execute, showCaps                                               *bool
-	keepGoing, showResults, showStateChanges, failOnRemoved, fullTable, showFootprint                       *bool
+	keepGoing, showResults, showStateChanges, failOnRemoved, fullTable, showFootprint, dryRun               *bool
 	executeTimeout, maxDuration                                                                             *time.Duration
 	inclusionFee, maxTotalFee                                                                               *int64
 	executeOnly, allowRemoved, only, skip                                                                   *stringList
@@ -100,6 +100,7 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	o.showCaps = fs.Bool("show-caps", false, "Print the network's protocol version, ledger and per-transaction limits, then exit. Works alone.")
 	o.verbose = fs.Bool("verbose", false, "With --version: also print the Go version, platform and commit, for bug reports.")
 	o.execute = fs.Bool("execute", false, "After measuring, submit each fixture call signed with $"+secretKeyEnv+" and exit 1 if one fails. Changes ledger state; refuses the public network.")
+	o.dryRun = fs.Bool("dry-run", false, "Check all inputs, including the key and fixture source accounts, print what would run, and exit without simulating or submitting.")
 	o.showFootprint = fs.Bool("show-footprint", false, "With --fixture: after the report, list the ledger entries each measured call reads and writes.")
 	o.executeTimeout = fs.Duration("execute-timeout", defaultExecuteTimeout, "With --execute: how long to wait for each call to be applied (default 90s, at most 5m). One call can take up to twice this.")
 	o.inclusionFee = fs.Int64("inclusion-fee", minInclusionFee, "With --execute: fee in stroops paid on top of each call's resource fee (at least 100, the network minimum).")
@@ -377,6 +378,9 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		if *maxTotalFee > 0 {
 			executor.Budget = &feeBudget{Limit: *maxTotalFee}
 		}
+	}
+	if *o.dryRun {
+		return runDryRun(ctx, o, thresholds, executor, stdin, stdout, stderr)
 	}
 
 	var baseline *Snapshot
