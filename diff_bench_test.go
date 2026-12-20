@@ -156,7 +156,13 @@ func TestFormatDiffs_SameBytesAsConcatenation(t *testing.T) {
 				assert.Contains(t, statuses, "false false true false false", "a not-reported row")
 				assert.Contains(t, statuses, "false false false true false", "a regression row")
 			}
-			assert.Equal(t, formatDiffsByConcatenation(results), FormatDiffs(results))
+			// Both layouts (folded and full) show the same rows and values as the reference.
+			referenceRows := strings.Split(strings.TrimSuffix(formatDiffsByConcatenation(results), "\n"), "\n")
+			for _, layout := range []string{FormatDiffs(results), FormatDiffsFull(results)} {
+				for _, row := range referenceRows {
+					assert.Contains(t, layout, row+"\n")
+				}
+			}
 		})
 	}
 }

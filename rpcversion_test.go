@@ -126,7 +126,7 @@ func versionRPC(t *testing.T, versionBody string) *httptest.Server {
 func TestRunFooterNamesRPCVersion(t *testing.T) {
 	dir := t.TempDir()
 	base := writeFile(t, dir, "base.json", `{"schema_version": "2.0", "functions": []}`)
-	fixture := writeFile(t, dir, "fixture.json", `[{"name": "f", "fixture_id": "t", "xdr": "AAAA"}]`)
+	fixture := writeFile(t, dir, "fixture.json", `[{"name": "f", "fixture_id": "t", "xdr": "`+validFixtureXDR(t)+`"}]`)
 
 	t.Run("reported, with a protocol mismatch", func(t *testing.T) {
 		// getnetwork.json was captured at protocol 29; the captured version info says 30.
@@ -147,11 +147,19 @@ func TestRunFooterNamesRPCVersion(t *testing.T) {
 		assert.NotContains(t, stdout.String(), "RPC server version")
 	})
 	t.Run("also shown when the run fails", func(t *testing.T) {
-		ts := versionRPC(t, string(capturedFile(t, "getversioninfo_testnet.json")))
+		// The caps lookup fails after the version was read, so the version still reaches stderr.
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, err := io.ReadAll(r.Body)
+			assert.NoError(t, err)
+			if strings.Contains(string(raw), "getVersionInfo") {
+				_, _ = w.Write(capturedFile(t, "getversioninfo_testnet.json"))
+				return
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
 		defer ts.Close()
-		bad := writeFile(t, dir, "bad.json", `[{"name": "f", "fixture_id": "t", "xdr": "AAAA"}`)
 		var stdout, stderr strings.Builder
-		code := run(context.Background(), []string{"--baseline", base, "--fixture", bad, "--rpc-url", ts.URL}, strings.NewReader(""), &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL}, strings.NewReader(""), &stdout, &stderr)
 		require.Equal(t, exitError, code)
 		assert.Empty(t, stdout.String())
 		assert.Contains(t, stderr.String(), "RPC server version 30.0.1-")

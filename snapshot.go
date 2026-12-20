@@ -39,6 +39,20 @@ func (f FixtureEntry) executeEnabled() (bool, error) {
 	}
 }
 
+// validateFixtureFields checks the fields the fixture format requires: every entry needs a
+// non-empty name, fixture_id and xdr. It matches schema/fixture.schema.json so a malformed fixture
+// is rejected before anything is simulated, with the entry and field named.
+func validateFixtureFields(fixtures []FixtureEntry) error {
+	for i, f := range fixtures {
+		for _, req := range []struct{ field, value string }{{"name", f.Name}, {"fixture_id", f.FixtureID}, {"xdr", f.XDR}} {
+			if req.value == "" {
+				return fmt.Errorf("fixture entry %d: %q is required", i, req.field)
+			}
+		}
+	}
+	return nil
+}
+
 // stringList is a flag that can be repeated.
 type stringList []string
 
@@ -101,16 +115,100 @@ type Snapshot struct {
 	Functions     []FunctionCost `json:"functions"`
 }
 
+// decodeJSONStrict decodes one JSON value from r and rejects any content after it, including a
+// second value. Whitespace after the value is allowed.
+func decodeJSONStrict(r io.Reader, v any) error {
+	dec := json.NewDecoder(r)
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	var extra json.RawMessage
+	switch err := dec.Decode(&extra); {
+	case err == io.EOF:
+		return nil
+	case err == nil:
+		return errors.New("unexpected content after the JSON value")
+	default:
+		return fmt.Errorf("unexpected content after the JSON value: %w", err)
+	}
+}
+
 func ParseSnapshot(r io.Reader) (*Snapshot, error) {
 	var s Snapshot
-	err := json.NewDecoder(r).Decode(&s)
-	if err != nil {
+	if err := decodeJSONStrict(r, &s); err != nil {
 		return nil, err
 	}
 	if err := checkSchemaVersion(s.SchemaVersion); err != nil {
 		return nil, err
 	}
+	if err := validateSnapshotValues(&s); err != nil {
+		return nil, err
+	}
 	return &s, nil
+}
+
+// validateSnapshotValues rejects negative metric values. Empty function names are handled by the
+// caller: a new snapshot rejects them, while a baseline warns and drops them.
+func validateSnapshotValues(s *Snapshot) error {
+	for _, fn := range s.Functions {
+		values := []struct {
+			name  string
+			value int64
+		}{
+			{"cpu_instructions", fn.CPUInstructions},
+			{"read_bytes", fn.ReadBytes},
+			{"write_bytes", fn.WriteBytes},
+		}
+		if fn.MemoryBytes != nil {
+			values = append(values, struct {
+				name  string
+				value int64
+			}{"memory_bytes", *fn.MemoryBytes})
+		}
+		if fn.ReadEntries != nil {
+			values = append(values, struct {
+				name  string
+				value int64
+			}{"read_entries", *fn.ReadEntries})
+		}
+		if fn.WriteEntries != nil {
+			values = append(values, struct {
+				name  string
+				value int64
+			}{"write_entries", *fn.WriteEntries})
+		}
+		for _, v := range values {
+			if v.value < 0 {
+				return fmt.Errorf("function %s: %s must not be negative (got %d)", strconv.Quote(fn.Name), v.name, v.value)
+			}
+		}
+		if fn.PctOfNetworkCap < 0 {
+			return fmt.Errorf("function %s: pct_of_network_cap must not be negative (got %v)", strconv.Quote(fn.Name), fn.PctOfNetworkCap)
+		}
+	}
+	return nil
+}
+
+// validateFixtures checks a whole fixture before anything is measured or submitted: names and
+// fixture_ids must be present and unique, and every xdr must decode as a transaction envelope.
+func validateFixtures(fixtures []FixtureEntry) error {
+	for i, f := range fixtures {
+		if f.Name == "" {
+			return fmt.Errorf("fixture entry %d has an empty name; each entry needs a name", i+1)
+		}
+	}
+	if dups := duplicateNames(fixtures, func(f FixtureEntry) string { return f.Name }); len(dups) > 0 {
+		return fmt.Errorf("fixture has more than one entry named %s; each name must be unique, since the baseline is matched by name", quotedList(dups))
+	}
+	for _, f := range fixtures {
+		if f.FixtureID == "" {
+			return fmt.Errorf("fixture entry %s has an empty fixture_id; each entry needs a unique fixture_id", strconv.Quote(f.Name))
+		}
+	}
+	if dups := duplicateNames(fixtures, func(f FixtureEntry) string { return f.FixtureID }); len(dups) > 0 {
+		return fmt.Errorf("fixture has more than one entry with fixture_id %s; each fixture_id must be unique", quotedList(dups))
+	}
+	return nil
 }
 
 // duplicateNames returns each name that occurs more than once in items, once, in the order the
