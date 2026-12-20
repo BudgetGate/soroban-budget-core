@@ -29,6 +29,7 @@
 
 ## What it is
 
+- **Troubleshooting:** See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for a list of error messages and how to fix them.
 - **Resource Tracking:** Compares CPU instructions, read/write bytes, and the number of ledger entries read and written. Memory is not compared: current Soroban RPC versions no longer report it from `simulateTransaction`.
 - **Regression Detection:** Flags a metric that rises by more than a percentage (10% by default) or by more than an absolute amount you set. Functions added to or removed from the fixture are reported too.
 - **Network Caps:** Shows how close each metric is to the network's per-transaction limit, read live from the RPC.
@@ -449,15 +450,17 @@ Output of the example above on 2026-10-27 (exit code 0; the costs had not change
 | transfer_to_contract | ReadEntries | 3 | 3 | 0 | 0.00% | 0.75% | ✅ OK |
 | transfer_to_contract | WriteEntries | 2 | 2 | 0 | 0.00% | 1.00% | ✅ OK |
 
-</details>
-
-% of Cap uses the network's per-transaction limits at protocol 29, ledger 5406471.
+% of Cap uses the network's per-transaction limits at protocol 29, ledger 5406551.
 Limits: CPUInstructions 400000000, ReadBytes 200000, WriteBytes 132096, ReadEntries 400, WriteEntries 200.
-
-Limits in force: --max-delta-pct 10%, --max-cpu-increase off, --max-read-bytes-increase off, --max-write-bytes-increase off, --max-read-entries-increase off, --max-write-entries-increase off, --cap-warning-pct 80%, --fail-on-cap-warning off.
 ```
 
 The report starts with a header that names the baseline and the new snapshot: short commit, network, measured time in UTC and function count, plus the core and protocol versions. Missing metadata says `not recorded`. The header warns when the two networks differ or the snapshots were measured more than 7 days apart. The summary line counts functions, and rows that need attention (regression, cap warning, new, removed, not reported) come first in the main table. Rows with status `✅ OK` are folded into `<details>`; `--full-table` prints them in one table for places that do not render HTML. The notes under the table (network limits, a baseline from another network, repeated names) are never folded. A row turns `❌ REGRESSION` when a metric breaks its percentage or absolute limit, and the CLI then exits `1`. When a metric rises from a baseline of `0` there is no percentage to report, so `% Change` shows `from 0`; the row is still a regression whenever the rise exceeds `--max-delta-pct` or an absolute limit. Function names are escaped in the table (`|`, line breaks, HTML, `[`, `]` and backticks), so a name from a fixture cannot add rows, links or images to a PR comment. If the baseline was measured on a different network than the new snapshot (both snapshots' `network`), every function is compared as new, with a note under the table and a warning on stderr. All statuses, including `🆕 NEW` and `🗑️ REMOVED` functions, are listed in the [report reference](https://budgetgate.github.io/docs/core/api-reference#report).
+
+</details>
+
+% of Cap uses the network's per-transaction limits at protocol 29, ledger 5406551.
+Limits: CPUInstructions 400000000, ReadBytes 200000, WriteBytes 132096, ReadEntries 400, WriteEntries 200.
+```
 
 Under the table, `Regression reasons:` names every limit a row broke, and `Cap warnings:` names the network limit that is close and how much room is left. A metric that breaks both limits shows both, for example `+375.00% > 10% (--max-delta-pct); +300 > 100 (--max-write-bytes-increase)`. The other forms are `+53.99% > 10% (--max-delta-pct)` for a percentage limit, `+500 > 100 (--max-cpu-increase)` for an absolute limit, and `rose from 0, above --max-delta-pct 10%` when the baseline was `0`. The same reasons are printed on stderr next to the exit code, so a CI log explains the failure without the report. A failed call with `--execute` is listed separately as `Failing: a fixture call failed when executed.` and is not mixed up with a cost limit. The report ends with `Limits in force:`, listing every threshold used for that run.
 
@@ -486,19 +489,16 @@ go run ./cmd/genfixture | ./budget-core --baseline empty.json --fixture - --outp
 ### Ledger footprint (`--show-footprint`)
 
 With `--fixture`, `--show-footprint` adds a section after the report listing every ledger entry each measured call touches, in fixture order, separated into `read-only` and `read-write`. Entries are shown in readable form: contracts and their storage keys, contract code hashes, accounts and trustlines. A contract's storage key comes from the contract data, so it is escaped for Markdown like a function name; a long key keeps its start and adds a SHA-256 digest of the full key, so two keys that look alike at the start are still distinguishable. The values come from the simulation's `transactionData` footprint, so they describe the state the call was simulated against. The snapshot (`--output-json`) does not record the footprint and `--new` comparisons have none, so `--show-footprint` requires `--fixture` and exits `2` otherwise.
-
 ### Statuses and ASCII mode
 
-The status column can be `✅ OK`, `❌ REGRESSION`, `⚠️ WARNING` (a rise above the warning limits but still allowed), `📉 IMPROVED` (a fall of at least `--improvement-pct`, or at least a per-metric `--min-*-decrease`), `⚠️ CAP WARNING`, `🆕 NEW`, `🗑️ REMOVED`, or `➖ NOT REPORTED`. Problems combine with ` & ` on the same row, in that order of severity: an improvement never hides a cap warning, and a regression never hides one either.
+The status column can be `✅ OK`, `❌ REGRESSION`, `⚠️ WARNING` (a rise above the warning limits but still allowed), `📉 IMPROVED` (a fall of at least `--improvement-pct`, or at least a per-metric `--min-*-decrease`), `⚠️ CAP WARNING`, `🆕 NEW`, `🗑️ REMOVED`, `➖ NOT REPORTED`, or `⚪ NOT MEASURED`. Problems combine with ` & ` on the same row, in that order of severity: an improvement never hides a cap warning, and a regression never hides one either.
 
 When a function improves and none got worse, the report suggests a command that saves the new snapshot over the baseline, so the gain is protected. The hint is text only: core never changes a file here. stderr has a closing line with the number of improved functions, and another with the number of warning rows when there are any.
 
 With `--ascii` (or `BUDGET_GATE_ASCII=1`, if the flag is not given), statuses use plain words (`OK`, `REGRESSION`, `WARNING`, `IMPROVED`, `CAP WARNING`, `NEW`, `REMOVED`, `NOT REPORTED`, `NOT MEASURED`, `RAN`, `FAILED`, `NOT RUN`), the removed-row dash is `-`, the truncation suffix is `...`, and the tables are padded so their columns line up when read as plain text. Non-ASCII text in a function name, network name or error message is written as `\uXXXX` (or `\UXXXXXXXX`), which keeps it ASCII and still distinguishable; all of stdout and stderr is ASCII in this mode when the input is ASCII. Emoji output is the default and is byte-for-byte unchanged without the flag or variable. In ASCII mode every row is in one table, as with `--full-table`, since plain text has no `<details>`; the summary line separates its counts with commas, and a function judged with `--thresholds` overrides is marked `*` instead of `†`.
-
 ### Accepting a regression for chosen functions (`accept`)
 
-`budget-core accept --baseline b.json --new n.json --only transfer --output b.json` writes a baseline where only the functions named with `--only` (repeat it for several) take their values from the new snapshot; every other function keeps its baseline values. It prints the old and new CPU, read bytes and write bytes of each accepted function on stderr. Both snapshots must be from the same network and use the same supported `schema_version`; an unknown name exits `2` and lists the close ones. Since the result mixes two measurements, `generated_at` and, when the new snapshot has one, `commit_sha` are taken from the new snapshot. Nothing is measured, so no RPC is needed.
-
+`budget-core accept --baseline b.json --new n.json --only transfer --output b.json` writes a baseline where only the functions named with `--only` (repeat it for several) take their values from the new snapshot; every other function keeps its baseline values. It prints the old and new CPU, read bytes, write bytes, read entries and write entries of each accepted function on stderr. Both snapshots must be from the same network and use the same supported `schema_version`; an unknown name exits `2` and lists the close ones. Since the result mixes two measurements, `generated_at` and, when the new snapshot has one, `commit_sha` are taken from the new snapshot. Nothing is measured, so no RPC is needed.
 ### Files core writes
 
 `--output-json` and `--output-report-json` are written atomically: core writes a temporary file next to it, flushes it to disk and renames it over the target, so an interrupted run or a full disk leaves the old file whole, and no temporary file behind. Missing folders in the path are created. The file ends with a newline, keeps the permissions of the file it replaces (a new file gets `0644` less the umask, as before), and two runs writing the same path leave one complete file. A path that is a folder, a read-only file or a disk that fills up exits `2` with a message naming the path and the cause. The tests run on Windows in the `Windows tests` workflow. With `--output-json -`, the snapshot goes to standard output and the report goes to standard error.
@@ -520,7 +520,13 @@ With `--ascii` (or `BUDGET_GATE_ASCII=1`, if the flag is not given), statuses us
 | `--cap-warning-pct` | `80` | `⚠️ CAP WARNING` when a metric is above this percentage of the network's per-transaction cap. |
 | `--fail-on-cap-warning` | off | Exit `1` when any metric has a cap warning. Without it, a warning never fails the run. Needs `--cap-warning-pct` above `0`. |
 
-### Exit Codes Reference
+### Exit Codes
+
+- `0`: Success
+- `1`: Regression or cap warning failure
+- `2`: Budget calculation failure
+
+See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for a list of error messages and how to fix them.
 
 | Code | Meaning |
 |------|---------|
@@ -546,3 +552,4 @@ stdout carries only the Markdown report, so it can be redirected or posted as-is
 - **Integration:** This core binary is designed to be used independently or wrapped by our GitHub Action (`soroban-budget-action`) for seamless CI/CD integration.
 - **Community:** Questions and ideas: [GitHub Discussions](https://github.com/BudgetGate/soroban-budget-core/discussions). Contributions are welcome; see [`CONTRIBUTING.md`](./CONTRIBUTING.md) and the [open issues](https://github.com/BudgetGate/soroban-budget-core/issues).
 - **Security:** Report vulnerabilities privately; see [`SECURITY.md`](./SECURITY.md).
+- **Troubleshooting:** See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for a list of error messages and how to fix them (exit code `2` indicates an error, see stderr for details).
