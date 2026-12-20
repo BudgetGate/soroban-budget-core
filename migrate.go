@@ -16,7 +16,7 @@ const migrateWarning = "Warning: migrated from schema 1.0 to 2.0. cpu_instructio
 
 // runMigrate upgrades a 1.0 snapshot, or a history file with a "snapshots" array, to the
 // current schema. A snapshot that is already current is copied unchanged.
-func runMigrate(args []string, _ io.Reader, stdout, stderr io.Writer) int {
+func runMigrate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	output := ""
 	var files []string
 	for i := 0; i < len(args); i++ {
@@ -53,7 +53,7 @@ func runMigrate(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	var input []byte
 	var err error
 	if path == "-" {
-		input, err = io.ReadAll(io.LimitReader(os.Stdin, maxInputBytes+1))
+		input, err = io.ReadAll(io.LimitReader(stdin, maxInputBytes+1))
 	} else {
 		input, err = os.ReadFile(path)
 	}

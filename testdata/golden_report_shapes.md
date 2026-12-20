@@ -1,12 +1,16 @@
+**Baseline:** commit not recorded, network testnet, measured 2026-10-27T14:07:42Z (3 functions)
+**New snapshot:** commit not recorded, network testnet, measured 2026-10-27T14:07:44Z (3 functions)
+**Core:** dev · protocol 29
+
+**1 regressed · 1 cap warning · 1 new · 1 removed** (4 functions)
+
 | Function | Metric | Baseline | New | Delta | % Change | % of Cap | Status |
 |----------|--------|----------|-----|-------|----------|----------|--------|
 | bump | CPUInstructions | 291573 | 449005 | 157432 | 53.99% | 0.11% | ❌ REGRESSION & ⚠️ CAP WARNING |
-| bump | ReadBytes | 0 | 0 | 0 | 0.00% | 0.00% | ✅ OK |
 | bump | WriteBytes | 80 | 380 | 300 | 375.00% | 0.29% | ❌ REGRESSION & ⚠️ CAP WARNING |
 | bump | ReadEntries | 3 | 6 | 3 | 100.00% | 1.50% | ❌ REGRESSION & ⚠️ CAP WARNING |
 | bump | WriteEntries | 1 | 4 | 3 | 300.00% | 2.00% | ❌ REGRESSION & ⚠️ CAP WARNING |
 | legacy | CPUInstructions | 291573 | 291573 | 0 | 0.00% | 0.07% | ⚠️ CAP WARNING |
-| legacy | ReadBytes | 0 | 0 | 0 | 0.00% | 0.00% | ✅ OK |
 | legacy | WriteBytes | 80 | 80 | 0 | 0.00% | 0.06% | ⚠️ CAP WARNING |
 | legacy | ReadEntries | n/a | n/a | n/a | n/a | n/a | ➖ NOT REPORTED |
 | legacy | WriteEntries | n/a | n/a | n/a | n/a | n/a | ➖ NOT REPORTED |
@@ -16,6 +20,16 @@
 | new \| \[x\] &lt;y&gt; \`z\` &amp; | ReadEntries | n/a | 6 | n/a | n/a | 1.50% | 🆕 NEW & ⚠️ CAP WARNING |
 | new \| \[x\] &lt;y&gt; \`z\` &amp; | WriteEntries | n/a | 4 | n/a | n/a | 2.00% | 🆕 NEW & ⚠️ CAP WARNING |
 | old_helper | — | n/a | n/a | n/a | n/a | n/a | 🗑️ REMOVED |
+
+<details>
+<summary>Unchanged (2 rows)</summary>
+
+| Function | Metric | Baseline | New | Delta | % Change | % of Cap | Status |
+|----------|--------|----------|-----|-------|----------|----------|--------|
+| bump | ReadBytes | 0 | 0 | 0 | 0.00% | 0.00% | ✅ OK |
+| legacy | ReadBytes | 0 | 0 | 0 | 0.00% | 0.00% | ✅ OK |
+
+</details>
 
 Regression reasons:
 - bump CPUInstructions: +53.99% > 10% (--max-delta-pct)

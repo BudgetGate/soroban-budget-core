@@ -16,7 +16,7 @@ var showSortKeys = []string{"name", "cpu_instructions", "memory_bytes", "read_by
 const showUsage = "Usage: budget-core show <snapshot.json> [--sort name|metric]"
 
 // runShow prints one snapshot as a table without any network access.
-func runShow(args []string, _ io.Reader, stdout, stderr io.Writer) int {
+func runShow(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	sortBy := "name"
 	var files []string
 	for i := 0; i < len(args); i++ {
@@ -57,7 +57,7 @@ func runShow(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	var data []byte
 	var err error
 	if path == "-" {
-		data, err = io.ReadAll(io.LimitReader(os.Stdin, maxInputBytes+1))
+		data, err = io.ReadAll(io.LimitReader(stdin, maxInputBytes+1))
 	} else {
 		data, err = os.ReadFile(path)
 	}
@@ -86,8 +86,8 @@ func runShow(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "Generated at: %s\n", notReported(s.GeneratedAt))
 	fmt.Fprintf(stdout, "Commit: %s\n", notReported(s.CommitSHA))
 	fmt.Fprintf(stdout, "Functions: %d\n\n", len(funcs))
-	stdout.Write([]byte("| Function | CPU Instructions | Memory (bytes) | Read Bytes | Write Bytes | Read Entries | Write Entries | % of Network Cap |\n"))
-	stdout.Write([]byte("|----------|------------------|----------------|------------|-------------|--------------|---------------|------------------|\n"))
+	fmt.Fprint(stdout, "| Function | CPU Instructions | Memory (bytes) | Read Bytes | Write Bytes | Read Entries | Write Entries | % of Network Cap |\n")
+	fmt.Fprint(stdout, "|----------|------------------|----------------|------------|-------------|--------------|---------------|------------------|\n")
 	for _, fn := range funcs {
 		fmt.Fprintf(stdout, "| %s | %d | %s | %d | %d | %s | %s | %s |\n",
 			escapeCell(fn.Name),

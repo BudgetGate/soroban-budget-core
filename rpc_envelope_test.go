@@ -160,7 +160,7 @@ func TestSimulateTransaction_MissingFields(t *testing.T) {
 func TestRun_BadEnvelopeExits2(t *testing.T) {
 	dir := t.TempDir()
 	base := writeFile(t, dir, "base.json", `{"schema_version": "2.0", "functions": []}`)
-	fixture := writeFile(t, dir, "fixture.json", `[{"name": "f", "fixture_id": "t", "xdr": "AAAA"}]`)
+	fixture := writeFile(t, dir, "fixture.json", `[{"name": "f", "fixture_id": "t", "xdr": "`+validFixtureXDR(t)+`"}]`)
 	for name, body := range map[string]string{
 		"empty object": `{}`, "HTML": "<html></html>", "empty": "", "cut off": `{"jsonrpc":"2.0","id":1,"resu`,
 		"wrong version": `{"jsonrpc":"1.0","id":1,"result":{}}`, "other request": `{"jsonrpc":"2.0","id":9,"result":{}}`,

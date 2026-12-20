@@ -17,7 +17,7 @@ import (
 const inspectUsage = "Usage: budget-core inspect <fixture.json>"
 
 // runInspect decodes a fixture into readable calls. It needs no network and never signs.
-func runInspect(args []string, _ io.Reader, stdout, stderr io.Writer) int {
+func runInspect(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var files []string
 	for _, a := range args {
 		switch a {
@@ -41,7 +41,7 @@ func runInspect(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	var data []byte
 	var err error
 	if path == "-" {
-		data, err = io.ReadAll(io.LimitReader(os.Stdin, maxInputBytes+1))
+		data, err = io.ReadAll(io.LimitReader(stdin, maxInputBytes+1))
 	} else {
 		data, err = os.ReadFile(path)
 	}

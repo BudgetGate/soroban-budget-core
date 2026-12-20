@@ -53,7 +53,7 @@ func TestMaxDuration(t *testing.T) {
 	t.Setenv(secretKeyEnv, kp.Seed())
 	base := writeFile(t, dir, "base.json", `{"schema_version": "2.0", "functions": []}`)
 	call := func(name string) string {
-		return `{"name": "` + name + `", "fixture_id": "t", "xdr": "` + transferEnvelope(t, kp) + `"}`
+		return `{"name": "` + name + `", "fixture_id": "t-` + name + `", "xdr": "` + transferEnvelope(t, kp) + `"}`
 	}
 	fixture := writeFile(t, dir, "fixture.json", "["+call("first")+","+call("second")+"]")
 
