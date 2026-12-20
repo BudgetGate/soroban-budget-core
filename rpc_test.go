@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -455,6 +456,22 @@ func TestParseOptionalInt(t *testing.T) {
 }
 
 // URLs can carry API keys in the userinfo, path or query; only the scheme and host are shown.
+func TestVerboseRPCLogging(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"latestLedger":100}}`))
+	}))
+	defer s.Close()
+
+	var buf bytes.Buffer
+	setRPCVerboseWriter(&buf)
+	defer setRPCVerboseWriter(io.Discard)
+
+	_, err := postJSONRPC(context.Background(), s.URL, "simulateTransaction", map[string]any{"transaction": "AAAA"})
+	require.NoError(t, err)
+	assert.Contains(t, buf.String(), "RPC simulateTransaction duration=")
+	assert.Contains(t, buf.String(), "ledger=100")
+}
+
 func TestRedactURL(t *testing.T) {
 	tests := []struct{ in, want string }{
 		{"https://soroban-testnet.stellar.org", "https://soroban-testnet.stellar.org"},

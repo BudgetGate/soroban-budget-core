@@ -61,10 +61,10 @@ func envOrDefault(key, fallback string) string {
 
 // options holds the value of every flag of one run.
 type options struct {
-	baseline, newPath, fixture, rpcURL, outputJSON, outputReportJSON, commitSHA, explorerURL, expectNetwork *string
+baseline, newPath, fixture, rpcURL, outputJSON, outputReportJSON, commitSHA, explorerURL, expectNetwork *string
 	thresholds                                                                                              *string
 	maxDeltaPct, capWarningPct                                                                              *float64
-	failOnCapWarning, showVersion, verbose, execute, showCaps                                               *bool
+failOnCapWarning, showVersion, verbose, quiet, execute, showCaps                                        *bool
 	keepGoing, showResults, showStateChanges, failOnRemoved, fullTable, showFootprint, dryRun               *bool
 	executeTimeout, maxDuration, rpcTimeout                                                                 *time.Duration
 	inclusionFee, maxTotalFee                                                                               *int64
@@ -103,8 +103,9 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	o.capWarningPct = fs.Float64("cap-warning-pct", 80.0, "Warn when a metric exceeds this percentage of its network cap. At 0, a --new run needs no network.")
 	o.failOnCapWarning = fs.Bool("fail-on-cap-warning", false, "Exit 1 when any metric has a cap warning. Needs --cap-warning-pct above 0.")
 	o.showVersion = fs.Bool("version", false, "Print the version and exit.")
-	o.showCaps = fs.Bool("show-caps", false, "Print the network's protocol version, ledger and per-transaction limits, then exit. Works alone.")
-	o.verbose = fs.Bool("verbose", false, "With --version: also print the Go version, platform and commit, for bug reports.")
+o.showCaps = fs.Bool("show-caps", false, "Print the network's protocol version, ledger and per-transaction limits, then exit. Works alone.")
+	o.verbose = fs.Bool("verbose", false, "Add one line per RPC request with method, duration and ledger.")
+	o.quiet = fs.Bool("quiet", false, "Drop progress lines and keep warnings and errors.")
 	o.execute = fs.Bool("execute", false, "After measuring, submit each fixture call signed with $"+secretKeyEnv+" and exit 1 if one fails. Changes ledger state; refuses the public network.")
 	o.dryRun = fs.Bool("dry-run", false, "Check all inputs, including the key and fixture source accounts, print what would run, and exit without simulating or submitting.")
 	o.showFootprint = fs.Bool("show-footprint", false, "With --fixture: after the report, list the ledger entries each measured call reads and writes.")
@@ -179,7 +180,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	showFootprint := o.showFootprint
 	maxIncrease := o.maxIncrease
 	ttlWarningLedgers := *o.ttlWarningLedgers
-	inclusionFee, maxTotalFee, verbose, executeOnly := o.inclusionFee, o.maxTotalFee, o.verbose, *o.executeOnly
+inclusionFee, maxTotalFee, verbose, quiet, executeOnly := o.inclusionFee, o.maxTotalFee, *o.verbose, *o.quiet, *o.executeOnly
 	rpcTimeout, rpcRetries, sortOrder, top := *o.rpcTimeout, *o.rpcRetries, *o.sortOrder, *o.top
 	allowRemoved := *o.allowRemoved
 	userAgentSuffix := *o.userAgentSuffix
@@ -188,17 +189,17 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	if *rpcURL == "" {
 		*rpcURL = envOrDefault(rpcURLEnv, defaultRPCURL)
 	}
-	if *verbose && !*showVersion {
-		fmt.Fprintln(stderr, "--verbose only works with --version.")
-		return exitError
+	if verbose && *showVersion {
+		fmt.Fprint(stdout, verboseVersion())
+		return exitOK
 	}
 	if *showVersion {
-		if *verbose {
-			fmt.Fprint(stdout, verboseVersion())
-		} else {
-			fmt.Fprintf(stdout, "budget-core %s\n", currentVersion())
-		}
+		fmt.Fprintf(stdout, "budget-core %s\n", currentVersion())
 		return exitOK
+	}
+	if quiet && verbose {
+		fmt.Fprintln(stderr, "Cannot use both --quiet and --verbose.")
+		return exitError
 	}
 
 	// Every problem with the options is collected and printed together, so fixing one does not
@@ -404,6 +405,16 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		return runDryRun(ctx, o, thresholds, executor, stdin, stdout, stderr)
 	}
 
+progressWriter := io.Discard
+	if !quiet {
+		progressWriter = stderr
+	}
+	rpcVerbose := io.Discard
+	if verbose {
+		rpcVerbose = stderr
+	}
+	setRPCVerboseWriter(rpcVerbose)
+
 	var baseline *Snapshot
 	var code int
 	if *baselinePath == "" {
@@ -491,8 +502,8 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		}
 	}
 	var caps NetworkCaps
-	if needsCaps || *expectNetwork != "" {
-		fmt.Fprintf(stderr, "Reading network caps from %s...\n", redactURL(*rpcURL))
+if needsCaps || *expectNetwork != "" {
+		fmt.Fprintf(progressWriter, "Reading network caps from %s...\n", redactURL(*rpcURL))
 		// Best effort, with its own short time limit: it never fails or slows the run.
 		if v, ok := FetchRPCVersion(ctx, *rpcURL); ok {
 			server.Version = v
@@ -524,6 +535,49 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	var footprints []Footprint
 
 	if *fixturePath != "" {
+fmt.Fprintf(progressWriter, "Simulating transactions from fixture via %s...\n", redactURL(*rpcURL))
+		var fixtureReader io.Reader
+		if *fixturePath == "-" {
+			data, err := readStandardInput("fixture", stdin, stderr)
+			if err != nil {
+				fmt.Fprintf(stderr, "Error reading fixture from standard input: %v\n", err)
+				return exitError
+			}
+			fixtureReader = bytes.NewReader(data)
+		} else {
+			fixtureFile, err := os.Open(*fixturePath)
+			if err != nil {
+				fmt.Fprintf(stderr, "Error opening fixture: %v\n", err)
+				return exitError
+			}
+			defer fixtureFile.Close()
+			fixtureReader = fixtureFile
+		}
+
+		if err := json.NewDecoder(fixtureReader).Decode(&fixtures); err != nil {
+			fmt.Fprintf(stderr, "Error decoding fixture JSON: %v\n", err)
+			return exitError
+		}
+		if dups := duplicateNames(fixtures, func(f FixtureEntry) string { return f.Name }); len(dups) > 0 {
+			fmt.Fprintf(stderr, "Fixture has more than one entry named %s; each name must be unique, since the baseline is matched by name.\n", quotedList(dups))
+			return exitError
+		}
+		totalFixtures = len(fixtures)
+		if hasFilter {
+			var err error
+			fixtures, err = filterFixtures(fixtures, only, skip)
+			if err != nil {
+				fmt.Fprintln(stderr, err)
+				return exitError
+			}
+		}
+		// Checked before anything is measured or submitted: a typo must not run the wrong calls. An
+		// "execute" value is checked even without --execute, but only --execute makes use of it.
+		skips, err := executionSkips(fixtures, executeOnly)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return exitError
+		}
 		fmt.Fprintf(stderr, "Simulating transactions from fixture via %s...\n", redactURL(*rpcURL))
 
 		if executor != nil {
@@ -591,7 +645,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 					fmt.Fprintf(stderr, "Result %s: NOT RUN: %s\n", f.Name, reason)
 					continue
 				}
-				fmt.Fprintf(stderr, "Executing %s...\n", f.Name)
+fmt.Fprintf(progressWriter, "Executing %s...\n", f.Name)
 				start := time.Now()
 				res, err := executor.Execute(execCtx, f)
 				res.SimulatedCPU = funcs[i].CPUInstructions

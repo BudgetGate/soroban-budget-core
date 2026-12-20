@@ -134,6 +134,12 @@ func hideURL(err error) error {
 // requestID is the id of every request core sends; a response must carry it back.
 const requestID = 1
 
+var rpcVerboseWriter io.Writer = io.Discard
+
+func setRPCVerboseWriter(w io.Writer) {
+	rpcVerboseWriter = w
+}
+
 // projectURL is the repository URL sent in the User-Agent, so providers can tell this tool from
 // other scripts and contact the project.
 const projectURL = "https://github.com/BudgetGate/soroban-budget-core"
@@ -177,7 +183,6 @@ func validateUserAgentSuffix(s string) error {
 	}
 	return nil
 }
-
 // httpStatusError is a non-200 response. Retry-After is kept so a 429 can wait as asked.
 type httpStatusError struct {
 	Code          int
@@ -261,7 +266,6 @@ func retryDelay(cfg rpcConfig, attempt int, err error) time.Duration {
 	}
 	return min(d, limit)
 }
-
 // postJSONRPC sends one JSON-RPC request and returns the response body. A non-200 status is an
 // error, and so is a body that does not answer this request (checkEnvelope), so every method
 // core calls gets the same check. Decoding the result, including any JSON-RPC error, is left to
@@ -269,6 +273,7 @@ func retryDelay(cfg rpcConfig, attempt int, err error) time.Duration {
 // failures are retried up to the run's --rpc-retries times (see withRPCConfig); each retry prints
 // one line to stderr.
 func postJSONRPC(ctx context.Context, rpcURL, method string, params interface{}) ([]byte, error) {
+start := time.Now()
 	cfg := rpcConfigFrom(ctx)
 	var body []byte
 	var err error
@@ -288,9 +293,21 @@ func postJSONRPC(ctx context.Context, rpcURL, method string, params interface{})
 			return nil, &unusableRPCError{fmt.Errorf("%s: %w", method, err)}
 		}
 	}
+	duration := time.Since(start)
+	}
 	if err := checkEnvelope(body); err != nil {
 		return nil, &unusableRPCError{fmt.Errorf("%s: unusable response from %s: %w", method, rpcHost(rpcURL), err)}
 	}
+	var ledger int64
+	var env struct {
+		Result struct {
+			LatestLedger int64 `json:"latestLedger"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(body, &env) == nil && env.Result.LatestLedger > 0 {
+		ledger = env.Result.LatestLedger
+	}
+	fmt.Fprintf(rpcVerboseWriter, "RPC %s duration=%s ledger=%d\n", method, duration, ledger)
 	return body, nil
 }
 
