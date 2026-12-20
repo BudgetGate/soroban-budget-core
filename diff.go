@@ -51,6 +51,13 @@ type DiffResult struct {
 	// uses them; the exit code is decided in run.
 	RemovalAllowed bool
 	RemovalFailed  bool
+	// Budget file (#121).
+	HasBudget     bool
+	BudgetCeiling int64
+	BrokenBudget  bool
+	// Rename detection by unique fixture_id (#117).
+	RenamedFrom string
+	RenamedTo   string
 }
 
 func CompareSnapshots(baseline, newSnapshot *Snapshot, thresholds Thresholds) []DiffResult {
@@ -85,7 +92,62 @@ func CompareSnapshots(baseline, newSnapshot *Snapshot, thresholds Thresholds) []
 		}
 	}
 
+	annotateRenames(baseline, newSnapshot, results)
 	return results
+}
+
+// annotateRenames matches removed and added functions that share a non-empty fixture_id
+// occurring once in each snapshot (#117). Informational only.
+func annotateRenames(baseline, newSnapshot *Snapshot, results []DiffResult) {
+	baseByFixture := make(map[string][]FunctionCost)
+	for _, fn := range baseline.Functions {
+		if fn.FixtureID != "" {
+			baseByFixture[fn.FixtureID] = append(baseByFixture[fn.FixtureID], fn)
+		}
+	}
+	newByFixture := make(map[string][]FunctionCost)
+	for _, fn := range newSnapshot.Functions {
+		if fn.FixtureID != "" {
+			newByFixture[fn.FixtureID] = append(newByFixture[fn.FixtureID], fn)
+		}
+	}
+	newNames := make(map[string]bool, len(newSnapshot.Functions))
+	for _, fn := range newSnapshot.Functions {
+		newNames[fn.Name] = true
+	}
+	baseNames := make(map[string]bool, len(baseline.Functions))
+	for _, fn := range baseline.Functions {
+		baseNames[fn.Name] = true
+	}
+
+	oldToNew := make(map[string]string)
+	newToOld := make(map[string]string)
+	for fid, newList := range newByFixture {
+		baseList := baseByFixture[fid]
+		if len(newList) != 1 || len(baseList) != 1 {
+			continue
+		}
+		oldFn := baseList[0]
+		newFn := newList[0]
+		if oldFn.Name != newFn.Name && !newNames[oldFn.Name] && !baseNames[newFn.Name] {
+			oldToNew[oldFn.Name] = newFn.Name
+			newToOld[newFn.Name] = oldFn.Name
+		}
+	}
+	if len(oldToNew) == 0 {
+		return
+	}
+	for i := range results {
+		if results[i].Removed {
+			if to, ok := oldToNew[results[i].FunctionName]; ok {
+				results[i].RenamedTo = to
+			}
+		} else if results[i].Added {
+			if from, ok := newToOld[results[i].FunctionName]; ok {
+				results[i].RenamedFrom = from
+			}
+		}
+	}
 }
 
 // addedFunction reports a function that has no baseline: its values and cap usage, never a
@@ -473,7 +535,11 @@ func diffStatusParts(res DiffResult) []statusPart {
 
 // diffStatus returns the Status cell of a result.
 func diffStatus(res DiffResult, ascii bool) string {
-	return joinStatus(ascii, diffStatusParts(res)...)
+	s := joinStatus(ascii, diffStatusParts(res)...)
+	if res.BrokenBudget {
+		s += fmt.Sprintf(" (over budget: %d)", res.BudgetCeiling)
+	}
+	return s
 }
 
 // unchanged reports whether a row needs no attention: it is folded away in the report.
@@ -763,5 +829,142 @@ func formatDiffs(results []DiffResult, full, ascii bool) string {
 	if slices.ContainsFunc(results, func(r DiffResult) bool { return r.Override }) {
 		fmt.Fprintf(&markdown, "\n%s Judged with per-function thresholds from --thresholds.\n", overrideMark.render(ascii))
 	}
+	writeRenameNotes(&markdown, results, ascii)
 	return markdown.String()
+}
+
+func writeRenameNotes(b *strings.Builder, results []DiffResult, ascii bool) {
+	seen := make(map[string]bool)
+	var pairs [][2]string
+	for _, r := range results {
+		if r.RenamedFrom != "" && !seen[r.FunctionName] {
+			seen[r.FunctionName] = true
+			pairs = append(pairs, [2]string{r.RenamedFrom, r.FunctionName})
+		}
+	}
+	if len(pairs) == 0 {
+		return
+	}
+	b.WriteString("\n### Possible renames (matched by fixture_id)\n\n")
+	for _, p := range pairs {
+		fmt.Fprintf(b, "- `%s` -> `%s` (looks like a rename from `%s`; side-by-side values shown in table)\n",
+			tableCell(p[0], ascii), tableCell(p[1], ascii), tableCell(p[0], ascii))
+	}
+}
+
+// formatGroupedInt formats an integer with comma thousands separators (e.g. 291,573).
+func formatGroupedInt(n int64) string {
+	neg := n < 0
+	if neg {
+		n = -n
+	}
+	s := strconv.FormatInt(n, 10)
+	if len(s) <= 3 {
+		if neg {
+			return "-" + s
+		}
+		return s
+	}
+	var out []byte
+	for i, c := range s {
+		if i > 0 && (len(s)-i)%3 == 0 {
+			out = append(out, ',')
+		}
+		out = append(out, byte(c))
+	}
+	if neg {
+		return "-" + string(out)
+	}
+	return string(out)
+}
+
+// displayWidth returns terminal display width, accounting for wide/emoji runes.
+func displayWidth(s string) int {
+	w := 0
+	for _, r := range s {
+		if r == '\ufe0f' || r == '\ufe0e' {
+			continue
+		}
+		if (r >= 0x1100 && r <= 0x115f) ||
+			(r >= 0x2e80 && r <= 0xa4cf) ||
+			(r >= 0xac00 && r <= 0xd7a3) ||
+			(r >= 0xf900 && r <= 0xfaff) ||
+			(r >= 0xfe10 && r <= 0xfe6f) ||
+			(r >= 0xff00 && r <= 0xff60) ||
+			(r >= 0x1f300 && r <= 0x1faff) ||
+			r == '⚠' || r == '✅' || r == '❌' || r == '➖' {
+			w += 2
+		} else {
+			w += 1
+		}
+	}
+	return w
+}
+
+// FormatTextDiffs renders an aligned plain-text terminal table with grouped numbers (#107).
+func FormatTextDiffs(results []DiffResult) string {
+	headers := []string{"Function", "Metric", "Baseline", "New", "Delta", "% Change", "% of Cap", "Status"}
+	rightAlign := []bool{false, false, true, true, true, true, true, false}
+	rows := make([][]string, 0, len(results))
+	for _, res := range results {
+		name := res.FunctionName
+		if res.Override {
+			name += "†"
+		}
+		status := diffStatus(res, false)
+		switch {
+		case res.Removed, res.Failed:
+			rows = append(rows, []string{name, "—", "n/a", "n/a", "n/a", "n/a", "n/a", status})
+		case res.Unavailable:
+			rows = append(rows, []string{name, res.Metric, "n/a", "n/a", "n/a", "n/a", "n/a", status})
+		case res.Added:
+			rows = append(rows, []string{name, res.Metric, "n/a", formatGroupedInt(res.NewValue), "n/a", "n/a", formatCapPct(res), status})
+		default:
+			rows = append(rows, []string{
+				name, res.Metric, formatGroupedInt(res.BaselineValue), formatGroupedInt(res.NewValue),
+				formatGroupedInt(res.Delta), formatChangePct(res), formatCapPct(res), status,
+			})
+		}
+	}
+
+	widths := make([]int, len(headers))
+	for i, h := range headers {
+		widths[i] = displayWidth(h)
+	}
+	for _, row := range rows {
+		for i, cell := range row {
+			if w := displayWidth(cell); w > widths[i] {
+				widths[i] = w
+			}
+		}
+	}
+
+	var b strings.Builder
+	b.WriteString(summarizeDiffs(results, false))
+	b.WriteString("\n\n")
+	writeLine := func(cells []string) {
+		for i, cell := range cells {
+			if i > 0 {
+				b.WriteString("  ")
+			}
+			pad := widths[i] - displayWidth(cell)
+			if rightAlign[i] {
+				b.WriteString(strings.Repeat(" ", pad) + cell)
+			} else {
+				b.WriteString(cell + strings.Repeat(" ", pad))
+			}
+		}
+		b.WriteString("\n")
+	}
+	writeLine(headers)
+	seps := make([]string, len(headers))
+	for i, w := range widths {
+		seps[i] = strings.Repeat("-", w)
+	}
+	writeLine(seps)
+	for _, row := range rows {
+		writeLine(row)
+	}
+	writeRenameNotes(&b, results, false)
+	return b.String()
 }

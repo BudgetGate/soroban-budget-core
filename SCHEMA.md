@@ -95,7 +95,24 @@ The fixture JSON file contains an array of inputs for simulation. Its machine-re
 
 ### Fields
 - `name`: The logical name of the function or test, written to the snapshot as `functions[].name`. Must be unique within the fixture, since the baseline is matched by it. It must not be empty; a fixture with an empty or repeated `name` is rejected with exit code `2` before anything is simulated. To measure one function with different arguments, give each call its own name.
-- `fixture_id`: A unique identifier for this fixture item. It must be a non-empty string, unique within the file; a missing, empty or repeated `fixture_id` is rejected with exit code `2`.
+- `fixture_id`: A unique identifier for this fixture item. It must be a non-empty string, unique within the file; a missing, empty or repeated `fixture_id` is rejected with exit code `2`. When a removed function and a new function share a non-empty `fixture_id` that is unique in both snapshots, `CompareSnapshots` reports the pair as a likely rename (informational only; exit code is unchanged).
+
+## Budget File (Input)
+
+The optional `--budget <file>` JSON file sets absolute per-function ceilings (and an optional `default` ceiling) for each metric:
+
+```json
+{
+  "schema_version": "1.0",
+  "default": { "cpu_instructions": 500000 },
+  "functions": {
+    "mint": { "cpu_instructions": 300000, "write_bytes": 1024 }
+  }
+}
+```
+
+- `schema_version`: Required (`"1.0"`).
+- `default` / `functions.<name>`: Optional metric ceilings (`cpu_instructions`, `read_bytes`, `write_bytes`, `read_entries`, `write_entries`, all `>= 0`). Unknown keys or negative values exit `2` naming the key. Any function over its budget exits `1` and displays its budget in the report. A budget entry for a function absent from the new snapshot prints a warning on stderr.
 - `xdr`: The base64-encoded XDR of the transaction envelope. An envelope the RPC cannot decode fails that call's simulation (exit code `2`). Names, `fixture_id` values and the JSON itself are checked before any network call, and trailing content after the JSON array (including a second JSON value) is rejected. Give either `xdr` or the plain-JSON call fields below, never both; an entry with both, or with neither, is rejected with exit code `2` and a message naming the entry.
 - `contract`, `function`, `args`, `source`: Optional plain-JSON call form, described under [Plain-JSON calls](#plain-json-calls).
 - `execute` (optional): Whether `--execute` submits this call. True (the default) submits it; false skips submission and the report shows NOT RUN. Without `--execute` the field has no effect. `true` (the default) or `false`, as a JSON boolean. With `--execute`, an entry with `"execute": false` is still measured and written to the snapshot, but its call is not submitted; the execution table shows it as `NOT RUN` with the reason (`the fixture entry sets "execute": false`). Use it for a call that cannot run twice, or that would change the state later calls depend on. Without `--execute` the field has no effect. Any other value (a string, a number, `null`) is rejected with exit code `2` and a message naming the entry, whether or not `--execute` is set. If every entry opts out, core warns on stderr that nothing was executed. The snapshot does not record the field. The command line can narrow the same set from the other side: `--execute-only <name>` (repeatable) submits only the named calls.

@@ -27,7 +27,7 @@ func helpGroups() []helpGroup {
 	return []helpGroup{
 		{"Inputs", []helpFlag{{"config", "file"}, {"baseline", "file"}, {"reference", "file"}, {"new", "file"}, {"fixture", "file|glob"}, {"sim-concurrency", "n"}, {"commit-sha", "sha"}, {"only", "pattern"}, {"skip", "pattern"}}},
 		{"Thresholds (0 disables a check)", []helpFlag{
-			{"thresholds", "file"}, {"max-delta-pct", "pct"}, {"max-reference-delta-pct", "pct"}, {"warn-delta-pct", "pct"}, {"improvement-pct", "pct"},
+			{"thresholds", "file"}, {"budget", "file"}, {"max-delta-pct", "pct"}, {"max-reference-delta-pct", "pct"}, {"warn-delta-pct", "pct"}, {"improvement-pct", "pct"},
 			{"max-cpu-increase", "n"}, {"max-read-bytes-increase", "n"}, {"max-write-bytes-increase", "n"}, {"max-read-entries-increase", "n"}, {"max-write-entries-increase", "n"},
 			{"warn-cpu-increase", "n"}, {"warn-read-bytes-increase", "n"}, {"warn-write-bytes-increase", "n"}, {"warn-read-entries-increase", "n"}, {"warn-write-entries-increase", "n"},
 			{"min-cpu-decrease", "n"}, {"min-read-bytes-decrease", "n"}, {"min-write-bytes-decrease", "n"}, {"min-read-entries-decrease", "n"}, {"min-write-entries-decrease", "n"},
@@ -36,7 +36,7 @@ func helpGroups() []helpGroup {
 			{"fail-on-removed", ""}, {"allow-removed", "name"},
 		}},
 		{"Network", []helpFlag{{"rpc-url", "url"}, {"fallback-rpc-url", "url"}, {"rpc-rps", "n"}, {"rpc-timeout", "duration"}, {"rpc-retries", "n"}, {"user-agent-suffix", "token"}, {"expect-network", "name"}, {"show-caps", ""}, {"keep-going", ""}, {"max-duration", "duration"}}},
-		{"Output", []helpFlag{{"output-json", "file"}, {"output-report-json", "file"}, {"sort", "order"}, {"top", "n"}, {"full-table", ""}, {"show-results", ""}, {"show-state-changes", ""}, {"show-footprint", ""}, {"show-entry-types", ""}, {"dry-run", ""}, {"ascii", ""}}},
+		{"Output", []helpFlag{{"output-json", "file"}, {"output-report-json", "file"}, {"format", "markdown|text"}, {"template", "file"}, {"sort", "order"}, {"top", "n"}, {"full-table", ""}, {"show-results", ""}, {"show-state-changes", ""}, {"show-footprint", ""}, {"show-entry-types", ""}, {"dry-run", ""}, {"ascii", ""}}},
 		{"Execution (changes ledger state; needs --fixture)", []helpFlag{{"execute", ""}, {"execute-only", "name"}, {"execute-timeout", "duration"}, {"inclusion-fee", "stroops"}, {"max-total-fee", "stroops"}, {"explorer-url", "url"}}},
 		{"Other", []helpFlag{{"version", ""}, {"verbose", ""}}},
 	}
