@@ -163,6 +163,11 @@ func checkEnvelope(body []byte) error {
 // postRaw sends one JSON-RPC request and returns the response body, or an error for a transport
 // problem or a status other than 200.
 func postRaw(ctx context.Context, rpcURL, method string, params interface{}) ([]byte, error) {
+	if l := rateLimiterFrom(ctx); l != nil {
+		if err := l.wait(ctx); err != nil {
+			return nil, fmt.Errorf("rate limiter stopped waiting for the next request: %w", err)
+		}
+	}
 	payload, err := json.Marshal(JSONRPCRequest{JSONRPC: "2.0", ID: requestID, Method: method, Params: params})
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request: %w", err)

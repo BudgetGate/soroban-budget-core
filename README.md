@@ -156,10 +156,52 @@ echo '{"schema_version":"2.0","functions":[]}' > empty.json
 | `--fail-on-cap-warning` | off | Exit `1` when any metric has a cap warning. Without it, a warning never fails the run. Needs `--cap-warning-pct` above `0`. |
 | `--thresholds` | off | Path to a JSON file with per-function threshold overrides (format in [`SCHEMA.md`](./SCHEMA.md#thresholds-file-input)). Unlisted keys and functions fall back to the flags. |
 | `--sim-concurrency` | `1` | With `--fixture`: measure this many fixture entries at the same time (1 to 8). Snapshot order stays fixture order. |
-| `--expect-network` | none | Exit `2` unless the RPC reports this network (`testnet`, `mainnet`, `futurenet` or a passphrase). |
+| `--expect-network` | none | Exit `2` unless the RPC reports this network (`testnet`, `mainnet`, `futurenet`, `local` or a passphrase). |
+| `--fallback-rpc-url` | none | Extra Soroban RPC URL tried in order when the main one cannot be reached (repeatable). A fallback is used only if it reports the same network passphrase, and measurement restarts from the first call so one run never mixes providers. |
+| `--rpc-rps` | `0` | Limit RPC requests per second across every method. `0` means no limit; fractions such as `0.5` (one request every 2 seconds) work. Negative, `NaN` and infinite values exit `2`. |
 | `--ttl-warning-ledgers` | `120960` | With `--fixture`: warn on stderr when a contract instance or wasm touched by the fixture expires within this many ledgers. `120960` is about seven days at 5 seconds per ledger, testnet's minimum persistent TTL; `0` disables the check. |
 
 A metric regresses if it breaks either its percentage or its absolute limit. `--expect-network testnet` exits `2` when the RPC reports another network, before any comparison.
+
+### Rate-limited RPC providers (`--rpc-rps`)
+
+Free RPC plans often allow only a few requests per second. `--rpc-rps 2` sends at most two requests per second across every RPC method (`getNetwork`, `getLedgerEntries`, `simulateTransaction` and, with `--execute`, `sendTransaction` and `getTransaction`). The first request is sent at once, the limiter respects cancellation and `--max-duration`, and `0` (the default) disables it. For example, against a provider that allows two requests per second:
+
+```bash
+./budget-core --baseline snapshot.json --fixture fixture.json \\
+  --rpc-url https://rpc.example.com/key --rpc-rps 2
+```
+
+### Fallback RPCs (`--fallback-rpc-url`)
+
+Public RPCs have outages. Give one or more extra URLs with `--fallback-rpc-url` (repeatable) and core tries them in order when the main one cannot be reached or cannot serve the network caps. A fallback is used only after core checks that its `getNetwork` reports the same network passphrase; a fallback on another network is named and skipped. When measurement is restarted on a fallback, it starts again from the first fixture call, so one run never mixes providers. A simulation error from the contract is a result and never triggers a fallback. Progress on stderr names the redacted host that was used:
+
+```bash
+./budget-core --baseline snapshot.json --fixture fixture.json \\
+  --rpc-url https://primary.example/key \\
+  --fallback-rpc-url https://backup.example/key
+```
+
+### Local networks
+
+A local `stellar/quickstart` network is a first-class choice. Its standard passphrase (`Standalone Network ; February 2017`) is recorded as network `local`, and snapshots that recorded the raw passphrase compare with new ones instead of showing every function as new. Start one and measure against it:
+
+```bash
+docker run --rm -it -p 8000:8000 --name stellar stellar/quickstart:testing --local --enable-soroban-rpc
+```
+
+The RPC answers at `http://localhost:8000/rpc`. Fund or create the fixture's source account and deploy its contract on that network, then run:
+
+```bash
+./budget-core --baseline snapshot.json --fixture fixture.json \\
+  --rpc-url http://localhost:8000/rpc --expect-network local
+```
+
+Limits on a local network can differ from testnet and mainnet: quickstart's `--limits` option chooses `testnet` limits by default, can set `default` (stella-core's very low defaults) or `unlimited`. Core reads the limits live from the network on every run, so the report's `% of Cap` always uses the local network's own limits. A local network is ephemeral: restarting the container removes its accounts and contracts, and its history cannot be compared with another network's costs.
+
+### Doctor (`budget-core doctor`)
+
+`budget-core doctor [--fixture <file>] [--rpc-url <url>]` checks a setup in one command and prints a `[PASS]` or `[FAIL]` line with advice for each check: RPC reachable, all needed methods served (`getNetwork`, `getLedgerEntries`, `simulateTransaction`), network and protocol readable, network limits readable, and, when `--fixture` is given, that each source account and contract exists on the network. One failure does not stop the remaining independent checks. URLs are always redacted, so the output is safe to paste in an issue. It exits `0` when every check passes and `2` otherwise.
 
 ### Thresholds file
 
@@ -278,7 +320,7 @@ It changes ledger state and spends fees from that account, so use it only on con
 
 ### Help
 
-`budget-core --help` (or `-h`) prints a description, three examples that work, every flag in groups (inputs, thresholds, network, output, execution), the exit codes and the environment variables, in under 80 columns and without colour. It goes to stdout and exits `0`. After a usage error core prints the error to stderr and exits `2`; a misspelt flag names the closest real one, and all problems with the options are listed in one message. The text is generated from the flag definitions, and a test fails when a flag is missing from the groups or from this README. The flags not described elsewhere in this file: `--baseline` (optional; without it every function is compared as new), `--new`, `--fixture` (give only one of `--new` or `--fixture`), `--output-json`, `--output-report-json`, `--show-caps`, `--commit-sha`, `--rpc-url`, `--version` and `--verbose` (with `--version`: Go version, platform and commit).
+`budget-core --help` (or `-h`) prints a description, three examples that work, every flag in groups (inputs, thresholds, network, output, execution), the exit codes and the environment variables, in under 80 columns and without colour. It goes to stdout and exits `0`. After a usage error core prints the error to stderr and exits `2`; a misspelt flag names the closest real one, and all problems with the options are listed in one message. The text is generated from the flag definitions, and a test fails when a flag is missing from the groups or from this README. The flags not described elsewhere in this file: `--baseline` (optional; without it every function is compared as new), `--new`, `--fixture` (give only one of `--new` or `--fixture`), `--output-json`, `--output-report-json`, `--show-caps`, `--commit-sha`, `--rpc-url`, `--fallback-rpc-url`, `--rpc-rps`, `--version` and `--verbose` (with `--version`: Go version, platform and commit).
 
 ### Troubleshooting RPC errors
 

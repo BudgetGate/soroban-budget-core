@@ -26,7 +26,7 @@ This schema represents the JSON contract output by `soroban-budget-core`. It is 
 
 ### Fields
 - `schema_version`: Required. The version of this schema the snapshot follows (see [Versions](#versions)).
-- `network`: The network the snapshot was measured on, from the RPC's `getNetwork` passphrase: `testnet`, `mainnet` or `futurenet`, or the passphrase itself for any other network.
+- `network`: The network the snapshot was measured on, from the RPC's `getNetwork` passphrase: `testnet`, `mainnet`, `futurenet` or `local` (a local quickstart network, whose passphrase is `Standalone Network ; February 2017`), or the passphrase itself for any other network. Snapshots written earlier that hold the raw local passphrase compare equal to `local`.
 - `generated_at`: When the snapshot was measured, RFC 3339 in UTC (e.g. `2026-10-26T23:21:33Z`).
 - `commit_sha`: The commit of the contract code that was measured, as passed with `--commit-sha`. Empty when not given.
 

@@ -19,6 +19,11 @@ type NetworkCaps struct {
 	Limits          map[string]int64 // by metric name, e.g. "CPUInstructions"
 }
 
+// localNetworkPassphrase is the standard passphrase of a local stellar/quickstart network. It is
+// the value the Stellar Go SDK uses for a standalone network and the official Quickstart docs
+// document for the local network mode.
+const localNetworkPassphrase = "Standalone Network ; February 2017"
+
 // networkName returns the usual name for a known network passphrase, or the passphrase itself.
 func networkName(passphrase string) string {
 	switch passphrase {
@@ -28,8 +33,19 @@ func networkName(passphrase string) string {
 		return "testnet"
 	case network.FutureNetworkPassphrase:
 		return "futurenet"
+	case localNetworkPassphrase:
+		return "local"
 	}
 	return passphrase
+}
+
+// normalizeNetworkName maps the raw local passphrase to "local", so older snapshots that recorded
+// the passphrase compare with new snapshots that record "local".
+func normalizeNetworkName(name string) string {
+	if name == localNetworkPassphrase {
+		return "local"
+	}
+	return name
 }
 
 // capSettings are the config settings that hold the per-transaction limits core compares against.
