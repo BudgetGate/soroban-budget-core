@@ -76,7 +76,7 @@ type options struct {
 	userAgentSuffix                                                                                           *string
 	simConcurrency, rpcRetries, top                                                                           *int
 	sortOrder                                                                                                 *string
-	maxIncrease, warnIncrease, minDecrease                                                                    map[string]*int64
+	maxIncrease, warnIncrease, minDecrease, ceilings                                                          map[string]*int64
 	ttlWarningLedgers                                                                                         *int64
 	fallbackRPCURLs                                                                                           *stringList
 	rpcRPS                                                                                                    *float64
@@ -174,6 +174,13 @@ func newFlagSet() (*flag.FlagSet, *options) {
 		"ReadEntries":     fs.Int64("min-read-entries-decrease", 0, "Improved when read entries fall by at least this many."),
 		"WriteEntries":    fs.Int64("min-write-entries-decrease", 0, "Improved when write entries fall by at least this many."),
 	}
+	o.ceilings = map[string]*int64{
+		"CPUInstructions": fs.Int64("ceiling-cpu", 0, "Regression when CPU instructions exceed this absolute ceiling (0 disables)."),
+		"ReadBytes":       fs.Int64("ceiling-read-bytes", 0, "Regression when read bytes exceed this absolute ceiling (0 disables)."),
+		"WriteBytes":      fs.Int64("ceiling-write-bytes", 0, "Regression when write bytes exceed this absolute ceiling (0 disables)."),
+		"ReadEntries":     fs.Int64("ceiling-read-entries", 0, "Regression when read entries exceed this absolute ceiling (0 disables)."),
+		"WriteEntries":    fs.Int64("ceiling-write-entries", 0, "Regression when write entries exceed this absolute ceiling (0 disables)."),
+	}
 	return fs, o
 }
 
@@ -267,7 +274,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	failOnCapWarning, failOnWarning, failOnStaleBaseline, showVersion, execute, showCaps := o.failOnCapWarning, o.failOnWarning, o.failOnStaleBaseline, o.showVersion, o.execute, o.showCaps
 	failOnRemoved, fullTable := o.failOnRemoved, o.fullTable
 	showFootprint := o.showFootprint
-	maxIncrease, warnIncrease, minDecrease := o.maxIncrease, o.warnIncrease, o.minDecrease
+	maxIncrease, warnIncrease, minDecrease, ceilings := o.maxIncrease, o.warnIncrease, o.minDecrease, o.ceilings
 	ttlWarningLedgers := *o.ttlWarningLedgers
 	// --ascii wins over BUDGET_GATE_ASCII; the flag is checked with Visit so an explicit
 	// --ascii=false turns the environment setting off.
@@ -314,7 +321,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	var problems []string
 	thresholds := Thresholds{
 		MaxDeltaPct: *maxDeltaPct, WarnDeltaPct: *warnDeltaPct, ImprovementPct: *improvementPct,
-		CapWarningPct: *capWarningPct, MaxIncrease: map[string]int64{}, WarnIncrease: map[string]int64{}, MinDecrease: map[string]int64{},
+		CapWarningPct: *capWarningPct, MaxIncrease: map[string]int64{}, WarnIncrease: map[string]int64{}, MinDecrease: map[string]int64{}, Ceilings: map[string]int64{},
 	}
 	// flag accepts NaN and Inf. Every comparison with NaN is false, so it would pass validation
 	// and then silently never report a regression.
@@ -336,6 +343,10 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	for metric, v := range minDecrease {
 		negative = negative || *v < 0
 		thresholds.MinDecrease[metric] = *v
+	}
+	for metric, v := range ceilings {
+		negative = negative || *v < 0
+		thresholds.Ceilings[metric] = *v
 	}
 	if negative {
 		problems = append(problems, "Thresholds must not be negative.")

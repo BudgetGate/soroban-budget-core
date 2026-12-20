@@ -154,6 +154,7 @@ echo '{"schema_version":"2.0","functions":[]}' > empty.json
 | `--warn-delta-pct` | `0` | `⚠️ WARNING` when a metric rises by more than this percentage, below `--max-delta-pct`. `0` turns it off. |
 | `--improvement-pct` | `5` | `📉 IMPROVED` when a metric falls by at least this percentage. `0` turns the percentage check off. |
 | `--max-cpu-increase` | `0` | Regression when CPU instructions rise by more than this many. |
+| `--ceiling-cpu`, `--ceiling-read-bytes`, `--ceiling-write-bytes`, `--ceiling-read-entries`, `--ceiling-write-entries` | `0` | Regression when the new value exceeds this absolute ceiling, regardless of baseline (`0` disables). |
 | `--max-read-bytes-increase` | `0` | Same for read bytes. |
 | `--max-write-bytes-increase` | `0` | Same for write bytes. |
 | `--max-read-entries-increase` | `0` | Same for read entries. |
@@ -619,6 +620,7 @@ budget-core history report history.json --since 2026-01-01
 |------|---------|--------|
 | `--max-delta-pct` | `10` | Regression when a metric rises by more than this percentage. |
 | `--max-cpu-increase` | `0` | Regression when CPU instructions rise by more than this many. |
+| `--ceiling-cpu`, `--ceiling-read-bytes`, `--ceiling-write-bytes`, `--ceiling-read-entries`, `--ceiling-write-entries` | `0` | Regression when the new value exceeds this absolute ceiling, regardless of baseline (`0` disables). |
 | `--max-read-bytes-increase` | `0` | Same for read bytes. |
 | `--max-write-bytes-increase` | `0` | Same for write bytes. |
 | `--max-read-entries-increase` | `0` | Same for read entries. |

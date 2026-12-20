@@ -18,6 +18,7 @@ type Thresholds struct {
 	MaxIncrease    map[string]int64             // per metric name: regression when it rises by more than this
 	WarnIncrease   map[string]int64             // per metric name: warning when it rises by more than this
 	MinDecrease    map[string]int64             // per metric name: improved when it falls by at least this
+	Ceilings       map[string]int64             // per metric name: regression when the new value exceeds this
 	NetworkCaps    map[string]int64             // per metric name: the network's per-transaction limit; nil when not read
 	Overrides      map[string]FunctionOverrides // per function: values that replace the global ones
 }
@@ -37,8 +38,10 @@ type DiffResult struct {
 	Improved       bool    // a fall of at least the improvement limit
 	BrokenPct      bool    // the percentage limit (MaxDeltaPct) was exceeded
 	BrokenAbsolute bool    // the metric's absolute increase limit (MaxIncrease) was exceeded
+	BrokenCeiling  bool    // the metric's absolute ceiling (Ceilings) was exceeded
 	PctLimit       float64 // the percentage limit in force for this run
 	AbsLimit       int64   // the absolute increase limit in force for this metric (0 = off)
+	CeilingLimit   int64   // the absolute ceiling in force for this metric (0 = off)
 	CapLimit       int64   // the network limit for this metric, when known
 	CapWarning     bool
 	Unavailable    bool // metric missing from the baseline or the new snapshot
@@ -172,12 +175,17 @@ func addedFunction(fn FunctionCost, thresholds Thresholds) []DiffResult {
 			continue
 		}
 		capPct, hasCap, capWarning := capUsage(v.metric, *v.value, effective)
+		ceilingLimit := effective.Ceilings[v.metric]
+		brokenCeiling := ceilingLimit > 0 && *v.value > ceilingLimit
 		results = append(results, DiffResult{
 			FunctionName:   fn.Name,
 			Metric:         v.metric,
 			NewValue:       *v.value,
 			AbsoluteCapPct: capPct,
 			HasCap:         hasCap,
+			Regression:     brokenCeiling,
+			BrokenCeiling:  brokenCeiling,
+			CeilingLimit:   ceilingLimit,
 			CapLimit:       thresholds.NetworkCaps[v.metric],
 			CapWarning:     capWarning,
 			Added:          true,
@@ -212,7 +220,9 @@ func compareMetric(funcName, metric string, baseVal, newVal int64, thresholds Th
 	brokenPct := effective.MaxDeltaPct > 0 && deltaPct > effective.MaxDeltaPct
 	absLimit := effective.MaxIncrease[metric]
 	brokenAbsolute := absLimit > 0 && delta > absLimit
-	regression := brokenPct || brokenAbsolute
+	ceilingLimit := effective.Ceilings[metric]
+	brokenCeiling := ceilingLimit > 0 && newVal > ceilingLimit
+	regression := brokenPct || brokenAbsolute || brokenCeiling
 
 	warning := false
 	if !regression && delta > 0 {
@@ -251,8 +261,10 @@ func compareMetric(funcName, metric string, baseVal, newVal int64, thresholds Th
 		Improved:       improved,
 		BrokenPct:      brokenPct,
 		BrokenAbsolute: brokenAbsolute,
+		BrokenCeiling:  brokenCeiling,
 		PctLimit:       effective.MaxDeltaPct,
 		AbsLimit:       absLimit,
+		CeilingLimit:   ceilingLimit,
 		CapLimit:       thresholds.NetworkCaps[metric],
 		CapWarning:     capWarning,
 		Override:       overridden,
@@ -354,6 +366,15 @@ var metricLimitFlag = map[string]string{
 	"WriteEntries":    "--max-write-entries-increase",
 }
 
+// metricCeilingFlag maps each metric to the flag that sets its absolute ceiling.
+var metricCeilingFlag = map[string]string{
+	"CPUInstructions": "--ceiling-cpu",
+	"ReadBytes":       "--ceiling-read-bytes",
+	"WriteBytes":      "--ceiling-write-bytes",
+	"ReadEntries":     "--ceiling-read-entries",
+	"WriteEntries":    "--ceiling-write-entries",
+}
+
 // formatCount renders an integer with thousands separators, for example 157432 as 157,432.
 func formatCount(n int64) string {
 	sign := ""
@@ -385,6 +406,10 @@ func regressionReasons(res DiffResult) []string {
 	if res.BrokenAbsolute {
 		flag := metricLimitFlag[res.Metric]
 		reasons = append(reasons, fmt.Sprintf("+%s > %s (%s)", formatCount(res.Delta), formatCount(res.AbsLimit), flag))
+	}
+	if res.BrokenCeiling {
+		flag := metricCeilingFlag[res.Metric]
+		reasons = append(reasons, fmt.Sprintf("%s > %s (%s)", formatCount(res.NewValue), formatCount(res.CeilingLimit), flag))
 	}
 	return reasons
 }
@@ -433,6 +458,11 @@ func FormatLimits(thresholds Thresholds, failOnCapWarning bool) string {
 			fmt.Fprintf(&b, ", %s %s", metricLimitFlag[metric], formatCount(limit))
 		} else {
 			fmt.Fprintf(&b, ", %s off", metricLimitFlag[metric])
+		}
+	}
+	for _, metric := range []string{"CPUInstructions", "ReadBytes", "WriteBytes", "ReadEntries", "WriteEntries"} {
+		if limit := thresholds.Ceilings[metric]; limit > 0 {
+			fmt.Fprintf(&b, ", %s %s", metricCeilingFlag[metric], formatCount(limit))
 		}
 	}
 	if thresholds.CapWarningPct > 0 {
@@ -525,10 +555,16 @@ func diffStatusParts(res DiffResult) []statusPart {
 	case res.Unavailable:
 		return []statusPart{statusNotReported}
 	case res.Added:
-		if res.CapWarning {
-			return []statusPart{statusNew, statusCapWarning}
+		var parts []statusPart
+		if res.Regression {
+			parts = append(parts, statusNew, statusRegression)
+		} else {
+			parts = append(parts, statusNew)
 		}
-		return []statusPart{statusNew}
+		if res.CapWarning {
+			parts = append(parts, statusCapWarning)
+		}
+		return parts
 	}
 	return rowStatus(res)
 }

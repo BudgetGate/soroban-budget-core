@@ -31,6 +31,7 @@ func helpGroups() []helpGroup {
 			{"max-cpu-increase", "n"}, {"max-read-bytes-increase", "n"}, {"max-write-bytes-increase", "n"}, {"max-read-entries-increase", "n"}, {"max-write-entries-increase", "n"},
 			{"warn-cpu-increase", "n"}, {"warn-read-bytes-increase", "n"}, {"warn-write-bytes-increase", "n"}, {"warn-read-entries-increase", "n"}, {"warn-write-entries-increase", "n"},
 			{"min-cpu-decrease", "n"}, {"min-read-bytes-decrease", "n"}, {"min-write-bytes-decrease", "n"}, {"min-read-entries-decrease", "n"}, {"min-write-entries-decrease", "n"},
+			{"ceiling-cpu", "n"}, {"ceiling-read-bytes", "n"}, {"ceiling-write-bytes", "n"}, {"ceiling-read-entries", "n"}, {"ceiling-write-entries", "n"},
 			{"cap-warning-pct", "pct"}, {"fail-on-cap-warning", ""}, {"fail-on-warning", ""}, {"ttl-warning-ledgers", "ledgers"},
 			{"stale-baseline-pct", "pct"}, {"fail-on-stale-baseline", ""},
 			{"fail-on-removed", ""}, {"allow-removed", "name"},
