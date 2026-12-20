@@ -1,0 +1,5 @@
+{
+  "functions": {
+    "bump": { "max_delta_pct": 400 }
+  }
+}

@@ -49,11 +49,33 @@ Snapshots written before core filled these fields have `network` `"testnet"` (ha
 
 Core writes `2.0`. Snapshots written by core before this version was introduced say `1.0` even when they already contain `2.0` fields.
 
-**Reading.** `soroban-budget-core` reads `1.0` and `2.0` snapshots, as a baseline or with `--new`. A `1.0` snapshot compares cleanly: memory is not compared, and missing entry counts are reported as unavailable. A snapshot with a missing or any other `schema_version` is rejected with an error on stderr and exit code `2`. A new snapshot (`--new`) that has two functions with the same `name` is rejected the same way. A baseline that has one (core did not check names before; a fixture that called one function twice under its name wrote such a baseline) is read with a warning on stderr, and the functions with that name are compared as new, since either entry would be a guess; the next snapshot saved as the baseline no longer has the duplicate. When the baseline and the new snapshot both name their `network` and the two differ, costs are not comparable: a warning goes to stderr, a note goes under the report, and every function is compared as new (exit `0` unless a cap warning fails the run), so a caller that saves the new snapshot as the next baseline recovers on its next run. A snapshot with an empty `generated_at` predates real metadata, so its `network` is treated as unknown and never causes this.
+**Reading.** `soroban-budget-core` reads `1.0` and `2.0` snapshots, as a baseline or with `--new`. A `1.0` snapshot compares cleanly: memory is not compared, and missing entry counts are reported as unavailable. A snapshot with a missing or any other `schema_version` is rejected with an error on stderr and exit code `2`. Trailing content after the JSON value (including a second JSON value) is rejected with exit code `2`. Every metric value must be non-negative (`cpu_instructions`, `read_bytes`, `write_bytes`, `memory_bytes` when present, `read_entries` and `write_entries` when present, and `pct_of_network_cap`); a negative value is rejected with exit code `2`. A function name must not be empty: a `--new` snapshot with one is rejected with exit code `2`, while a baseline with one is read with a warning on stderr and that function is ignored (its name would be an empty cell). A new snapshot (`--new`) that has two functions with the same `name` is rejected the same way. A baseline that has one (core did not check names before; a fixture that called one function twice under its name wrote such a baseline) is read with a warning on stderr, and the functions with that name are compared as new, since either entry would be a guess; the next snapshot saved as the baseline no longer has the duplicate. When the baseline and the new snapshot both name their `network` and the two differ, costs are not comparable: a warning goes to stderr, a note goes under the report, and every function is compared as new (exit `0` unless a cap warning fails the run), so a caller that saves the new snapshot as the next baseline recovers on its next run. A snapshot with an empty `generated_at` predates real metadata, so its `network` is treated as unknown and never causes this.
 
 **Consumers** (the Action, the dashboard, other tools) must check `schema_version` before using a snapshot and fail with a clear message on a version they do not support. Do not guess at an unknown version's fields.
 
 **Changing the schema.** Any change to a field's name, type or meaning bumps `schema_version`, updates this file, and states the impact on the Action and the dashboard in the PR description.
+
+## Thresholds File (Input)
+
+The optional `--thresholds <file>` JSON file gives per-function threshold overrides. It is an input, not a measurement, so it does not change the snapshot schema or `schema_version`.
+
+```json
+{
+  "functions": {
+    "transfer": { "max_delta_pct": 5 },
+    "batch_mint": { "max_delta_pct": 25, "max_cpu_increase": 2000000 }
+  }
+}
+```
+
+### Fields
+- `functions`: An object keyed by function name, the same `name` the snapshot compares by. A function not listed uses the command-line flags. A listed function replaces only the keys it sets; each omitted key falls back to the command-line flag. A value of `0` disables that check for the function, like a `0` flag.
+- Each function object may contain these keys, mirroring the flags:
+  - `max_delta_pct` (number, `>= 0`): regression when a metric rises by more than this percentage.
+  - `cap_warning_pct` (number, `>= 0`): cap warning when a metric exceeds this percentage of its network cap.
+  - `max_cpu_increase`, `max_read_bytes_increase`, `max_write_bytes_increase`, `max_read_entries_increase`, `max_write_entries_increase` (integer, `>= 0`): regression when that metric rises by more than this amount.
+
+The file is validated strictly. An unreadable or invalid JSON file, an unknown key at either level (for example `max_delta`), a wrong JSON type, a negative value, or a non-finite number exits `2` with a message on stderr. A function name that is in neither the baseline nor the new snapshot produces a warning on stderr and is otherwise ignored, since a function can be added or removed. Rows judged with an override are marked `†` in the report, with a line under the table saying so.
 
 ## Fixture Schema (Input)
 
@@ -70,14 +92,14 @@ The fixture JSON file contains an array of inputs for simulation. Its machine-re
 ```
 
 ### Fields
-- `name`: The logical name of the function or test, written to the snapshot as `functions[].name`. Must be unique within the fixture, since the baseline is matched by it. A fixture with a repeated `name` is rejected with exit code `2` before anything is simulated. To measure one function with different arguments, give each call its own name. The field must be a non-empty string.
-- `fixture_id`: A unique identifier for this fixture item. The field must be a non-empty string.
-- `xdr`: The base64-encoded XDR of the transaction envelope. The field must be a non-empty string.
-- `execute` (optional): Whether `--execute` submits this call. True (the default) submits it; false skips submission and the report shows NOT RUN. Without `--execute` the field has no effect. It must be a JSON boolean; any other value (a string, a number, `null`) is rejected with exit code `2` and a message naming the entry, whether or not `--execute` is set. If every entry opts out, core warns on stderr that nothing was executed. The snapshot does not record the field. The command line can narrow the same set from the other side: `--execute-only <name>` (repeatable) submits only the named calls.
+- `name`: The logical name of the function or test, written to the snapshot as `functions[].name`. Must be unique within the fixture, since the baseline is matched by it. It must not be empty; a fixture with an empty or repeated `name` is rejected with exit code `2` before anything is simulated. To measure one function with different arguments, give each call its own name.
+- `fixture_id`: A unique identifier for this fixture item. It must be a non-empty string, unique within the file; a missing, empty or repeated `fixture_id` is rejected with exit code `2`.
+- `xdr`: The base64-encoded XDR of the transaction envelope. An envelope the RPC cannot decode fails that call's simulation (exit code `2`). Names, `fixture_id` values and the JSON itself are checked before any network call, and trailing content after the JSON array (including a second JSON value) is rejected.
+- `execute` (optional): Whether `--execute` submits this call. True (the default) submits it; false skips submission and the report shows NOT RUN. Without `--execute` the field has no effect. `true` (the default) or `false`, as a JSON boolean. With `--execute`, an entry with `"execute": false` is still measured and written to the snapshot, but its call is not submitted; the execution table shows it as `NOT RUN` with the reason (`the fixture entry sets "execute": false`). Use it for a call that cannot run twice, or that would change the state later calls depend on. Without `--execute` the field has no effect. Any other value (a string, a number, `null`) is rejected with exit code `2` and a message naming the entry, whether or not `--execute` is set. If every entry opts out, core warns on stderr that nothing was executed. The snapshot does not record the field. The command line can narrow the same set from the other side: `--execute-only <name>` (repeatable) submits only the named calls.
 
 ### Rules JSON Schema cannot express
 - **Unique names.** JSON Schema cannot require that a property value is unique across array items. `budget-core` rejects a repeated `name` with exit code `2`, and `go run ./cmd/validate-fixture` checks the same rule and names the repeated entry.
-- **Duplicate `fixture_id`.** The format says each `fixture_id` identifies one item; neither the schema nor core enforces uniqueness for it, because snapshots and comparisons are matched by `name`.
+- **Unique `fixture_id`.** The same limit applies: the schema cannot require it, but `budget-core` rejects a missing, empty or repeated `fixture_id` with exit code `2` before any network call.
 
 ### Unknown fields
 Unknown fields are ignored by core (Go's JSON decoder leaves them out of `FixtureEntry`) and allowed by the schema (it does not set `additionalProperties: false`). Both accept the same fixtures, so a tool can add metadata such as a comment or source path without breaking validation. A future version that needs to reject unknown fields would be a breaking change and would publish a new schema version.
@@ -94,9 +116,62 @@ To connect the schema in VS Code, add this to `.vscode/settings.json`:
 {
   "json.schemas": [
     { "fileMatch": ["*fixture*.json"], "url": "./schema/fixture.schema.json" }
+
+### Schema versioning and address
+The schema at `schema/fixture.schema.json` has `"$id": "https://raw.githubusercontent.com/BudgetGate/soroban-budget-core/main/schema/fixture.schema.json"` and `"x-schema-version": "1.0"`. A change that stays compatible (clarifying a description, for example) updates this file in place. A breaking change (a new required field, a changed type or meaning, or rejecting unknown fields) is published as a new versioned file such as `schema/fixture-2.0.schema.json`, with its own `$id` and `x-schema-version`; the old versioned file stays available, and the unversioned `fixture.schema.json` address starts serving the current version. `SCHEMA.md` and the docs page on fixtures are updated with it.
+
+## Report Schema (Output)
+
+`--output-report-json <path>` writes the diff results as versioned JSON, for tools that would otherwise parse the Markdown table. This is a separate contract from the snapshot schema and has its own `schema_version`.
+
+```json
+{
+  "schema_version": "1.0",
+  "network": "testnet",
+  "protocol_version": 29,
+  "caps_ledger": 5406471,
+  "generated_at": "2026-12-18T12:00:00Z",
+  "rows": [
+    {
+      "function": "bump",
+      "metric": "CPUInstructions",
+      "baseline": 291573,
+      "new": 449005,
+      "delta": 157432,
+      "delta_pct": 53.99,
+      "cap_pct": 0.11225125,
+      "regression": true,
+      "cap_warning": false,
+      "unavailable": false,
+      "added": false,
+      "removed": false
+    }
   ]
 }
 ```
 
-### Schema versioning and address
-The schema at `schema/fixture.schema.json` has `"$id": "https://raw.githubusercontent.com/BudgetGate/soroban-budget-core/main/schema/fixture.schema.json"` and `"x-schema-version": "1.0"`. A change that stays compatible (clarifying a description, for example) updates this file in place. A breaking change (a new required field, a changed type or meaning, or rejecting unknown fields) is published as a new versioned file such as `schema/fixture-2.0.schema.json`, with its own `$id` and `x-schema-version`; the old versioned file stays available, and the unversioned `fixture.schema.json` address starts serving the current version. `SCHEMA.md` and the docs page on fixtures are updated with it.
+### Fields
+- `schema_version`: Required. The version of this report format (see [Report Versions](#report-versions)).
+- `network`: The network of the new snapshot, from its `network` field. May be `""` when the snapshot has no network metadata.
+- `protocol_version`: The protocol version the network caps were read at. `0` when caps were not read (for example an offline `--new` run with `--cap-warning-pct 0`).
+- `caps_ledger`: The latest ledger when the caps were read. `0` when caps were not read.
+- `generated_at`: When the report was written, RFC 3339 in UTC.
+- `rows`: One object per comparison row, in the same order as the Markdown table.
+- `rows[].function`: The function name.
+- `rows[].metric`: The metric name (`CPUInstructions`, `ReadBytes`, `WriteBytes`, `ReadEntries`, `WriteEntries`), or `""` for a removed function.
+- `rows[].baseline`, `rows[].new`, `rows[].delta`: The baseline value, new value and their difference. `null` on added, removed or unavailable rows, where there is no comparison. `null` means "not known", never `0`.
+- `rows[].delta_pct`: The percentage change. `null` when `baseline` is `0` and the value rose (the Markdown table shows `from 0`), and on added, removed or unavailable rows.
+- `rows[].cap_pct`: The new value as a percentage of its network cap. `null` when the cap was not read (`protocol_version` is then `0`).
+- `rows[].regression`, `rows[].cap_warning`, `rows[].unavailable`, `rows[].added`, `rows[].removed`: Booleans matching the row's status in the Markdown table.
+
+`--execute` results are not part of this version of the format. A run with `--execute` can exit `1` because a call failed on the network even when no row has `regression: true`.
+
+### Report Versions
+
+| Version | Changes |
+|---|---|
+| `1.0` | First version. |
+
+**Reading.** Consumers must check `schema_version` and reject any version they do not support with a clear error. Do not guess at an unknown version's fields.
+
+**Changing the report schema.** Any change to a field's name, type or meaning bumps `schema_version`, updates this file, and states the impact on the Action and the dashboard in the PR description. The snapshot schema (`2.0`) is independent of this one.

@@ -152,7 +152,7 @@ func label(path string) string {
 }
 
 func typeName(v any) string {
-	switch v.(type) {
+	switch v := v.(type) {
 	case nil:
 		return "null"
 	case bool:
@@ -160,7 +160,7 @@ func typeName(v any) string {
 	case string:
 		return "string"
 	case json.Number:
-		if strings.ContainsAny(string(v.(json.Number)), ".eE") {
+		if strings.ContainsAny(string(v), ".eE") {
 			return "number"
 		}
 		return "integer"

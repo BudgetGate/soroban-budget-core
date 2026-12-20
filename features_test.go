@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -101,7 +102,7 @@ func TestRun_ImprovedStatusAndBaselineHint(t *testing.T) {
 		before, err := os.ReadFile(base)
 		require.NoError(t, err)
 		var stdout, stderr bytes.Buffer
-		code := run([]string{"--baseline", base, "--new", improved, "--cap-warning-pct", "0"}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--new", improved, "--cap-warning-pct", "0"}, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitOK, code)
 		assert.Contains(t, stdout.String(), "IMPROVED")
 		assert.Contains(t, stdout.String(), "Update the baseline to keep the gain")
@@ -114,30 +115,30 @@ func TestRun_ImprovedStatusAndBaselineHint(t *testing.T) {
 	})
 	t.Run("boundary value 5% counts by default", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		assert.Equal(t, exitOK, run([]string{"--baseline", base, "--new", boundary, "--cap-warning-pct", "0"}, &stdout, &stderr))
+		assert.Equal(t, exitOK, run(context.Background(), []string{"--baseline", base, "--new", boundary, "--cap-warning-pct", "0"}, strings.NewReader(""), &stdout, &stderr))
 		assert.Contains(t, stdout.String(), "IMPROVED")
 	})
 	t.Run("boundary value below the percentage is OK", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		assert.Equal(t, exitOK, run([]string{"--baseline", base, "--new", small, "--cap-warning-pct", "0"}, &stdout, &stderr))
+		assert.Equal(t, exitOK, run(context.Background(), []string{"--baseline", base, "--new", small, "--cap-warning-pct", "0"}, strings.NewReader(""), &stdout, &stderr))
 		assert.NotContains(t, stdout.String(), "IMPROVED")
 		assert.NotContains(t, stderr.String(), "Improved:")
 	})
 	t.Run("improvement-pct 0 turns it off", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		assert.Equal(t, exitOK, run([]string{"--baseline", base, "--new", improved, "--cap-warning-pct", "0", "--improvement-pct", "0"}, &stdout, &stderr))
+		assert.Equal(t, exitOK, run(context.Background(), []string{"--baseline", base, "--new", improved, "--cap-warning-pct", "0", "--improvement-pct", "0"}, strings.NewReader(""), &stdout, &stderr))
 		assert.NotContains(t, stdout.String(), "IMPROVED")
 	})
 	t.Run("absolute decrease flag counts a fall below the percentage", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		assert.Equal(t, exitOK, run([]string{"--baseline", base, "--new", small, "--cap-warning-pct", "0", "--improvement-pct", "0", "--min-cpu-decrease", "40"}, &stdout, &stderr))
+		assert.Equal(t, exitOK, run(context.Background(), []string{"--baseline", base, "--new", small, "--cap-warning-pct", "0", "--improvement-pct", "0", "--min-cpu-decrease", "40"}, strings.NewReader(""), &stdout, &stderr))
 		assert.Contains(t, stdout.String(), "IMPROVED")
 		assert.Contains(t, stderr.String(), "Improved: 1 function(s).")
 	})
 	t.Run("negative improvement thresholds are rejected", func(t *testing.T) {
 		for _, flag := range []string{"--improvement-pct", "--min-cpu-decrease"} {
 			var stdout, stderr bytes.Buffer
-			assert.Equal(t, exitError, run([]string{"--baseline", base, "--new", improved, flag, "-1"}, &stdout, &stderr))
+			assert.Equal(t, exitError, run(context.Background(), []string{"--baseline", base, "--new", improved, flag, "-1"}, strings.NewReader(""), &stdout, &stderr))
 			assert.Contains(t, stderr.String(), "Thresholds must not be negative.")
 		}
 	})
@@ -229,27 +230,27 @@ func TestRun_WarningLevel(t *testing.T) {
 
 	t.Run("warning does not fail by default and reports its count on stderr", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		code := run([]string{"--baseline", base, "--new", warning, "--cap-warning-pct", "0", "--warn-delta-pct", "5"}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--new", warning, "--cap-warning-pct", "0", "--warn-delta-pct", "5"}, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitOK, code)
 		assert.Contains(t, stdout.String(), "⚠️ WARNING")
 		assert.Contains(t, stderr.String(), "Warning: 1 metric(s) rose above the warning limit.")
 	})
 	t.Run("report is unchanged when the warning level is off", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		code := run([]string{"--baseline", base, "--new", warning, "--cap-warning-pct", "0"}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--new", warning, "--cap-warning-pct", "0"}, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitOK, code)
 		assert.NotContains(t, stdout.String(), "WARNING")
 		assert.NotContains(t, stderr.String(), "warning limit")
 	})
 	t.Run("--fail-on-warning makes a warning exit 1", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		code := run([]string{"--baseline", base, "--new", warning, "--cap-warning-pct", "0", "--warn-delta-pct", "5", "--fail-on-warning"}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--new", warning, "--cap-warning-pct", "0", "--warn-delta-pct", "5", "--fail-on-warning"}, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitRegression, code)
 		assert.Contains(t, stderr.String(), "--fail-on-warning is set")
 	})
 	t.Run("regression still exits 1 without --fail-on-warning", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		code := run([]string{"--baseline", base, "--new", regression, "--cap-warning-pct", "0", "--warn-delta-pct", "5"}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--new", regression, "--cap-warning-pct", "0", "--warn-delta-pct", "5"}, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitRegression, code)
 		assert.Contains(t, stdout.String(), "❌ REGRESSION")
 		assert.NotContains(t, stdout.String(), "WARNING")
@@ -262,14 +263,14 @@ func TestRun_WarningLevel(t *testing.T) {
 		} {
 			var stdout, stderr bytes.Buffer
 			full := append([]string{"--baseline", base, "--new", warning, "--cap-warning-pct", "0"}, args...)
-			assert.Equal(t, exitError, run(full, &stdout, &stderr))
+			assert.Equal(t, exitError, run(context.Background(), full, strings.NewReader(""), &stdout, &stderr))
 			assert.Contains(t, stderr.String(), "a warning can never show")
 		}
 	})
 	t.Run("negative warning thresholds are rejected", func(t *testing.T) {
 		for _, flag := range []string{"--warn-delta-pct", "--warn-cpu-increase"} {
 			var stdout, stderr bytes.Buffer
-			assert.Equal(t, exitError, run([]string{"--baseline", base, "--new", warning, flag, "-1"}, &stdout, &stderr))
+			assert.Equal(t, exitError, run(context.Background(), []string{"--baseline", base, "--new", warning, flag, "-1"}, strings.NewReader(""), &stdout, &stderr))
 			assert.Contains(t, stderr.String(), "Thresholds must not be negative.")
 		}
 	})
@@ -322,7 +323,7 @@ func TestWarningTableMatchesReadme(t *testing.T) {
 
 // statusCell returns the Status cell of a one-row default report.
 func statusCell(res DiffResult) string {
-	markdown := FormatDiffs([]DiffResult{res})
+	markdown := FormatDiffsFull([]DiffResult{res})
 	lines := strings.Split(strings.TrimSpace(markdown), "\n")
 	last := lines[len(lines)-1]
 	parts := strings.Split(last, "|")
@@ -367,7 +368,13 @@ func TestFormatDiffsMode_ASCIIColumnsLineUp(t *testing.T) {
 		{FunctionName: "a_very_long_function_name_for_alignment", Metric: "CPUInstructions", BaselineValue: 1, NewValue: 2, Delta: 1, DeltaPct: 100, HasCap: true, Regression: true},
 	}
 	out := FormatDiffsMode(results, true)
-	lines := strings.Split(strings.TrimSpace(out), "\n")
+	// Only the table lines are padded; the summary line above the table is not.
+	var lines []string
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		if strings.HasPrefix(line, "|") {
+			lines = append(lines, line)
+		}
+	}
 	require.NotEmpty(t, lines)
 	width := len([]rune(lines[0]))
 	for _, line := range lines {
@@ -420,7 +427,7 @@ func TestRun_ASCIIFlagAndEnv(t *testing.T) {
 			t.Setenv(asciiEnv, env)
 		}
 		var stdout, stderr bytes.Buffer
-		code := run(append([]string{"--baseline", base, "--new", improved, "--cap-warning-pct", "0"}, args...), &stdout, &stderr)
+		code := run(context.Background(), append([]string{"--baseline", base, "--new", improved, "--cap-warning-pct", "0"}, args...), strings.NewReader(""), &stdout, &stderr)
 		return code, stdout.String(), stderr.String()
 	}
 
