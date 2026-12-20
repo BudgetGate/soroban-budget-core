@@ -140,3 +140,15 @@ func TestPctOfNetworkCap(t *testing.T) {
 		})
 	}
 }
+
+func FuzzParseCapEntries(f *testing.F) {
+	f.Fuzz(func(t *testing.T, data []byte) {
+		_, _, _ = parseCapEntries(data)
+	})
+}
+
+func FuzzParseNetworkInfo(f *testing.F) {
+	f.Fuzz(func(t *testing.T, data []byte) {
+		_, _, _ = parseNetworkInfo(data)
+	})
+}

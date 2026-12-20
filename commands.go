@@ -8,7 +8,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -80,45 +83,38 @@ func runValidate(args []string, stdout, stderr io.Writer) int {
 	return exitError
 }
 
+// validateSnapshotFile checks one snapshot with the parser a run uses (ParseSnapshot), then the
+// rules a run applies after parsing: function names must be present and unique. The name rules
+// are also checked when parsing fails, as long as the file is JSON, so one pass lists every
+// problem it can find.
 func validateSnapshotFile(path string) []string {
-	b, err := os.ReadFile(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return []string{err.Error()}
 	}
-	dec := json.NewDecoder(bytes.NewReader(b))
-	var s Snapshot
-	if err := dec.Decode(&s); err != nil {
-		return []string{fmt.Sprintf("invalid JSON: %v", err)}
-	}
-	// Reject trailing data, matching ParseSnapshot's single-value expectation.
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		if err == nil {
-			return []string{"invalid JSON: trailing data after snapshot object"}
-		}
-		return []string{fmt.Sprintf("invalid JSON: %v", err)}
-	}
-
 	var problems []string
-	// Same schema rule as ParseSnapshot/readSnapshot.
-	if err := checkSchemaVersion(s.SchemaVersion); err != nil {
+	var functions []FunctionCost
+	if s, err := ParseSnapshot(bytes.NewReader(data)); err != nil {
 		problems = append(problems, err.Error())
-	}
-	// Same duplicate rule as a real run.
-	if dups := duplicateNames(s.Functions, functionName); len(dups) > 0 {
-		problems = append(problems, fmt.Sprintf("duplicate function name(s): %s", quotedList(dups)))
-	}
-	// Also catch a functions field that is not an array (Decode into Snapshot would leave it empty).
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(b, &raw); err == nil {
-		if rf, ok := raw["functions"]; ok && len(bytes.TrimSpace(rf)) > 0 && bytes.TrimSpace(rf)[0] != '[' {
-			problems = append(problems, "functions must be an array")
+		var loose struct {
+			Functions []FunctionCost `json:"functions"`
 		}
+		if json.Unmarshal(data, &loose) == nil {
+			functions = loose.Functions
+		}
+	} else {
+		functions = s.Functions
+	}
+	if slices.ContainsFunc(functions, func(fn FunctionCost) bool { return fn.Name == "" }) {
+		problems = append(problems, "a function has an empty name")
+	}
+	if dups := duplicateNames(functions, functionName); len(dups) > 0 {
+		problems = append(problems, fmt.Sprintf("duplicate function name(s): %s", quotedList(dups)))
 	}
 	return problems
 }
 
-func runMerge(args []string, stdout, stderr io.Writer) int {
+func runMerge(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("merge", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	output := fs.String("output", "", "Write the merged snapshot to this file.")
@@ -140,7 +136,7 @@ func runMerge(args []string, stdout, stderr io.Writer) int {
 	}
 	var snaps []*Snapshot
 	for _, p := range paths {
-		s, code := readSnapshot("snapshot", p, stderr)
+		s, code := readSnapshot("snapshot", p, stdin, stderr)
 		if code != exitOK {
 			return code
 		}
@@ -174,7 +170,7 @@ func runMerge(args []string, stdout, stderr io.Writer) int {
 	var all []named
 	for i, s := range snaps {
 		src := paths[i]
-		base := strings.TrimSuffix(filepathBase(src), filepathExt(src))
+		base := strings.TrimSuffix(filepath.Base(src), filepath.Ext(src))
 		for _, fn := range s.Functions {
 			n := fn
 			if *prefix {
@@ -188,7 +184,7 @@ func runMerge(args []string, stdout, stderr io.Writer) int {
 	var dups []string
 	for _, n := range all {
 		if prev, ok := seen[n.fn.Name]; ok {
-			dups = append(dups, fmt.Sprintf("%s (in %s and %s)", strconvQuote(n.fn.Name), prev, n.source))
+			dups = append(dups, fmt.Sprintf("%s (in %s and %s)", strconv.Quote(n.fn.Name), prev, n.source))
 		} else {
 			seen[n.fn.Name] = n.source
 		}
@@ -248,36 +244,18 @@ func latestGeneratedAt(snaps []*Snapshot) string {
 	return latest
 }
 
-func filepathBase(p string) string {
-	// avoid importing path/filepath in this file's mental model? but fine to use strings; keep simple
-	i := strings.LastIndexAny(p, "/\\")
-	if i >= 0 {
-		return p[i+1:]
-	}
-	return p
-}
-func filepathExt(p string) string {
-	b := filepathBase(p)
-	i := strings.LastIndexByte(b, '.')
-	if i < 0 {
-		return ""
-	}
-	return b[i:]
-}
-func strconvQuote(s string) string { return fmt.Sprintf("%q", s) }
-
 type HistoryFile struct {
 	Snapshots []Snapshot `json:"snapshots"`
 }
 
-func runHistory(args []string, stdout, stderr io.Writer) int {
+func runHistory(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprintln(stderr, "Usage: budget-core history <append|report> ...")
 		return exitError
 	}
 	switch args[0] {
 	case "append":
-		return runHistoryAppend(args[1:], stdout, stderr)
+		return runHistoryAppend(args[1:], stdin, stdout, stderr)
 	case "report":
 		return runHistoryReport(args[1:], stdout, stderr)
 	default:
@@ -287,7 +265,7 @@ func runHistory(args []string, stdout, stderr io.Writer) int {
 	}
 }
 
-func runHistoryAppend(args []string, stdout, stderr io.Writer) int {
+func runHistoryAppend(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("history append", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	historyPath := fs.String("history", "", "Path to history JSON file to create or update.")
@@ -301,11 +279,11 @@ func runHistoryAppend(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "Usage: budget-core history append --history <file> <snapshot.json> [--limit N]")
 		return exitError
 	}
-	if *limit < 0 {
-		fmt.Fprintln(stderr, "--limit must not be negative.")
+	if *limit < 1 {
+		fmt.Fprintln(stderr, "--limit must be at least 1.")
 		return exitError
 	}
-	snap, code := readSnapshot("snapshot", rest[0], stderr)
+	snap, code := readSnapshot("snapshot", rest[0], stdin, stderr)
 	if code != exitOK {
 		return code
 	}
@@ -320,9 +298,7 @@ func runHistoryAppend(args []string, stdout, stderr io.Writer) int {
 		return exitError
 	}
 	h.Snapshots = append(h.Snapshots, *snap)
-	if *limit == 0 {
-		h.Snapshots = nil
-	} else if len(h.Snapshots) > *limit {
+	if len(h.Snapshots) > *limit {
 		h.Snapshots = h.Snapshots[len(h.Snapshots)-*limit:]
 	}
 	if err := writeHistoryFile(*historyPath, h); err != nil {
@@ -336,7 +312,7 @@ func runHistoryAppend(args []string, stdout, stderr io.Writer) int {
 func readHistoryFile(path string) (*HistoryFile, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		if errorsIsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			return &HistoryFile{Snapshots: []Snapshot{}}, nil
 		}
 		return nil, err
@@ -354,14 +330,15 @@ func readHistoryFile(path string) (*HistoryFile, error) {
 		if err := checkSchemaVersion(s.SchemaVersion); err != nil {
 			return nil, fmt.Errorf("snapshots[%d]: %w", i, err)
 		}
+		if err := validateSnapshotValues(&h.Snapshots[i]); err != nil {
+			return nil, fmt.Errorf("snapshots[%d]: %w", i, err)
+		}
 		if dups := duplicateNames(s.Functions, functionName); len(dups) > 0 {
 			return nil, fmt.Errorf("snapshots[%d]: duplicate function name(s): %s", i, quotedList(dups))
 		}
 	}
 	return &h, nil
 }
-
-func errorsIsNotExist(err error) bool { return errors.Is(err, os.ErrNotExist) }
 
 func writeHistoryFile(path string, h *HistoryFile) error {
 	data, err := json.MarshalIndent(h, "", "  ")
@@ -479,7 +456,7 @@ func runHistoryReport(args []string, stdout, stderr io.Writer) int {
 	if len(networks) > 1 {
 		parts := make([]string, 0, len(networks))
 		for n := range networks {
-			parts = append(parts, strconvQuote(n))
+			parts = append(parts, strconv.Quote(n))
 		}
 		sort.Strings(parts)
 		fmt.Fprintf(stderr, "history range spans multiple networks: %s; changes are not comparable\n", strings.Join(parts, ", "))
