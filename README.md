@@ -299,7 +299,7 @@ It changes ledger state and spends fees from that account, so use it only on con
 
 ### Help
 
-`budget-core --help` (or `-h`) prints a description, three examples that work, every flag in groups (inputs, thresholds, network, output, execution), the exit codes and the environment variables, in under 80 columns and without colour. It goes to stdout and exits `0`. After a usage error core prints the error to stderr and exits `2`; a misspelt flag names the closest real one, and all problems with the options are listed in one message. The text is generated from the flag definitions, and a test fails when a flag is missing from the groups or from this README. The flags not described elsewhere in this file: `--baseline` (optional; without it every function is compared as new), `--new`, `--fixture` (give only one of `--new` or `--fixture`), `--output-json`, `--output-report-json`, `--show-caps`, `--commit-sha`, `--rpc-url`, `--version` and `--verbose` (with `--version`: Go version, platform and commit).
+`budget-core --help` (or `-h`) prints a description, three examples that work, every flag in groups (inputs, thresholds, network, output, execution), the exit codes and the environment variables, in under 80 columns and without colour. It goes to stdout and exits `0`. After a usage error core prints the error to stderr and exits `2`; a misspelt flag names the closest real one, and all problems with the options are listed in one message. The text is generated from the flag definitions, and a test fails when a flag is missing from the groups or from this README. The flags not described elsewhere in this file: `--baseline` (optional; without it every function is compared as new), `--new`, `--fixture` (give only one of `--new` or `--fixture`), `--output-json`, `--output-report-json`, `--show-caps`, `--show-footprint`, `--commit-sha`, `--rpc-url`, `--version` and `--verbose` (with `--version`: Go version, platform and commit).
 
 ### Troubleshooting RPC errors
 
@@ -392,6 +392,10 @@ go run ./cmd/genfixture | ./budget-core --baseline empty.json --fixture - --outp
 ```
 
 `--output-json -` writes the snapshot JSON to standard output. The Markdown report goes to standard error in that mode, so the snapshot and the report never mix. In every other mode standard output carries only the Markdown report.
+
+### Ledger footprint (`--show-footprint`)
+
+With `--fixture`, `--show-footprint` adds a section after the report listing every ledger entry each measured call touches, in fixture order, separated into `read-only` and `read-write`. Entries are shown in readable form: contracts and their storage keys, contract code hashes, accounts and trustlines. A contract's storage key comes from the contract data, so it is escaped for Markdown like a function name; a long key keeps its start and adds a SHA-256 digest of the full key, so two keys that look alike at the start are still distinguishable. The values come from the simulation's `transactionData` footprint, so they describe the state the call was simulated against. The snapshot (`--output-json`) does not record the footprint and `--new` comparisons have none, so `--show-footprint` requires `--fixture` and exits `2` otherwise.
 
 ### Files core writes
 

@@ -64,7 +64,7 @@ type options struct {
 	thresholds                                                                                              *string
 	maxDeltaPct, capWarningPct                                                                              *float64
 	failOnCapWarning, showVersion, verbose, execute, showCaps                                               *bool
-	keepGoing, showResults, showStateChanges, failOnRemoved, fullTable                                      *bool
+	keepGoing, showResults, showStateChanges, failOnRemoved, fullTable, showFootprint                       *bool
 	executeTimeout, maxDuration                                                                             *time.Duration
 	inclusionFee, maxTotalFee                                                                               *int64
 	executeOnly, allowRemoved                                                                               *stringList
@@ -100,6 +100,7 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	o.showCaps = fs.Bool("show-caps", false, "Print the network's protocol version, ledger and per-transaction limits, then exit. Works alone.")
 	o.verbose = fs.Bool("verbose", false, "With --version: also print the Go version, platform and commit, for bug reports.")
 	o.execute = fs.Bool("execute", false, "After measuring, submit each fixture call signed with $"+secretKeyEnv+" and exit 1 if one fails. Changes ledger state; refuses the public network.")
+	o.showFootprint = fs.Bool("show-footprint", false, "With --fixture: after the report, list the ledger entries each measured call reads and writes.")
 	o.executeTimeout = fs.Duration("execute-timeout", defaultExecuteTimeout, "With --execute: how long to wait for each call to be applied (default 90s, at most 5m). One call can take up to twice this.")
 	o.inclusionFee = fs.Int64("inclusion-fee", minInclusionFee, "With --execute: fee in stroops paid on top of each call's resource fee (at least 100, the network minimum).")
 	o.maxTotalFee = fs.Int64("max-total-fee", 0, "With --execute: stop before a call that could take the run's fees above this many stroops (0 disables).")
@@ -164,6 +165,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	simConcurrency := o.simConcurrency
 	failOnCapWarning, showVersion, execute, showCaps := o.failOnCapWarning, o.showVersion, o.execute, o.showCaps
 	failOnRemoved, fullTable := o.failOnRemoved, o.fullTable
+	showFootprint := o.showFootprint
 	maxIncrease := o.maxIncrease
 	ttlWarningLedgers := *o.ttlWarningLedgers
 	inclusionFee, maxTotalFee, verbose, executeOnly := o.inclusionFee, o.maxTotalFee, o.verbose, *o.executeOnly
@@ -276,6 +278,9 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	}
 	if *execute && *fixturePath == "" {
 		problems = append(problems, "--execute needs --fixture.")
+	}
+	if *showFootprint && *fixturePath == "" {
+		problems = append(problems, "--show-footprint needs --fixture.")
 	}
 	if !*execute {
 		var orphans []string
@@ -682,6 +687,13 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		fmt.Fprint(stdout, FormatStateChanges(calls))
 	}
 	execFailed := false
+	if *showFootprint {
+		named := make([]FunctionFootprint, 0, len(calls))
+		for _, c := range calls {
+			named = append(named, FunctionFootprint{Name: c.Cost.Name, Footprint: c.Footprint})
+		}
+		fmt.Fprint(reportOut, FormatFootprints(named))
+	}
 	if executor != nil {
 		if *fullTable {
 			fmt.Fprint(reportOut, FormatExecutionsFull(newSnapshot.Network, *o.explorerURL, execResults))
