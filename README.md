@@ -276,6 +276,14 @@ The result code from the network is next to the link: `RAN: SUCCESS`, or `FAILED
 
 It changes ledger state and spends fees from that account, so use it only on contracts deployed for the run (as the Action's `examples/build-fixture.sh` does), with a throwaway testnet key. It refuses to run on the public network. Measured numbers are unaffected: every call is measured before any runs.
 
+### Commands
+
+These word commands work offline. Give the command name before any flags.
+
+- `budget-core show <snapshot.json> [--sort name|metric]` prints a snapshot's metadata and one row per function with every metric. Unknown values say `not reported`; a stored cap share of `0` from an old snapshot says `not recorded`. `--sort` takes `name` (the default, alphabetical) or a metric (`cpu_instructions`, `memory_bytes`, `read_bytes`, `write_bytes`, `read_entries`, `write_entries`, `pct_of_network_cap`), highest first, with unknown values last. Function names are escaped as in the report.
+- `budget-core migrate <snapshot.json|history.json> --output <file>` upgrades a schema `1.0` snapshot, or a history file with a `snapshots` array, to `2.0`. Missing entry counts stay `null` (unknown); nothing is estimated. It warns that old `cpu_instructions` include the RPC's simulation padding and are not comparable with `2.0` values. A snapshot already at `2.0` is copied unchanged, with a note. `--output -` writes to standard output.
+- `budget-core inspect <fixture.json>` decodes a fixture into readable calls: each entry's name, source account, contract, function, arguments and number of auth entries. Addresses, integers, symbols, strings, bytes, booleans, vectors and maps are readable. It needs no network and never signs. An entry that cannot be decoded is reported, the rest are still shown, and the exit code is `2`.
+
 ### Help
 
 `budget-core --help` (or `-h`) prints a description, three examples that work, every flag in groups (inputs, thresholds, network, output, execution), the exit codes and the environment variables, in under 80 columns and without colour. It goes to stdout and exits `0`. After a usage error core prints the error to stderr and exits `2`; a misspelt flag names the closest real one, and all problems with the options are listed in one message. The text is generated from the flag definitions, and a test fails when a flag is missing from the groups or from this README. The flags not described elsewhere in this file: `--baseline` (optional; without it every function is compared as new), `--new`, `--fixture` (give only one of `--new` or `--fixture`), `--output-json`, `--output-report-json`, `--show-caps`, `--commit-sha`, `--rpc-url`, `--version` and `--verbose` (with `--version`: Go version, platform and commit).

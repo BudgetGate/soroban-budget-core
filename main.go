@@ -139,6 +139,9 @@ type runServer struct {
 }
 
 func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, server *runServer) int {
+	if code, handled := runSubcommand(args, stdin, stdout, stderr); handled {
+		return code
+	}
 	fs, o := newFlagSet()
 	// The flag package would print its own message and usage; both are written below instead.
 	fs.SetOutput(io.Discard)
