@@ -16,6 +16,7 @@ All notable changes to `soroban-budget-core`. The format follows [Keep a Changel
 - `--stale-baseline-pct` and `--fail-on-stale-baseline`: a note, and optionally exit `1`, when a function costs much less than its baseline (#181).
 - `budget-core accept`: copy chosen functions from a new snapshot into the baseline (#179).
 - `--reference` and `--max-reference-delta-pct`: compare with an older snapshot as well, to catch slow growth (#180).
+- `--config <file>`: read options from a JSON file whose keys are flag names; `.budgetgate.json` in the current directory is used when present (#135).
 - Function names and messages in the report no longer become GitHub mentions or links: `@user`, `@org/team`, `#123`, `GH-123`, `www.` and `scheme://` text is broken up with `<span>` and shows as typed (#177).
 - The execution table shows the executed CPU, its difference from the simulation, and the memory, from the transaction's `core_metrics` events (#168).
 - `--show-footprint`: with `--fixture`, adds a section after the report listing the read-only and read-write ledger entries each measured call touches, in readable form, escaped for Markdown, with long keys shortened by a digest so they cannot collide.

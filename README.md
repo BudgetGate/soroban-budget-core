@@ -146,6 +146,7 @@ echo '{"schema_version":"2.0","functions":[]}' > empty.json
 
 | Flag | Default | Effect |
 |------|---------|--------|
+| `--config` | `.budgetgate.json` (if present) | Read options from a JSON file whose keys are flag names. A flag on the command line wins over the file. |
 | `--max-delta-pct` | `10` | Regression when a metric rises by more than this percentage. |
 | `--warn-delta-pct` | `0` | `⚠️ WARNING` when a metric rises by more than this percentage, below `--max-delta-pct`. `0` turns it off. |
 | `--improvement-pct` | `5` | `📉 IMPROVED` when a metric falls by at least this percentage. `0` turns the percentage check off. |
@@ -282,6 +283,19 @@ It prints the plan to stdout: the redacted RPC host and network, the number and 
 |------|---------|--------|
 | `--rpc-timeout` | `30s` | Time limit for one RPC request, including reading the response. Must be above `0`. All requests in a run share one HTTP client, so connections stay open and are reused. |
 | `--rpc-retries` | `0` | Retry a read-only RPC request this many times after a network error from `client.Do` or HTTP `429`, `502`, `503` or `504`. Must not be negative. Waits grow exponentially from `1s` (capped at `30s`); a `429` with `Retry-After` waits as asked, up to `30s`. `sendTransaction` with `--execute` is never retried: a lost response does not mean the transaction was not accepted. Other HTTP statuses, JSON-RPC errors, simulation errors, decode errors and cancelled contexts are not retried. Each retry prints one line to stderr with the method, attempt and reason, never the full URL. `0` keeps one attempt per request. |
+
+Config file example (`.budgetgate.json`):
+
+```json
+{
+  "baseline": "baseline.json",
+  "fixture": "fixture.json",
+  "max-delta-pct": 5,
+  "cap-warning-pct": 80
+}
+```
+
+Precedence is flag, then config file, then default. An unknown key or a wrong value type exits `2` and names the key. The secret key is never read from the config file; if `rpc-url` in the file contains credentials, core warns and suggests `SOROBAN_RPC_URL`. When `.budgetgate.json` is picked up without `--config`, stderr says `Using config file .budgetgate.json`. Paths in the file are read relative to the current directory. A pull request can edit this file and loosen its own limits, so a CI check of pull requests should pass `--config` with a copy taken from the base branch.
 
 ### Executing the calls (`--execute`)
 

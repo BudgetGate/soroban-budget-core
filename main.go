@@ -63,7 +63,7 @@ func envOrDefault(key, fallback string) string {
 // options holds the value of every flag of one run.
 type options struct {
 	baseline, newPath, fixture, rpcURL, outputJSON, outputReportJSON, commitSHA, explorerURL, expectNetwork *string
-	reference                                                                                               *string
+	configPath, reference                                                                                   *string
 	maxReferenceDeltaPct                                                                                    *float64
 	thresholds                                                                                              *string
 	maxDeltaPct, warnDeltaPct, improvementPct, capWarningPct, staleBaselinePct                              *float64
@@ -79,10 +79,14 @@ type options struct {
 	ttlWarningLedgers                                                                                       *int64
 }
 
+// defaultConfigFile is read from the current directory when --config is not given.
+const defaultConfigFile = ".budgetgate.json"
+
 // newFlagSet defines every flag. The usage text of each flag is what --help prints (see help.go).
 func newFlagSet() (*flag.FlagSet, *options) {
 	fs := flag.NewFlagSet("budget-core", flag.ContinueOnError)
 	o := &options{}
+	o.configPath = fs.String("config", "", "Path to a JSON config file whose keys are flag names. Without it, "+defaultConfigFile+" in the current directory is used when present.")
 	o.baseline = fs.String("baseline", "", "Path to baseline snapshot JSON (optional: without it, every function is compared as new).")
 	o.reference = fs.String("reference", "", "Path to an older snapshot: adds a section with the change since it, to catch slow growth.")
 	o.newPath = fs.String("new", "", "Path to new snapshot JSON. Not needed with --fixture.")
@@ -197,6 +201,21 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		fmt.Fprintln(stderr, parseErrorMessage(fs, err))
 		fmt.Fprintln(stderr, shortUsage)
 		return exitError
+	}
+	// A config file sets the flags that were not given; it is read before any value is used.
+	if !*o.showVersion {
+		configSrc, hasConfig, err := resolveConfigPath(fs, *o.configPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "%s.\n", upperFirst(err.Error()))
+			fmt.Fprintln(stderr, shortUsage)
+			return exitError
+		}
+		if hasConfig {
+			if err := applyConfig(fs, configSrc, stderr); err != nil {
+				fmt.Fprintf(stderr, "%s.\n", upperFirst(err.Error()))
+				return exitError
+			}
+		}
 	}
 	baselinePath, newPath, fixturePath, rpcURL := o.baseline, o.newPath, o.fixture, o.rpcURL
 	outputJSON, outputReportJSON, commitSHA, expectNetwork, thresholdsPath := o.outputJSON, o.outputReportJSON, o.commitSHA, o.expectNetwork, o.thresholds

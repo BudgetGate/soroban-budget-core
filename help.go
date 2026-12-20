@@ -25,7 +25,7 @@ type helpGroup struct {
 // newFlagSet is missing here, or listed here but not defined.
 func helpGroups() []helpGroup {
 	return []helpGroup{
-		{"Inputs", []helpFlag{{"baseline", "file"}, {"reference", "file"}, {"new", "file"}, {"fixture", "file"}, {"sim-concurrency", "n"}, {"commit-sha", "sha"}, {"only", "pattern"}, {"skip", "pattern"}}},
+		{"Inputs", []helpFlag{{"config", "file"}, {"baseline", "file"}, {"reference", "file"}, {"new", "file"}, {"fixture", "file"}, {"sim-concurrency", "n"}, {"commit-sha", "sha"}, {"only", "pattern"}, {"skip", "pattern"}}},
 		{"Thresholds (0 disables a check)", []helpFlag{
 			{"thresholds", "file"}, {"max-delta-pct", "pct"}, {"max-reference-delta-pct", "pct"}, {"warn-delta-pct", "pct"}, {"improvement-pct", "pct"},
 			{"max-cpu-increase", "n"}, {"max-read-bytes-increase", "n"}, {"max-write-bytes-increase", "n"}, {"max-read-entries-increase", "n"}, {"max-write-entries-increase", "n"},
@@ -73,7 +73,13 @@ const helpEnv = `Environment:
   BUDGET_GATE_AUTH_KEYS   Secret keys of other accounts whose approval a call
                           needs with --execute, separated by commas or spaces.
                           Never printed.
-  BUDGET_GATE_ASCII       Set to 1 to turn on --ascii; the flag wins when given.`
+  BUDGET_GATE_ASCII       Set to 1 to turn on --ascii; the flag wins when given.
+
+Config file:
+  --config reads JSON whose keys are flag names (for example "max-delta-pct").
+  When --config is not given, .budgetgate.json in the current directory is used
+  if it exists. Precedence: flag > config file > default. The secret key is
+  never read from the config file.`
 
 // writeHelp prints the help text: description, examples, grouped flags, exit codes, environment.
 // Each flag's description comes from the flag itself, so the text cannot drift from the code.
