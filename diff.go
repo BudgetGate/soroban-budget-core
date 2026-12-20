@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strconv"
 	"fmt"
 	"slices"
 	"strconv"
@@ -50,6 +51,38 @@ type DiffResult struct {
 	// uses them; the exit code is decided in run.
 	RemovalAllowed bool
 	RemovalFailed  bool
+}
+
+type FixtureIDChange struct {
+	FunctionName string
+	BaselineID   string
+	NewID        string
+}
+
+func DetectFixtureIDChanges(baseline, newSnapshot *Snapshot) []FixtureIDChange {
+	var changes []FixtureIDChange
+	baselineMap := make(map[string]string)
+	for _, fn := range baseline.Functions {
+		if fn.FixtureID != "" {
+			baselineMap[fn.Name] = fn.FixtureID
+		}
+	}
+	seen := make(map[string]bool)
+	for _, newFn := range newSnapshot.Functions {
+		if newFn.FixtureID == "" {
+			continue
+		}
+		baseID, exists := baselineMap[newFn.Name]
+		if exists && baseID != newFn.FixtureID && !seen[newFn.Name] {
+			seen[newFn.Name] = true
+			changes = append(changes, FixtureIDChange{
+				FunctionName: newFn.Name,
+				BaselineID:   baseID,
+				NewID:        newFn.FixtureID,
+			})
+		}
+	}
+	return changes
 }
 
 func CompareSnapshots(baseline, newSnapshot *Snapshot, thresholds Thresholds) []DiffResult {
@@ -401,35 +434,16 @@ var (
 	summarySeparator     = statusPart{" · ", ", "}
 )
 
-// joinStatus joins status parts with " & ", in the order given.
-func joinStatus(ascii bool, parts ...statusPart) string {
-	rendered := make([]string, len(parts))
-	for i, p := range parts {
-		rendered[i] = p.render(ascii)
-	}
-	return strings.Join(rendered, " & ")
+func FormatDiffs(results []DiffResult) string {
+	return FormatDiffsWithFixtureChanges(results, nil)
 }
 
-// rowStatus returns the status parts for a compared row. A regression wins over a warning, and a
-// warning wins over an improvement; a cap warning is always appended when present.
-func rowStatus(res DiffResult) []statusPart {
-	var parts []statusPart
-	switch {
-	case res.Regression:
-		parts = append(parts, statusRegression)
-	case res.Warning:
-		parts = append(parts, statusWarning)
-	case res.Improved:
-		parts = append(parts, statusImproved)
-	}
-	if res.CapWarning {
-		parts = append(parts, statusCapWarning)
-	}
-	if len(parts) == 0 {
-		parts = append(parts, statusOK)
-	}
-	return parts
-}
+func FormatDiffsWithFixtureChanges(results []DiffResult, fixtureChanges []FixtureIDChange) string {
+	// A strings.Builder appends in place; adding to a string in a loop copied the whole report for
+	// every row, which is quadratic in the number of functions.
+	var markdown strings.Builder
+	markdown.WriteString(diffTableHeader)
+	markdown.WriteString(diffTableDivider)
 
 // diffStatusParts returns the parts of the Status cell of a result.
 func diffStatusParts(res DiffResult) []statusPart {
@@ -746,6 +760,15 @@ func formatDiffs(results []DiffResult, full, ascii bool) string {
 	}
 	if slices.ContainsFunc(results, func(r DiffResult) bool { return r.Override }) {
 		fmt.Fprintf(&markdown, "\n%s Judged with per-function thresholds from --thresholds.\n", overrideMark.render(ascii))
+	}
+if len(fixtureChanges) > 0 {
+		markdown.WriteString("\n> **Note:** Affected functions with changed `fixture_id`: ")
+		var parts []string
+		for _, fc := range fixtureChanges {
+			parts = append(parts, fmt.Sprintf("%s (baseline %s, new %s)", escapeCell(fc.FunctionName), strconv.Quote(fc.BaselineID), strconv.Quote(fc.NewID)))
+		}
+		markdown.WriteString(strings.Join(parts, ", "))
+		markdown.WriteString(". Check that the new call is the intended one, then update the baseline.\n")
 	}
 	return markdown.String()
 }

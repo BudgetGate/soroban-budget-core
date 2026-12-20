@@ -34,3 +34,5 @@ curl -sS -X POST https://soroban-testnet.stellar.org \
   -H 'Content-Type: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"simulateTransaction","params":{"transaction":"<xdr>"}}'
 ```
+
+| `snapshot_testnet.json` | Real snapshot, schema 2.0/2.1, with `pct_of_network_cap` |

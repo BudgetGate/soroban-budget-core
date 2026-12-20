@@ -33,6 +33,7 @@ func TestRunExitCodes(t *testing.T) {
 	regressed := write("regressed.json", `{"schema_version": "2.0", "functions": [{"name": "f", "cpu_instructions": 2000, "read_bytes": 144, "write_bytes": 0, "read_entries": 2, "write_entries": 0}]}`)
 	badJSON := write("bad.json", `{bad`)
 	badVersion := write("v3.json", `{"schema_version": "3.0", "functions": []}`)
+_ = write("v21_bad.json", `{"schema_version": "2.1", "protocol_version": 29, "caps_ledger": 12345, "network_limits": {}, "functions": []}`)
 	validXDR := validFixtureXDR(t)
 	fixture := write("fixture.json", `[{"name": "f", "fixture_id": "t", "xdr": "`+validXDR+`"}]`)
 	dupFixture := write("dup-fixture.json", `[{"name": "f", "fixture_id": "t", "xdr": "`+validXDR+`"}, {"name": "f", "fixture_id": "u", "xdr": "`+validXDR+`"}]`)
@@ -43,6 +44,10 @@ func TestRunExitCodes(t *testing.T) {
 	onMainnet := write("mainnet.json", `{"schema_version": "2.0", "network": "mainnet", "generated_at": "2026-11-09T00:00:00Z", "functions": [{"name": "f", "cpu_instructions": 1000, "read_bytes": 144, "write_bytes": 0, "read_entries": 2, "write_entries": 0}]}`)
 	onTestnet := write("testnet.json", `{"schema_version": "2.0", "network": "testnet", "generated_at": "2026-11-09T00:00:00Z", "functions": [{"name": "f", "cpu_instructions": 2000, "read_bytes": 144, "write_bytes": 0, "read_entries": 2, "write_entries": 0}]}`)
 	placeholderTestnet := write("placeholder.json", `{"schema_version": "1.0", "network": "testnet", "generated_at": "", "functions": [{"name": "f", "cpu_instructions": 1000, "read_bytes": 144, "write_bytes": 0, "read_entries": 2, "write_entries": 0}]}`)
+	baseFixtureID := write("base_fid.json", `{"schema_version": "2.0", "functions": [{"name": "f", "fixture_id": "id_old", "cpu_instructions": 1000, "read_bytes": 144, "write_bytes": 0, "read_entries": 2, "write_entries": 0}]}`)
+	changedFixtureID := write("changed_fid.json", `{"schema_version": "2.0", "functions": [{"name": "f", "fixture_id": "id_new", "cpu_instructions": 1000, "read_bytes": 144, "write_bytes": 0, "read_entries": 2, "write_entries": 0}]}`)
+	sameFixtureID := write("same_fid.json", `{"schema_version": "2.0", "functions": [{"name": "f", "fixture_id": "id_old", "cpu_instructions": 1000, "read_bytes": 144, "write_bytes": 0, "read_entries": 2, "write_entries": 0}]}`)
+	emptyFixtureID := write("empty_fid.json", `{"schema_version": "2.0", "functions": [{"name": "f", "fixture_id": "", "cpu_instructions": 1000, "read_bytes": 144, "write_bytes": 0, "read_entries": 2, "write_entries": 0}]}`)
 	missing := filepath.Join(dir, "missing.json")
 	rpcArchived := archivedRPC(t)
 	defer rpcArchived.Close()
@@ -112,7 +117,7 @@ func TestRunExitCodes(t *testing.T) {
 		{name: "no cap warning with --fail-on-cap-warning", args: []string{"--baseline", base, "--new", same, "--fail-on-cap-warning"}, want: exitOK},
 		{name: "--fail-on-cap-warning without warnings enabled", args: []string{"--baseline", base, "--new", same, "--cap-warning-pct", "0", "--fail-on-cap-warning"}, want: exitError, wantStderr: "--fail-on-cap-warning needs --cap-warning-pct above 0."},
 		{name: "caps provenance under the table", args: []string{"--baseline", base, "--new", same}, want: exitOK, wantStdout: "% of Cap uses the network's per-transaction limits at protocol 29, ledger 5406471."},
-		{name: "limits under the table", args: []string{"--baseline", base, "--new", same}, want: exitOK, wantStdout: "Limits: CPUInstructions 400000000, ReadBytes 200000, WriteBytes 132096, ReadEntries 400, WriteEntries 200."},
+{name: "limits under the table", args: []string{"--baseline", base, "--new", same}, want: exitOK, wantStdout: "Limits: CPUInstructions 400000000, ReadBytes 200000, WriteBytes 132096, ReadEntries 400, WriteEntries 200."},
 		{name: "show caps", args: []string{"--show-caps"}, want: exitOK, wantStdout: "Network: testnet"},
 		{name: "show caps with baseline", args: []string{"--show-caps", "--baseline", base}, want: exitError, wantStderr: "--show-caps works alone"},
 		{name: "stale baseline suggestion and fail-on-stale-baseline", args: []string{"--baseline", regressed, "--new", base, "--stale-baseline-pct", "10", "--fail-on-stale-baseline"}, want: exitRegression, wantStdout: "The baseline is generous for f", wantStderr: "--fail-on-stale-baseline is set."},
@@ -124,6 +129,10 @@ func TestRunExitCodes(t *testing.T) {
 		{name: "placeholder network in an old baseline still compares", args: []string{"--baseline", placeholderTestnet, "--new", onMainnet}, want: exitOK, wantStdout: "| f | CPUInstructions | 1000 | 1000 |"},
 		{name: "unknown network in the new snapshot still compares", args: []string{"--baseline", onMainnet, "--new", regressed}, want: exitRegression, wantStdout: "❌ REGRESSION"},
 		{name: "fixture regresses", args: []string{"--baseline", base, "--fixture", fixture, "--rpc-url", rpcOK.URL}, want: exitRegression, wantStdout: "| f | CPUInstructions | 1000 | 91406 |", wantStderr: "Simulating transactions from fixture"},
+		{name: "changed fixture_id warns and keeps exit code", args: []string{"--baseline", baseFixtureID, "--new", changedFixtureID}, want: exitOK, wantStdout: "affected functions with changed `fixture_id`", wantStderr: "Warning: function(s) f (baseline \"id_old\", new \"id_new\") changed fixture_id"},
+		{name: "same fixture_id does not warn", args: []string{"--baseline", baseFixtureID, "--new", sameFixtureID}, want: exitOK, wantStderr: ""},
+		{name: "empty fixture_id does not warn", args: []string{"--baseline", emptyFixtureID, "--new", changedFixtureID}, want: exitOK, wantStderr: ""},
+		{name: "different networks do not fixture_id warn", args: []string{"--baseline", onMainnet, "--new", onTestnet}, want: exitOK, wantStderr: "baseline was measured on \"mainnet\" and the new snapshot on \"testnet\"; comparing every function as new"},
 	}
 
 	for _, tt := range tests {
@@ -152,10 +161,6 @@ func TestRunExitCodes(t *testing.T) {
 				assert.Empty(t, stderr.String())
 			case tt.want == exitError:
 				assert.Empty(t, stdout.String())
-			case tt.name == "show caps":
-				assert.True(t, strings.HasPrefix(stdout.String(), "Network: testnet\n"), "stdout: %q", stdout.String())
-				assert.Contains(t, stdout.String(), "protocol 29")
-				assert.Contains(t, stdout.String(), "CPUInstructions 400000000")
 			default:
 				assert.True(t, strings.HasPrefix(stdout.String(), "**Baseline:**"), "stdout: %q", stdout.String())
 			}

@@ -57,6 +57,69 @@ func TestParseSnapshot(t *testing.T) {
 		{name: "empty version", json: `{"schema_version": "", "functions": []}`, wantErrIs: ErrUnsupportedSchema},
 		{name: "unknown version", json: `{"schema_version": "3.0", "functions": []}`, wantErrIs: ErrUnsupportedSchema},
 		{name: "unnormalised version", json: `{"schema_version": "2", "functions": []}`, wantErrIs: ErrUnsupportedSchema},
+		{
+			name: "2.1 snapshot valid",
+			json: `{
+				"schema_version": "2.1",
+				"protocol_version": 29,
+				"caps_ledger": 5406471,
+				"network_limits": {
+					"cpu_instructions": 400000000,
+					"read_bytes": 200000,
+					"write_bytes": 132096,
+					"read_entries": 400,
+					"write_entries": 200
+				},
+				"functions": []
+			}`,
+			check: func(t *testing.T, s *Snapshot) {
+				assert.Equal(t, "2.1", s.SchemaVersion)
+				assert.Equal(t, 29, s.ProtocolVersion)
+				assert.Equal(t, int64(5406471), s.CapsLedger)
+				assert.Equal(t, int64(400000000), s.NetworkLimits["cpu_instructions"])
+			},
+		},
+		{
+			name: "2.1 missing protocol_version",
+			json: `{
+				"schema_version": "2.1",
+				"caps_ledger": 5406471,
+				"network_limits": {"cpu_instructions": 1, "read_bytes": 1, "write_bytes": 1, "read_entries": 1, "write_entries": 1},
+				"functions": []
+			}`,
+			wantErr: true,
+		},
+		{
+			name: "2.1 missing caps_ledger",
+			json: `{
+				"schema_version": "2.1",
+				"protocol_version": 29,
+				"network_limits": {"cpu_instructions": 1, "read_bytes": 1, "write_bytes": 1, "read_entries": 1, "write_entries": 1},
+				"functions": []
+			}`,
+			wantErr: true,
+		},
+		{
+			name: "2.1 missing network_limits",
+			json: `{
+				"schema_version": "2.1",
+				"protocol_version": 29,
+				"caps_ledger": 5406471,
+				"functions": []
+			}`,
+			wantErr: true,
+		},
+		{
+			name: "2.1 missing network_limits entry",
+			json: `{
+				"schema_version": "2.1",
+				"protocol_version": 29,
+				"caps_ledger": 5406471,
+				"network_limits": {"cpu_instructions": 1},
+				"functions": []
+			}`,
+			wantErr: true,
+		},
 		{name: "invalid JSON", json: `{ "schema_version": "1.0", "network": }`, wantErr: true},
 	}
 

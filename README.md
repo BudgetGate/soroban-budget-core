@@ -31,6 +31,7 @@
 
 - **Resource Tracking:** Compares CPU instructions, read/write bytes, and the number of ledger entries read and written. Memory is not compared: current Soroban RPC versions no longer report it from `simulateTransaction`.
 - **Regression Detection:** Flags a metric that rises by more than a percentage (10% by default) or by more than an absolute amount you set. Functions added to or removed from the fixture are reported too.
+- **Fixture ID Tracking:** Warns on stderr and notes in the report when a matched function's `fixture_id` changes, indicating a different underlying call. Changing parameters, arguments, or the contract deployment context changes the `fixture_id`, whereas minor execution variations or state shifts do not.
 - **Network Caps:** Shows how close each metric is to the network's per-transaction limit, read live from the RPC.
 - **CI/CD Ready:** Distinct exit codes, so a regression is never confused with a run that failed (see [Exit codes](#exit-codes)).
 - **Markdown Reporting:** Outputs a clean, GitHub-flavored Markdown table summarizing the differences.
