@@ -113,8 +113,8 @@ func TestFormatCallResults(t *testing.T) {
 	}
 	assert.Equal(t, `| f\|g | 100000000000 |`, row(capturedSim(t, "simulate_balance_check.json")))
 	assert.Equal(t, `| f\|g | void |`, row(capturedSim(t, "simulate_transfer_to_contract.json")))
-	assert.Equal(t, `| f\|g | ⚠️ ERROR RETURNED: Error(Contract, #3) |`, row(simReturning(b64(t, scContractError(3)))))
-	assert.Equal(t, `| f\|g | ⚠️ CONTAINS AN ERROR: \[a, Error(Contract, #3)\] |`, row(simReturning(b64(t, scVec(scSym("a"), scContractError(3))))))
+	assert.Equal(t, `| f\|g | ⚠️ ERROR RETURNED: Error(Contract, <span>#</span>3) |`, row(simReturning(b64(t, scContractError(3)))))
+	assert.Equal(t, `| f\|g | ⚠️ CONTAINS AN ERROR: \[a, Error(Contract, <span>#</span>3)\] |`, row(simReturning(b64(t, scVec(scSym("a"), scContractError(3))))))
 	assert.Contains(t, row(simReturning(b64(t, scMap(scSym("k"), scContractError(3))))), "CONTAINS AN ERROR")
 	assert.Equal(t, `| f\|g | ➖ the value could not be decoded |`, row(simReturning("AAAA")))
 	assert.Equal(t, `| f\|g | ➖ the server returned no value |`, row(&SimulateTransactionResponse{}))

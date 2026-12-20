@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -247,13 +248,20 @@ func formatChangePct(res DiffResult) string {
 // cellEscaper makes text safe inside a Markdown table cell. Function names come from the fixture,
 // which a pull request can edit, and the report is posted as a PR comment: a "|" or a line break
 // would split the row, and HTML or link syntax would render, so a name could fake rows, badges
-// or images. Plain names are unchanged.
+// or images. GitHub also turns @user, @org/team, #123, GH-123 and bare URLs into mentions and
+// links, and a mention notifies that person from the project's bot. HTML entities do not stop
+// that, since GitHub decodes them first, so the character that starts each one goes inside a
+// <span>; checked with GitHub's Markdown API (POST /markdown, gfm), where none of them links.
+// Plain names are unchanged.
 var cellEscaper = strings.NewReplacer(
 	"\\", "\\\\",
 	"|", "\\|",
 	"`", "\\`",
 	"[", "\\[",
 	"]", "\\]",
+	"@", "<span>@</span>",
+	"#", "<span>#</span>",
+	"://", "<span>:</span>//",
 	"&", "&amp;",
 	"<", "&lt;",
 	">", "&gt;",
@@ -262,9 +270,17 @@ var cellEscaper = strings.NewReplacer(
 	"\n", " ",
 )
 
+// ghReference and wwwLink match the autolinks that ignore case: GH-123 and www.example.com.
+var (
+	ghReference = regexp.MustCompile(`(?i)\b(gh)-([0-9])`)
+	wwwLink     = regexp.MustCompile(`(?i)\b(www)\.`)
+)
+
 // escapeCell returns s escaped for a Markdown table cell (see cellEscaper).
 func escapeCell(s string) string {
-	return cellEscaper.Replace(s)
+	s = cellEscaper.Replace(s)
+	s = ghReference.ReplaceAllString(s, "$1<span>-</span>$2")
+	return wwwLink.ReplaceAllString(s, "$1<span>.</span>")
 }
 
 // metricLimitFlag maps each metric to the flag that sets its absolute increase limit.
