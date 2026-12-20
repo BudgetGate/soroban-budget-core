@@ -77,10 +77,11 @@ type options struct {
 	userAgentSuffix                                                                                           *string
 	simConcurrency, rpcRetries, top                                                                           *int
 	sortOrder                                                                                                 *string
-	maxIncrease, warnIncrease, minDecrease                                                                    map[string]*int64
+	maxIncrease, warnIncrease, minDecrease, ceilings                                                          map[string]*int64
 	ttlWarningLedgers                                                                                         *int64
 	fallbackRPCURLs                                                                                           *stringList
 	rpcRPS                                                                                                    *float64
+	format, templatePath, budgetPath                                                                          *string
 }
 
 // defaultConfigFile is read from the current directory when --config is not given.
@@ -154,6 +155,9 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	fs.Var(o.skip, "skip", "With --fixture: skip calls whose name matches this pattern (repeat for several; * and ? are wildcards).")
 	o.explorerURL = fs.String("explorer-url", "", "With --execute: https address that a transaction hash is appended to, for the links in the report. Replaces the built-in explorer.")
 	o.simConcurrency = fs.Int("sim-concurrency", 1, "Measure fixture entries concurrently, 1 to 8 (default 1).")
+	o.format = fs.String("format", "markdown", "Report output format: markdown or text.")
+	o.templatePath = fs.String("template", "", "Path to a Go text/template file for rendering the report.")
+	o.budgetPath = fs.String("budget", "", "Path to a per-function absolute budget JSON file (see SCHEMA.md).")
 	o.maxIncrease = map[string]*int64{
 		"CPUInstructions": fs.Int64("max-cpu-increase", 0, "Regression when CPU instructions rise by more than this."),
 		"ReadBytes":       fs.Int64("max-read-bytes-increase", 0, "Regression when read bytes rise by more than this."),
@@ -174,6 +178,13 @@ func newFlagSet() (*flag.FlagSet, *options) {
 		"WriteBytes":      fs.Int64("min-write-bytes-decrease", 0, "Improved when write bytes fall by at least this many."),
 		"ReadEntries":     fs.Int64("min-read-entries-decrease", 0, "Improved when read entries fall by at least this many."),
 		"WriteEntries":    fs.Int64("min-write-entries-decrease", 0, "Improved when write entries fall by at least this many."),
+	}
+	o.ceilings = map[string]*int64{
+		"CPUInstructions": fs.Int64("ceiling-cpu", 0, "Regression when CPU instructions exceed this absolute ceiling (0 disables)."),
+		"ReadBytes":       fs.Int64("ceiling-read-bytes", 0, "Regression when read bytes exceed this absolute ceiling (0 disables)."),
+		"WriteBytes":      fs.Int64("ceiling-write-bytes", 0, "Regression when write bytes exceed this absolute ceiling (0 disables)."),
+		"ReadEntries":     fs.Int64("ceiling-read-entries", 0, "Regression when read entries exceed this absolute ceiling (0 disables)."),
+		"WriteEntries":    fs.Int64("ceiling-write-entries", 0, "Regression when write entries exceed this absolute ceiling (0 disables)."),
 	}
 	return fs, o
 }
@@ -268,7 +279,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	failOnCapWarning, failOnWarning, failOnStaleBaseline, showVersion, execute, showCaps := o.failOnCapWarning, o.failOnWarning, o.failOnStaleBaseline, o.showVersion, o.execute, o.showCaps
 	failOnRemoved, fullTable := o.failOnRemoved, o.fullTable
 	showFootprint := o.showFootprint
-	maxIncrease, warnIncrease, minDecrease := o.maxIncrease, o.warnIncrease, o.minDecrease
+	maxIncrease, warnIncrease, minDecrease, ceilings := o.maxIncrease, o.warnIncrease, o.minDecrease, o.ceilings
 	ttlWarningLedgers := *o.ttlWarningLedgers
 	// --ascii wins over BUDGET_GATE_ASCII; the flag is checked with Visit so an explicit
 	// --ascii=false turns the environment setting off.
@@ -315,7 +326,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	var problems []string
 	thresholds := Thresholds{
 		MaxDeltaPct: *maxDeltaPct, WarnDeltaPct: *warnDeltaPct, ImprovementPct: *improvementPct,
-		CapWarningPct: *capWarningPct, MaxIncrease: map[string]int64{}, WarnIncrease: map[string]int64{}, MinDecrease: map[string]int64{},
+		CapWarningPct: *capWarningPct, MaxIncrease: map[string]int64{}, WarnIncrease: map[string]int64{}, MinDecrease: map[string]int64{}, Ceilings: map[string]int64{},
 	}
 	// flag accepts NaN and Inf. Every comparison with NaN is false, so it would pass validation
 	// and then silently never report a regression.
@@ -337,6 +348,10 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	for metric, v := range minDecrease {
 		negative = negative || *v < 0
 		thresholds.MinDecrease[metric] = *v
+	}
+	for metric, v := range ceilings {
+		negative = negative || *v < 0
+		thresholds.Ceilings[metric] = *v
 	}
 	if negative {
 		problems = append(problems, "Thresholds must not be negative.")
@@ -375,6 +390,9 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	}
 	if *o.layout != "full" && *o.layout != "compact" {
 		problems = append(problems, "--layout must be full or compact.")
+	}
+	if *o.layout == "compact" && (*o.format == "text" || *o.templatePath != "") {
+		problems = append(problems, "--layout compact changes the Markdown report only; it cannot be used with --format text or --template.")
 	}
 	if top < 0 {
 		problems = append(problems, "--top must not be negative.")
@@ -489,6 +507,9 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 			}
 		}
 	}
+	if *o.format != "markdown" && *o.format != "text" {
+		problems = append(problems, fmt.Sprintf("--format must be markdown or text, got %q.", *o.format))
+	}
 	if len(problems) == 1 {
 		fmt.Fprintln(stderr, problems[0])
 	} else if len(problems) > 1 {
@@ -520,6 +541,15 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 			return exitError
 		}
 		thresholds.Overrides = overrides
+	}
+	var budgetFile *BudgetFile
+	if *o.budgetPath != "" {
+		var err error
+		budgetFile, err = loadBudgetFile(*o.budgetPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "Error reading budget file: %v\n", err)
+			return exitError
+		}
 	}
 	// One context for every network call of the run: Ctrl-C (from main) and --max-duration cancel it.
 	if *o.maxDuration > 0 {
@@ -874,6 +904,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	}
 
 	results := markFailedCalls(CompareSnapshots(baseline, newSnapshot, thresholds), failures)
+	results = applyBudgets(results, budgetFile, newSnapshot, stderr)
 
 	// With --output-json -, standard output carries the snapshot JSON, so the report goes to
 	// standard error instead. Every other mode keeps the report on standard output.
@@ -933,16 +964,28 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	// --sort and --top change what the report shows; the exit code still uses every result.
 	ordered := sortResults(results, sortOrder)
 	shown, total, omitted := limitResults(ordered, top)
-	// --ascii prints every row in one table, since plain text has no <details>.
-	var markdown string
-	if *o.layout == "compact" {
-		markdown = formatCompactDiffs(shown, ascii)
+	if *o.templatePath != "" {
+		tmplReport := buildTemplateReport(baseline, newSnapshot, thresholds, shown)
+		rendered, err := renderReportTemplate(*o.templatePath, tmplReport)
+		if err != nil {
+			fmt.Fprintf(stderr, "Error rendering template: %v\n", err)
+			return exitError
+		}
+		fmt.Fprint(reportOut, rendered)
+	} else if *o.format == "text" {
+		fmt.Fprint(reportOut, header)
+		fmt.Fprint(reportOut, "\n")
+		fmt.Fprint(reportOut, FormatTextDiffs(shown))
 	} else {
-		markdown = formatDiffs(shown, *fullTable || ascii, ascii)
+		// --ascii prints every row in one table, since plain text has no <details>.
+		markdown := formatDiffs(shown, *fullTable || ascii, ascii)
+		if *o.layout == "compact" {
+			markdown = formatCompactDiffs(shown, ascii)
+		}
+		fmt.Fprint(reportOut, header)
+		fmt.Fprint(reportOut, "\n")
+		fmt.Fprint(reportOut, markdown)
 	}
-	fmt.Fprint(reportOut, header)
-	fmt.Fprint(reportOut, "\n")
-	fmt.Fprint(reportOut, markdown)
 	if hasFilter {
 		fmt.Fprintf(reportOut, "\nMeasured %d of %d fixture calls; %d skipped by --only/--skip.\n", len(fixtures), totalFixtures, totalFixtures-len(fixtures))
 	}
