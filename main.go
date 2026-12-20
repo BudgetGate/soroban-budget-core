@@ -63,6 +63,7 @@ func envOrDefault(key, fallback string) string {
 // options holds the value of every flag of one run.
 type options struct {
 	baseline, newPath, fixture, rpcURL, outputJSON, outputReportJSON, commitSHA, explorerURL, expectNetwork *string
+	fixtures                                                                                                *stringList
 	configPath, reference                                                                                   *string
 	maxReferenceDeltaPct                                                                                    *float64
 	thresholds                                                                                              *string
@@ -90,7 +91,9 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	o.baseline = fs.String("baseline", "", "Path to baseline snapshot JSON (optional: without it, every function is compared as new).")
 	o.reference = fs.String("reference", "", "Path to an older snapshot: adds a section with the change since it, to catch slow growth.")
 	o.newPath = fs.String("new", "", "Path to new snapshot JSON. Not needed with --fixture.")
-	o.fixture = fs.String("fixture", "", "Path to fixture JSON with the calls to simulate. Give only one of --new or --fixture.")
+	o.fixture = new(string)
+	o.fixtures = &stringList{}
+	fs.Var(o.fixtures, "fixture", "Path or glob pattern of a fixture JSON file with the calls to simulate. Repeat it to measure several files in one run; a glob's matches are read in sorted order. Give only one of --new or --fixture.")
 	// The default is resolved after parsing, not set here: flag prints a default in -h, and a URL
 	// from SOROBAN_RPC_URL may carry an API token.
 	o.rpcURL = fs.String("rpc-url", "", "Soroban RPC URL (default: $"+rpcURLEnv+" if set, else "+defaultRPCURL+").")
@@ -226,6 +229,9 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 			}
 		}
 	}
+	// o.fixture names the fixture inputs for checks and messages; the files are read from o.fixtures.
+	fixtureArgs := slices.DeleteFunc(slices.Clone(*o.fixtures), func(a string) bool { return a == "" })
+	*o.fixture = strings.Join(fixtureArgs, ", ")
 	baselinePath, newPath, fixturePath, rpcURL := o.baseline, o.newPath, o.fixture, o.rpcURL
 	outputJSON, outputReportJSON, commitSHA, expectNetwork, thresholdsPath := o.outputJSON, o.outputReportJSON, o.commitSHA, o.expectNetwork, o.thresholds
 	maxDeltaPct, warnDeltaPct, improvementPct, capWarningPct, staleBaselinePct := o.maxDeltaPct, o.warnDeltaPct, o.improvementPct, o.capWarningPct, o.staleBaselinePct
@@ -381,8 +387,13 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	if *o.maxReferenceDeltaPct > 0 && *o.reference == "" {
 		problems = append(problems, "--max-reference-delta-pct needs --reference.")
 	}
-	for _, p := range []*string{baselinePath, newPath, fixturePath, o.reference} {
+	for _, p := range []*string{baselinePath, newPath, o.reference} {
 		if *p == "-" {
+			stdinUses++
+		}
+	}
+	for _, a := range fixtureArgs {
+		if a == "-" {
 			stdinUses++
 		}
 	}
@@ -547,27 +558,15 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	var fixtures []FixtureEntry
 	var skips map[string]string
 	totalFixtures := 0
+	var fixtureFiles []string
 	if *fixturePath != "" {
-		var fixtureReader io.Reader
-		if *fixturePath == "-" {
-			data, err := readStandardInput("fixture", stdin, stderr)
-			if err != nil {
-				fmt.Fprintf(stderr, "Error reading fixture from standard input: %v\n", err)
-				return exitError
-			}
-			fixtureReader = bytes.NewReader(data)
-		} else {
-			fixtureFile, err := os.Open(*fixturePath)
-			if err != nil {
-				fmt.Fprintf(stderr, "Error opening fixture: %v\n", err)
-				return exitError
-			}
-			defer fixtureFile.Close()
-			fixtureReader = fixtureFile
+		var err error
+		if fixtureFiles, err = expandFixtureArgs(fixtureArgs); err != nil {
+			fmt.Fprintf(stderr, "%s.\n", upperFirst(err.Error()))
+			return exitError
 		}
-
-		if err := decodeJSONStrict(fixtureReader, &fixtures); err != nil {
-			fmt.Fprintf(stderr, "Error decoding fixture JSON: %v\n", err)
+		if fixtures, err = readFixtureFiles(fixtureFiles, stdin, stderr); err != nil {
+			fmt.Fprintf(stderr, "%s.\n", upperFirst(err.Error()))
 			return exitError
 		}
 		if err := validateFixtures(fixtures); err != nil {
@@ -589,7 +588,6 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		}
 		// Checked before anything is measured or submitted: a typo must not run the wrong calls. An
 		// "execute" value is checked even without --execute, but only --execute makes use of it.
-		var err error
 		skips, err = executionSkips(fixtures, executeOnly)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
@@ -887,11 +885,11 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	}
 	staleFuncs := staleFunctions(results, *staleBaselinePct)
 	if len(staleFuncs) > 0 {
-		fmt.Fprint(reportOut, staleBaselineNote(staleFuncs, *staleBaselinePct, *baselinePath, *newPath, *fixturePath))
+		fmt.Fprint(reportOut, staleBaselineNote(staleFuncs, *staleBaselinePct, *baselinePath, *newPath, fixtureHintArg(fixtureFiles)))
 	}
 	improved := improvedFunctions(results)
 	if improved > 0 && !regressed && len(staleFuncs) == 0 {
-		fmt.Fprint(reportOut, baselineUpdateHint(*baselinePath, *newPath, *fixturePath))
+		fmt.Fprint(reportOut, baselineUpdateHint(*baselinePath, *newPath, fixtureHintArg(fixtureFiles)))
 	}
 	if caps.Limits != nil {
 		fmt.Fprintf(reportOut, "\n%% of Cap uses the network's per-transaction limits at protocol %d, ledger %d.\n", caps.ProtocolVersion, caps.Ledger)

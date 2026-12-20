@@ -1,15 +1,13 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/url"
-	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -48,7 +46,7 @@ func runDryRun(ctx context.Context, o *options, thresholds Thresholds, executor 
 	var skips map[string]string
 	if *o.fixture != "" {
 		var err error
-		fixtures, err = readDryRunFixtures(*o.fixture, stdin, stderr)
+		fixtures, err = readDryRunFixtures(*o.fixtures, stdin, stderr)
 		if err != nil {
 			fmt.Fprintln(stderr, upperFirst(err.Error()))
 			return exitError
@@ -127,25 +125,14 @@ func validRPCURL(raw string) error {
 	return nil
 }
 
-func readDryRunFixtures(path string, stdin io.Reader, stderr io.Writer) ([]FixtureEntry, error) {
-	var r io.Reader
-	if path == "-" {
-		data, err := readStandardInput("fixture", stdin, stderr)
-		if err != nil {
-			return nil, fmt.Errorf("error reading fixture from standard input: %w", err)
-		}
-		r = bytes.NewReader(data)
-	} else {
-		f, err := os.Open(path)
-		if err != nil {
-			return nil, fmt.Errorf("error opening fixture: %w", err)
-		}
-		defer f.Close()
-		r = f
+func readDryRunFixtures(args []string, stdin io.Reader, stderr io.Writer) ([]FixtureEntry, error) {
+	files, err := expandFixtureArgs(slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == "" }))
+	if err != nil {
+		return nil, err
 	}
-	var fixtures []FixtureEntry
-	if err := json.NewDecoder(r).Decode(&fixtures); err != nil {
-		return nil, fmt.Errorf("error decoding fixture JSON: %v", err)
+	fixtures, err := readFixtureFiles(files, stdin, stderr)
+	if err != nil {
+		return nil, err
 	}
 	if dups := duplicateNames(fixtures, func(f FixtureEntry) string { return f.Name }); len(dups) > 0 {
 		return nil, fmt.Errorf("fixture has more than one entry named %s; each name must be unique, since the baseline is matched by name", quotedList(dups))

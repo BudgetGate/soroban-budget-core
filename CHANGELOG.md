@@ -17,6 +17,7 @@ All notable changes to `soroban-budget-core`. The format follows [Keep a Changel
 - `budget-core accept`: copy chosen functions from a new snapshot into the baseline (#179).
 - `--reference` and `--max-reference-delta-pct`: compare with an older snapshot as well, to catch slow growth (#180).
 - `--config <file>`: read options from a JSON file whose keys are flag names; `.budgetgate.json` in the current directory is used when present (#135).
+- `--fixture` can be repeated and takes glob patterns, so several fixture files are measured in one run; a name in two files exits `2` and names both (#148).
 - Offline commands: `budget-core validate` checks snapshot files with the parser a run uses, `merge` joins snapshots from parallel jobs, and `history append` / `history report` keep and summarise a local history in the dashboard's format (#136, #137, #139, #140).
 - Function names and messages in the report no longer become GitHub mentions or links: `@user`, `@org/team`, `#123`, `GH-123`, `www.` and `scheme://` text is broken up with `<span>` and shows as typed (#177).
 - The execution table shows the executed CPU, its difference from the simulation, and the memory, from the transaction's `core_metrics` events (#168).
