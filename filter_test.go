@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -120,7 +121,7 @@ func TestRunFilterFixtures(t *testing.T) {
 		var simulates atomic.Int64
 		rpc := filteringRPC(t, &simulates)
 		var stdout, stderr strings.Builder
-		code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", rpc.URL, "--only", "a*"}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", rpc.URL, "--only", "a*"}, strings.NewReader(""), &stdout, &stderr)
 		require.Equal(t, exitOK, code, stderr.String())
 		assert.Equal(t, int64(2), simulates.Load(), "one call is measured with two leeway simulations")
 		assert.Contains(t, stdout.String(), "| alpha | CPUInstructions | 990 | 1000 |")
@@ -135,7 +136,7 @@ func TestRunFilterFixtures(t *testing.T) {
 		var simulates atomic.Int64
 		rpc := filteringRPC(t, &simulates)
 		var stdout, stderr strings.Builder
-		code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", rpc.URL, "--skip", "beta"}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", rpc.URL, "--skip", "beta"}, strings.NewReader(""), &stdout, &stderr)
 		require.Equal(t, exitOK, code, stderr.String())
 		assert.Equal(t, int64(4), simulates.Load())
 		assert.Contains(t, stdout.String(), "| alpha | CPUInstructions | 990 | 1000 |")
@@ -149,7 +150,7 @@ func TestRunFilterFixtures(t *testing.T) {
 		var simulates atomic.Int64
 		rpc := filteringRPC(t, &simulates)
 		var stdout, stderr strings.Builder
-		code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", rpc.URL, "--only", "alpha", "--skip", "alpha"}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", rpc.URL, "--only", "alpha", "--skip", "alpha"}, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitError, code)
 		assert.Empty(t, stdout.String())
 		assert.Equal(t, int64(0), simulates.Load())
@@ -160,7 +161,7 @@ func TestRunFilterFixtures(t *testing.T) {
 		var simulates atomic.Int64
 		rpc := filteringRPC(t, &simulates)
 		var stdout, stderr strings.Builder
-		code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", rpc.URL, "--only", "missing"}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", rpc.URL, "--only", "missing"}, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitError, code)
 		assert.Empty(t, stdout.String())
 		assert.Equal(t, int64(0), simulates.Load())
@@ -171,7 +172,7 @@ func TestRunFilterFixtures(t *testing.T) {
 		var simulates atomic.Int64
 		rpc := filteringRPC(t, &simulates)
 		var stdout, stderr strings.Builder
-		code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", rpc.URL, "--skip", "["}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", rpc.URL, "--skip", "["}, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitError, code)
 		assert.Empty(t, stdout.String())
 		assert.Equal(t, int64(0), simulates.Load())
@@ -183,7 +184,7 @@ func TestRunFilterFixtures(t *testing.T) {
 		rpc := filteringRPC(t, &simulates)
 		out := filepath.Join(dir, "out.json")
 		var stdout, stderr strings.Builder
-		code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", rpc.URL, "--only", "a*", "--output-json", out}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", rpc.URL, "--only", "a*", "--output-json", out}, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitError, code)
 		assert.Empty(t, stdout.String())
 		assert.Equal(t, int64(0), simulates.Load())
@@ -195,7 +196,7 @@ func TestRunFilterFixtures(t *testing.T) {
 	t.Run("filters need fixture", func(t *testing.T) {
 		other := writeFile(t, dir, "new.json", `{"schema_version": "2.0", "functions": []}`)
 		var stdout, stderr strings.Builder
-		code := run([]string{"--baseline", base, "--new", other, "--only", "a*"}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--new", other, "--only", "a*"}, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitError, code)
 		assert.Empty(t, stdout.String())
 		assert.Contains(t, stderr.String(), "--only and --skip need --fixture.")

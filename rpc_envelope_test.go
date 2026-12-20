@@ -169,7 +169,7 @@ func TestRun_BadEnvelopeExits2(t *testing.T) {
 			ts := fakeRPC(t, http.StatusOK, body)
 			defer ts.Close()
 			var stdout, stderr strings.Builder
-			code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL}, &stdout, &stderr)
+			code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL}, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, exitError, code)
 			assert.Empty(t, stdout.String())
 			assert.Contains(t, stderr.String(), "getLedgerEntries: unusable response from")
