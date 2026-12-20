@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type configSource struct {
@@ -43,11 +44,11 @@ func resolveConfigPath(fs *flag.FlagSet, configFlag string) (configSource, bool,
 func loadConfigFile(path string) (map[string]json.RawMessage, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("Error reading config %s: %w", path, err)
+		return nil, fmt.Errorf("reading config %s: %w", path, err)
 	}
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(b, &raw); err != nil {
-		return nil, fmt.Errorf("Error reading config %s: %w", path, err)
+		return nil, fmt.Errorf("reading config %s: %w", path, err)
 	}
 	return raw, nil
 }
@@ -77,10 +78,10 @@ func applyConfig(fs *flag.FlagSet, src configSource, stderr io.Writer) error {
 
 	for _, k := range keys {
 		if isForbiddenConfigKey(k) {
-			return fmt.Errorf("Config key %q is not allowed: the secret key must come from %s, not the config file", k, secretKeyEnv)
+			return fmt.Errorf("config key %q is not allowed: the secret key must come from %s, not the config file", k, secretKeyEnv)
 		}
 		if _, ok := allowed[k]; !ok {
-			return fmt.Errorf("Unknown config key %q in %s", k, src.path)
+			return fmt.Errorf("unknown config key %q in %s", k, src.path)
 		}
 	}
 
@@ -100,18 +101,18 @@ func applyConfig(fs *flag.FlagSet, src configSource, stderr io.Writer) error {
 		}
 		v, err := configValueForFlag(allowed[k], raw[k])
 		if err != nil {
-			return fmt.Errorf("Config key %q in %s: %w", k, src.path, err)
+			return fmt.Errorf("config key %q in %s: %w", k, src.path, err)
 		}
 		if sl, ok := allowed[k].Value.(*stringList); ok {
 			for _, item := range v.list {
 				if err := sl.Set(item); err != nil {
-					return fmt.Errorf("Config key %q in %s: %w", k, src.path, err)
+					return fmt.Errorf("config key %q in %s: %w", k, src.path, err)
 				}
 			}
 			continue
 		}
 		if err := fs.Set(k, v.single); err != nil {
-			return fmt.Errorf("Config key %q in %s: %w", k, src.path, err)
+			return fmt.Errorf("config key %q in %s: %w", k, src.path, err)
 		}
 	}
 	return nil
@@ -122,10 +123,7 @@ func isForbiddenConfigKey(k string) bool {
 	case "secret-key", "budget-gate-secret-key", "execute-secret-key":
 		return true
 	}
-	if strings.EqualFold(k, secretKeyEnv) {
-		return true
-	}
-	return false
+	return strings.EqualFold(k, secretKeyEnv)
 }
 
 type configValue struct {
@@ -172,7 +170,8 @@ func configValueForFlag(f *flag.Flag, raw json.RawMessage) (configValue, error) 
 		dec := json.NewDecoder(strings.NewReader(string(raw)))
 		dec.UseNumber()
 		var n json.Number
-		if err := dec.Decode(&n); err != nil {
+		// json.Number also accepts a quoted number; the config needs a JSON number.
+		if err := dec.Decode(&n); err != nil || strings.HasPrefix(strings.TrimSpace(string(raw)), `"`) {
 			return configValue{}, fmt.Errorf("must be an integer")
 		}
 		if strings.ContainsAny(n.String(), ".eE") {
@@ -187,7 +186,8 @@ func configValueForFlag(f *flag.Flag, raw json.RawMessage) (configValue, error) 
 		dec := json.NewDecoder(strings.NewReader(string(raw)))
 		dec.UseNumber()
 		var n json.Number
-		if err := dec.Decode(&n); err != nil {
+		// json.Number also accepts a quoted number; the config needs a JSON number.
+		if err := dec.Decode(&n); err != nil || strings.HasPrefix(strings.TrimSpace(string(raw)), `"`) {
 			return configValue{}, fmt.Errorf("must be a number")
 		}
 		if _, err := strconv.ParseFloat(n.String(), 64); err != nil {
@@ -203,17 +203,31 @@ func configValueForFlag(f *flag.Flag, raw json.RawMessage) (configValue, error) 
 	return configValue{single: s}, nil
 }
 
+// The flag package does not export its value types, so the kind of a flag is read from the
+// flag.Getter value it holds.
 func isDurationFlag(f *flag.Flag) bool {
-	return fmt.Sprintf("%T", f.Value) == "*flag.durationValue"
+	_, ok := flagValue(f).(time.Duration)
+	return ok
 }
 
 func isIntFlag(f *flag.Flag) bool {
-	t := fmt.Sprintf("%T", f.Value)
-	return t == "*flag.int64Value" || t == "*flag.intValue"
+	switch flagValue(f).(type) {
+	case int, int64:
+		return true
+	}
+	return false
 }
 
 func isFloatFlag(f *flag.Flag) bool {
-	return fmt.Sprintf("%T", f.Value) == "*flag.float64Value"
+	_, ok := flagValue(f).(float64)
+	return ok
+}
+
+func flagValue(f *flag.Flag) any {
+	if g, ok := f.Value.(flag.Getter); ok {
+		return g.Get()
+	}
+	return nil
 }
 
 func rpcURLConfigWarning(raw json.RawMessage) string {

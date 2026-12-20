@@ -11,7 +11,7 @@ import (
 const helpWidth = 78
 
 // shortUsage is the line shown after a usage error, with a pointer to the full help.
-const shortUsage = "Usage: budget-core --baseline <file> [--new <file> | --fixture <file>] [options]\nRun budget-core --help for every option, with examples."
+const shortUsage = "Usage: budget-core [--baseline <file>] [options]\n       budget-core [--baseline <file>] --new <file> | --fixture <file>\nRun budget-core --help for every option, with examples."
 
 // helpFlag is a flag as --help lists it: its name and the placeholder shown for its value.
 type helpFlag struct{ name, value string }
@@ -25,14 +25,18 @@ type helpGroup struct {
 // newFlagSet is missing here, or listed here but not defined.
 func helpGroups() []helpGroup {
 	return []helpGroup{
-		{"Inputs", []helpFlag{{"config", "file"}, {"baseline", "file"}, {"new", "file"}, {"fixture", "file"}, {"commit-sha", "sha"}}},
+		{"Inputs", []helpFlag{{"config", "file"}, {"baseline", "file"}, {"reference", "file"}, {"new", "file"}, {"fixture", "file"}, {"sim-concurrency", "n"}, {"commit-sha", "sha"}, {"only", "pattern"}, {"skip", "pattern"}}},
 		{"Thresholds (0 disables a check)", []helpFlag{
-			{"max-delta-pct", "pct"}, {"max-cpu-increase", "n"}, {"max-read-bytes-increase", "n"},
-			{"max-write-bytes-increase", "n"}, {"max-read-entries-increase", "n"}, {"max-write-entries-increase", "n"},
-			{"cap-warning-pct", "pct"}, {"fail-on-cap-warning", ""},
+			{"thresholds", "file"}, {"max-delta-pct", "pct"}, {"max-reference-delta-pct", "pct"}, {"warn-delta-pct", "pct"}, {"improvement-pct", "pct"},
+			{"max-cpu-increase", "n"}, {"max-read-bytes-increase", "n"}, {"max-write-bytes-increase", "n"}, {"max-read-entries-increase", "n"}, {"max-write-entries-increase", "n"},
+			{"warn-cpu-increase", "n"}, {"warn-read-bytes-increase", "n"}, {"warn-write-bytes-increase", "n"}, {"warn-read-entries-increase", "n"}, {"warn-write-entries-increase", "n"},
+			{"min-cpu-decrease", "n"}, {"min-read-bytes-decrease", "n"}, {"min-write-bytes-decrease", "n"}, {"min-read-entries-decrease", "n"}, {"min-write-entries-decrease", "n"},
+			{"cap-warning-pct", "pct"}, {"fail-on-cap-warning", ""}, {"fail-on-warning", ""}, {"ttl-warning-ledgers", "ledgers"},
+			{"stale-baseline-pct", "pct"}, {"fail-on-stale-baseline", ""},
+			{"fail-on-removed", ""}, {"allow-removed", "name"},
 		}},
-		{"Network", []helpFlag{{"rpc-url", "url"}}},
-		{"Output", []helpFlag{{"output-json", "file"}}},
+		{"Network", []helpFlag{{"rpc-url", "url"}, {"rpc-timeout", "duration"}, {"rpc-retries", "n"}, {"user-agent-suffix", "token"}, {"expect-network", "name"}, {"show-caps", ""}, {"keep-going", ""}, {"max-duration", "duration"}}},
+		{"Output", []helpFlag{{"output-json", "file"}, {"output-report-json", "file"}, {"sort", "order"}, {"top", "n"}, {"full-table", ""}, {"show-results", ""}, {"show-state-changes", ""}, {"show-footprint", ""}, {"dry-run", ""}, {"ascii", ""}}},
 		{"Execution (changes ledger state; needs --fixture)", []helpFlag{{"execute", ""}, {"execute-only", "name"}, {"execute-timeout", "duration"}, {"inclusion-fee", "stroops"}, {"max-total-fee", "stroops"}, {"explorer-url", "url"}}},
 		{"Other", []helpFlag{{"version", ""}, {"verbose", ""}}},
 	}
@@ -66,6 +70,10 @@ const helpEnv = `Environment:
                           May contain an API key; it is never printed.
   BUDGET_GATE_SECRET_KEY  Secret key (S...) that --execute signs with. Read only
                           from the environment; never printed.
+  BUDGET_GATE_AUTH_KEYS   Secret keys of other accounts whose approval a call
+                          needs with --execute, separated by commas or spaces.
+                          Never printed.
+  BUDGET_GATE_ASCII       Set to 1 to turn on --ascii; the flag wins when given.
 
 Config file:
   --config reads JSON whose keys are flag names (for example "max-delta-pct").
@@ -76,7 +84,7 @@ Config file:
 // writeHelp prints the help text: description, examples, grouped flags, exit codes, environment.
 // Each flag's description comes from the flag itself, so the text cannot drift from the code.
 func writeHelp(w io.Writer, fs *flag.FlagSet) {
-	fmt.Fprintf(w, "%s\n\nUsage: budget-core --baseline <file> [--new <file> | --fixture <file>] [options]\n\n%s\n", helpIntro, helpExamples)
+	fmt.Fprintf(w, "%s\n\nUsage: budget-core [--baseline <file>] [options]\n       budget-core [--baseline <file>] --new <file> | --fixture <file>\n       budget-core accept --baseline <file> --new <file> --only <name> \\\n                          --output <file>\n\n%s\n", helpIntro, helpExamples)
 	for _, g := range helpGroups() {
 		fmt.Fprintf(w, "\n%s:\n", g.title)
 		for _, hf := range g.flags {

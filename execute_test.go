@@ -61,7 +61,7 @@ func transferEnvelope(t *testing.T, kp *keypair.Full) string {
 
 // execRPC fakes the RPC calls of an execution with captured testnet responses. sends and gets are
 // the captured files answered in turn to sendTransaction and getTransaction (the last repeats).
-// It also answers the cap lookups and two-leeway measurements like paddingRPC, so run() works.
+// It also answers the cap lookups and two-leeway measurements like paddingRPC, so run(context.Background(), ) works.
 type execRPC struct {
 	t        *testing.T
 	sim      []byte
@@ -75,10 +75,16 @@ type execRPC struct {
 	nGet     int
 	sent     []string // signed envelopes received by sendTransaction
 	simDraft []string // envelopes simulated without a leeway (the execution's simulation)
+	wantUA   string   // expected User-Agent; empty means defaultUserAgent()
 }
 
 func (f *execRPC) serve() *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		wantUA := f.wantUA
+		if wantUA == "" {
+			wantUA = defaultUserAgent()
+		}
+		assert.Equal(f.t, wantUA, r.Header.Get("User-Agent"), "every RPC method must send the same User-Agent")
 		var req struct {
 			Method string `json:"method"`
 			Params struct {
@@ -265,6 +271,8 @@ func TestExecute(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+			// The metrics are covered in metrics_test.go.
+			got.ExecutedCPU, got.ExecutedMemory = nil, nil
 			assert.Equal(t, tt.want, got)
 		})
 	}
@@ -372,12 +380,17 @@ func TestFormatExecutions(t *testing.T) {
 		{Name: "b|c", Failure: "Trapped: Storage(ExceededLimit) | <b>x</b>", TxHash: "620d334be2d168f3", MaxFee: 20000},
 		{Name: "d", NotRun: "needs a signature from GABC"},
 	})
-	assert.Equal(t, "\nExecuted on testnet after measuring, in fixture order:\n\n"+
-		"| Function | Execution |\n"+
-		"|----------|-----------|\n"+
-		"| a | ✅ RAN: SUCCESS (tx [`af658c97db23`](https://stellar.expert/explorer/testnet/tx/af658c97db2372f88b678c204a0cb8e13a404317da01a823b8e0b20f24e620fb)), fee charged 6276 stroops (0.0006276 XLM) of up to 11185 stroops (0.0011185 XLM) offered |\n"+
-		"| b\\|c | ❌ FAILED: Trapped: Storage(ExceededLimit) \\| &lt;b&gt;x&lt;/b&gt; (tx `620d334be2d1`), fee offered up to 20000 stroops (0.0020000 XLM) |\n"+
-		"| d | ➖ NOT RUN: needs a signature from GABC |\n"+
+	assert.Equal(t, "\nExecuted on testnet after measuring, in the report order:\n\n"+
+		"**1 failed · 1 not run · 1 ran** (3 calls)\n\n"+
+		"| Function | Execution | Executed CPU | vs Simulated CPU | Memory (bytes) |\n"+
+		"|----------|-----------|--------------|------------------|----------------|\n"+
+		"| b\\|c | ❌ FAILED: Trapped: Storage(ExceededLimit) \\| &lt;b&gt;x&lt;/b&gt; (tx `620d334be2d1`), fee offered up to 20000 stroops (0.0020000 XLM) | not reported | – | not reported |\n"+
+		"| d | ➖ NOT RUN: needs a signature from GABC | – | – | – |\n"+
+		"\n<details>\n<summary>Ran (1 call)</summary>\n\n"+
+		"| Function | Execution | Executed CPU | vs Simulated CPU | Memory (bytes) |\n"+
+		"|----------|-----------|--------------|------------------|----------------|\n"+
+		"| a | ✅ RAN: SUCCESS (tx [`af658c97db23`](https://stellar.expert/explorer/testnet/tx/af658c97db2372f88b678c204a0cb8e13a404317da01a823b8e0b20f24e620fb)), fee charged 6276 stroops (0.0006276 XLM) of up to 11185 stroops (0.0011185 XLM) offered | not reported | – | not reported |\n"+
+		"\n</details>\n"+
 		"\nA call that simulates but fails when it runs usually has a footprint or resource estimate that is wrong for the ledger state it runs on.\n", got)
 
 	assert.NotContains(t, FormatExecutions("testnet", "", []ExecResult{{Name: "a", Ran: true, TxHash: "ab"}}), "simulates but fails")
@@ -419,7 +432,7 @@ func TestRunExecute(t *testing.T) {
 
 			var stdout, stderr strings.Builder
 			args := append([]string{"--baseline", base, "--rpc-url", ts.URL, "--execute"}, tt.args...)
-			code := run(args, &stdout, &stderr)
+			code := run(context.Background(), args, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, tt.wantCode, code, stderr.String())
 			if tt.wantOut != "" {
 				assert.Contains(t, stdout.String(), tt.wantOut)
