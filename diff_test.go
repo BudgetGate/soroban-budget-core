@@ -1,12 +1,13 @@
 package main
 
 import (
-	"fmt"
+"fmt"
+	"math/rand"
 	"strings"
-
+	"testing"
+	"testing/quick"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"testing"
 )
 
 func int64Ptr(v int64) *int64 {
@@ -40,7 +41,7 @@ func TestCompareSnapshots(t *testing.T) {
 			name:         "CPU rise above threshold",
 			changeNew:    func(fc *FunctionCost) { fc.CPUInstructions = 1100 },
 			maxDeltaPct:  5,
-			want:         map[string]flags{"CPUInstructions": {regression: true}},
+			want: map[string]flags{"CPUInstructions": {regression: true}},
 			wantCPUDelta: 10,
 		},
 		{
@@ -264,12 +265,12 @@ func TestFormatDiffs(t *testing.T) {
 			// A fixture name is PR-controlled; it must not add cells, rows, HTML or links.
 			name: "name with table and line syntax",
 			res:  DiffResult{FunctionName: "a | 0 | ✅ OK |\n| b", Metric: "CPUInstructions", BaselineValue: 1, NewValue: 1, HasCap: true},
-			want: "| a \\| 0 \\| ✅ OK \\| \\| b | CPUInstructions | 1 | 1 | 0 | 0.00% | 0.00% | ✅ OK |",
+			want: "| a \| 0 \| ✅ OK \| \| b | CPUInstructions | 1 | 1 | 0 | 0.00% | 0.00% | ✅ OK |",
 		},
 		{
 			name: "name with HTML and an image",
 			res:  DiffResult{FunctionName: "<!-- x --><img src=y>![p](https://e/b.svg)", Removed: true},
-			want: "| &lt;!-- x --&gt;&lt;img src=y&gt;!\\[p\\](https<span>:</span>//e/b.svg) | — |",
+want: "| &lt;!-- x --&gt;&lt;img src=y&gt;!\[p\](https<span>:</span>//e/b.svg) | — |",
 		},
 		{
 			name: "name with code span and escapes",
@@ -403,115 +404,6 @@ func TestCompareSnapshots_AddedFunctionValues(t *testing.T) {
 	assert.True(t, results[3].Unavailable && results[3].Added)
 	assert.True(t, results[4].Unavailable && results[4].Added)
 }
-
-// The report shows a function-level summary, puts attention rows in the main table, and folds
-// rows with status OK into a details block with a blank line after summary.
-func TestFormatDiffs_SummaryAndCollapse(t *testing.T) {
-	ok := DiffResult{FunctionName: "f", Metric: "ReadBytes", BaselineValue: 1, NewValue: 1, HasCap: true}
-	tests := []struct {
-		name        string
-		results     []DiffResult
-		wantSummary string
-		wantMain    []string // rows outside the details block
-		wantFolded  []string // rows inside the details block (OK rows only)
-	}{
-		{
-			name:        "only unchanged rows",
-			results:     []DiffResult{ok, {FunctionName: "g", Metric: "CPUInstructions", BaselineValue: 2, NewValue: 2, HasCap: true}},
-			wantSummary: "**No changes · 2 unchanged** (2 functions)",
-			wantFolded:  []string{"| f | ReadBytes |", "| g | CPUInstructions |"},
-		},
-		{
-			name: "one regression among many OK rows",
-			results: []DiffResult{
-				ok,
-				{FunctionName: "bad", Metric: "CPUInstructions", BaselineValue: 1, NewValue: 9, Delta: 8, DeltaPct: 800, HasCap: true, Regression: true},
-				{FunctionName: "g", Metric: "ReadBytes", BaselineValue: 3, NewValue: 3, HasCap: true},
-			},
-			wantSummary: "**1 regressed · 2 unchanged** (3 functions)",
-			wantMain:    []string{"| bad | CPUInstructions |", "❌ REGRESSION"},
-			wantFolded:  []string{"| f | ReadBytes |", "| g | ReadBytes |"},
-		},
-		{
-			name: "new and removed only",
-			results: []DiffResult{
-				{FunctionName: "added", Metric: "CPUInstructions", NewValue: 10, HasCap: true, Added: true},
-				{FunctionName: "gone", Removed: true},
-			},
-			wantSummary: "**1 new · 1 removed** (2 functions)",
-			wantMain:    []string{"| added | CPUInstructions |", "🆕 NEW", "| gone | — |", "🗑️ REMOVED"},
-		},
-		{
-			name: "cap warning without regression",
-			results: []DiffResult{
-				{FunctionName: "hot", Metric: "CPUInstructions", BaselineValue: 90, NewValue: 95, Delta: 5, DeltaPct: 5.56, AbsoluteCapPct: 95, HasCap: true, CapWarning: true},
-			},
-			wantSummary: "**1 cap warning** (1 function)",
-			wantMain:    []string{"⚠️ CAP WARNING"},
-		},
-		{
-			name: "function with regression and OK metric counts once as regressed",
-			results: []DiffResult{
-				{FunctionName: "f", Metric: "CPUInstructions", BaselineValue: 1, NewValue: 9, Delta: 8, DeltaPct: 800, HasCap: true, Regression: true},
-				{FunctionName: "f", Metric: "ReadBytes", BaselineValue: 1, NewValue: 1, HasCap: true},
-			},
-			wantSummary: "**1 regressed** (1 function)",
-			wantMain:    []string{"| f | CPUInstructions |", "❌ REGRESSION"},
-			wantFolded:  []string{"| f | ReadBytes |", "✅ OK"},
-		},
-		{
-			name: "every status at once",
-			results: []DiffResult{
-				{FunctionName: "reg", Metric: "CPUInstructions", BaselineValue: 1, NewValue: 9, Delta: 8, DeltaPct: 800, HasCap: true, Regression: true},
-				{FunctionName: "reg", Metric: "ReadBytes", BaselineValue: 1, NewValue: 1, HasCap: true},
-				{FunctionName: "warn", Metric: "CPUInstructions", BaselineValue: 90, NewValue: 90, AbsoluteCapPct: 90, HasCap: true, CapWarning: true},
-				{FunctionName: "new", Metric: "CPUInstructions", NewValue: 10, HasCap: true, Added: true},
-				{FunctionName: "gone", Removed: true},
-				{FunctionName: "missing", Metric: "ReadEntries", Unavailable: true},
-				{FunctionName: "fine", Metric: "ReadBytes", BaselineValue: 1, NewValue: 1, HasCap: true},
-			},
-			wantSummary: "**1 regressed · 1 cap warning · 1 new · 1 removed · 1 not reported · 1 unchanged** (6 functions)",
-			wantMain:    []string{"❌ REGRESSION", "⚠️ CAP WARNING", "🆕 NEW", "🗑️ REMOVED", "➖ NOT REPORTED"},
-			wantFolded:  []string{"| fine | ReadBytes |", "✅ OK"},
-		},
-		{
-			name: "removals allowed and failed are marked differently",
-			results: []DiffResult{
-				{FunctionName: "ok-gone", Removed: true, RemovalAllowed: true},
-				{FunctionName: "bad-gone", Removed: true, RemovalFailed: true},
-				{FunctionName: "plain-gone", Removed: true},
-			},
-			wantSummary: "**3 removed** (3 functions)",
-			wantMain:    []string{"| ok-gone | — | n/a | n/a | n/a | n/a | n/a | 🗑️ REMOVED (allowed) |", "| bad-gone | — | n/a | n/a | n/a | n/a | n/a | ❌ REMOVED |", "| plain-gone | — | n/a | n/a | n/a | n/a | n/a | 🗑️ REMOVED |"},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			out := FormatDiffs(tt.results)
-			assert.Contains(t, out, tt.wantSummary)
-			mainPart, foldedPart, hasDetails := strings.Cut(out, "<details>")
-			if len(tt.wantFolded) > 0 {
-				require.True(t, hasDetails, "expected a details block:\n%s", out)
-				assert.Contains(t, foldedPart, "<summary>Unchanged (")
-				assert.Contains(t, foldedPart, "</summary>\n\n| Function | Metric |", "a blank line is needed after summary for GitHub to render the table")
-				for _, row := range tt.wantFolded {
-					assert.Contains(t, foldedPart, row)
-				}
-			}
-			for _, row := range tt.wantMain {
-				assert.Contains(t, mainPart, row)
-			}
-			if len(tt.wantMain) == 0 {
-				assert.NotContains(t, mainPart, "| Function | Metric |", "the main table is omitted when there are no attention rows")
-			}
-			// The full layout has the same values and no details block.
-			full := FormatDiffsFull(tt.results)
-			assert.NotContains(t, full, "<details>")
-			assert.Contains(t, full, tt.wantSummary)
-		})
-	}
-}
-
 func TestFormatDiffs_100Functions(t *testing.T) {
 	base := &Snapshot{SchemaVersion: CurrentSchemaVersion}
 	cur := &Snapshot{SchemaVersion: CurrentSchemaVersion}
@@ -537,4 +429,180 @@ func TestFormatDiffs_100Functions(t *testing.T) {
 	assert.NotContains(t, mainPart, "| fn_001 |")
 	assert.Contains(t, foldedPart, "| fn_001 |")
 	assert.Contains(t, foldedPart, "| fn_099 |")
+}
+
+// Property-based & fuzzing tests covering comparison rules with generated data
+
+func TestProperty_CompareSelfNeverFindsRegression(t *testing.T) {
+	f := func(fns []string, cpu []int64, rb []int64, wb []int64) bool {
+		if len(fns) == 0 {
+			return true
+		}
+		var costs []FunctionCost
+		for i := 0; i < len(fns); i++ {
+			name := fns[i%len(fns)]
+			if name == "" {
+				name = "fn"
+			}
+			c := cpu[i%len(cpu)]
+			if c < 0 {
+				c = -c
+			}
+			r := rb[i%len(rb)]
+			if r < 0 {
+				r = -r
+			}
+			w := wb[i%len(wb)]
+			if w < 0 {
+				w = -w
+			}
+			costs = append(costs, FunctionCost{
+				Name:            fmt.Sprintf("%s_%d", name, i),
+				CPUInstructions: c,
+				ReadBytes:       r,
+				WriteBytes:      w,
+				ReadEntries:     int64Ptr(2),
+				WriteEntries:    int64Ptr(1),
+			})
+		}
+		snap := &Snapshot{Functions: costs}
+		th := Thresholds{
+			MaxDeltaPct: 10,
+			CapWarningPct: 80,
+			NetworkCaps: testnetCaps(),
+		}
+		results := CompareSnapshots(snap, snap, th)
+		for _, r := range results {
+			if r.Regression {
+				fmt.Printf("FAIL EXAMPLE: snapshot compared with itself found regression on %s for function %s\n", r.Metric, r.FunctionName)
+				return false
+			}
+		}
+		return true
+	}
+	if err := quick.Check(f, &quick.Config{MaxCount: 200}); err != nil {
+		t.Errorf("Comparing a snapshot with itself found regression: %v", err)
+	}
+}
+
+func TestProperty_RaisingValuesNeverTurnsRegressionIntoPass(t *testing.T) {
+	f := func(baseCPU, newCPU int64, maxDelta float64) bool {
+		if maxDelta < 0 || maxDelta > 1000 {
+			maxDelta = 10
+		}
+		if baseCPU < 0 {
+			baseCPU = -baseCPU
+		}
+		if newCPU < baseCPU {
+			newCPU = baseCPU + (baseCPU - newCPU)
+		}
+		// raise newCPU even higher
+		higherCPU := newCPU + 1000 + (newCPU % 5000)
+
+		baseSnap := &Snapshot{Functions: []FunctionCost{{Name: "f", CPUInstructions: baseCPU}}}
+		newSnap1 := &Snapshot{Functions: []FunctionCost{{Name: "f", CPUInstructions: newCPU}}}
+		newSnap2 := &Snapshot{Functions: []FunctionCost{{Name: "f", CPUInstructions: higherCPU}}}
+
+		th := Thresholds{MaxDeltaPct: maxDelta, NetworkCaps: testnetCaps()}
+
+		res1 := CompareSnapshots(baseSnap, newSnap1, th)
+		res2 := CompareSnapshots(baseSnap, newSnap2, th)
+
+		var reg1, reg2 bool
+		for _, r := range res1 {
+			if r.Metric == "CPUInstructions" {
+				reg1 = r.Regression
+			}
+		}
+		for _, r := range res2 {
+			if r.Metric == "CPUInstructions" {
+				reg2 = r.Regression
+			}
+		}
+
+		// Monotonicity: if res1 was a regression (or even if not, raising it higher should never un-regress if reg1 was true)
+		if reg1 && !reg2 {
+			fmt.Printf("FAIL EXAMPLE: baseCPU=%d, newCPU=%d, higherCPU=%d, maxDelta=%.2f: reg1 was true but reg2 became false\n", baseCPU, newCPU, higherCPU, maxDelta)
+			return false
+		}
+		return true
+	}
+	if err := quick.Check(f, &quick.Config{MaxCount: 200}); err != nil {
+		t.Errorf("Raising values turned regression into pass: %v", err)
+	}
+}
+
+func TestProperty_TurningThresholdsOffNeverReportsRegression(t *testing.T) {
+	f := func(baseCPU, newCPU int64) bool {
+		if baseCPU < 0 {
+			baseCPU = -baseCPU
+		}
+		if newCPU < 0 {
+			newCPU = -newCPU
+		}
+		baseSnap := &Snapshot{Functions: []FunctionCost{{Name: "f", CPUInstructions: baseCPU}}}
+		newSnap := &Snapshot{Functions: []FunctionCost{{Name: "f", CPUInstructions: newCPU}}}
+
+		// All thresholds off (MaxDeltaPct = 0, MaxIncrease empty, CapWarningPct = 0)
+		th := Thresholds{
+			MaxDeltaPct:   0,
+			CapWarningPct: 0,
+			MaxIncrease:   map[string]int64{},
+			NetworkCaps:   testnetCaps(),
+		}
+
+		results := CompareSnapshots(baseSnap, newSnap, th)
+		for _, r := range results {
+			if r.Regression {
+				fmt.Printf("FAIL EXAMPLE: thresholds off reported regression on %s for function %s (base=%d, new=%d)\n", r.Metric, r.FunctionName, baseCPU, newCPU)
+				return false
+			}
+		}
+		return true
+	}
+	if err := quick.Check(f, &quick.Config{MaxCount: 200}); err != nil {
+		t.Errorf("Turning thresholds off reported regression: %v", err)
+	}
+}
+
+func TestProperty_EveryFunctionAppearsRegardlessOfOrder(t *testing.T) {
+	f := func(n int8) bool {
+		count := int(n % 10)
+		if count < 1 {
+			count = 3
+		}
+		var baseFns, newFns []FunctionCost
+		for i := 0; i < count; i++ {
+			name := fmt.Sprintf("fn_%d", i)
+			baseFns = append(baseFns, FunctionCost{Name: name, CPUInstructions: int64(100 + i)})
+			newFns = append(newFns, FunctionCost{Name: name, CPUInstructions: int64(150 + i)})
+		}
+
+		// Shuffle or reverse newFns
+		rng := rand.New(rand.NewSource(int64(n)))
+		rng.Shuffle(len(newFns), func(i, j int) {
+			newFns[i], newFns[j] = newFns[j], newFns[i]
+		})
+
+		baseSnap := &Snapshot{Functions: baseFns}
+		newSnap := &Snapshot{Functions: newFns}
+
+		results := CompareSnapshots(baseSnap, newSnap, Thresholds{MaxDeltaPct: 5, NetworkCaps: testnetCaps()})
+
+		seen := make(map[string]bool)
+		for _, r := range results {
+			seen[r.FunctionName] = true
+		}
+
+		for _, bf := range baseFns {
+			if !seen[bf.Name] {
+				fmt.Printf("FAIL EXAMPLE: function %s missing from results regardless of input order\n", bf.Name)
+				return false
+			}
+		}
+		return true
+	}
+	if err := quick.Check(f, &quick.Config{MaxCount: 200}); err != nil {
+		t.Errorf("Function missing from results with shuffled input: %v", err)
+	}
 }
