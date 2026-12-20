@@ -62,7 +62,7 @@ func describeLedgerKey(key xdr.LedgerKey) string {
 			if cd.Key.Type == xdr.ScValTypeScvLedgerKeyContractInstance {
 				return "contract instance " + contract
 			}
-			return fmt.Sprintf("contract data (%s) on %s key %s", formatDurability(cd.Durability), contract, shortenFootprintKey(formatScVal(cd.Key, 0)))
+			return fmt.Sprintf("contract data (%s) on %s key %s", formatDurability(cd.Durability), contract, shortenFootprintKey(formatKeyScVal(cd.Key, 0)))
 		}
 	case xdr.LedgerEntryTypeContractCode:
 		if cc := key.ContractCode; cc != nil {
@@ -143,9 +143,9 @@ func formatTrustLineAsset(a xdr.TrustLineAsset) string {
 	return a.ToAsset().String()
 }
 
-// formatScVal renders a contract-data key. depth bounds nested vectors and maps; an over-long
+// formatKeyScVal renders a contract-data key. depth bounds nested vectors and maps; an over-long
 // rendering is shortened with a digest by shortenFootprintKey.
-func formatScVal(v xdr.ScVal, depth int) string {
+func formatKeyScVal(v xdr.ScVal, depth int) string {
 	if depth > 4 {
 		return "…"
 	}
@@ -196,7 +196,7 @@ func formatScVal(v xdr.ScVal, depth int) string {
 		if v.Vec != nil && *v.Vec != nil {
 			parts := make([]string, len(**v.Vec))
 			for i, item := range **v.Vec {
-				parts[i] = formatScVal(item, depth+1)
+				parts[i] = formatKeyScVal(item, depth+1)
 			}
 			return "[" + strings.Join(parts, ", ") + "]"
 		}
@@ -204,7 +204,7 @@ func formatScVal(v xdr.ScVal, depth int) string {
 		if v.Map != nil && *v.Map != nil {
 			parts := make([]string, len(**v.Map))
 			for i, item := range **v.Map {
-				parts[i] = formatScVal(item.Key, depth+1) + ": " + formatScVal(item.Val, depth+1)
+				parts[i] = formatKeyScVal(item.Key, depth+1) + ": " + formatKeyScVal(item.Val, depth+1)
 			}
 			return "{" + strings.Join(parts, ", ") + "}"
 		}

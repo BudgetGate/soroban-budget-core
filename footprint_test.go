@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -32,13 +33,13 @@ func testAccountID(t *testing.T, address string) xdr.AccountId {
 	return id
 }
 
-func scVec(vals ...xdr.ScVal) **xdr.ScVec {
+func fpVec(vals ...xdr.ScVal) **xdr.ScVec {
 	v := xdr.ScVec(vals)
 	p := &v
 	return &p
 }
 
-func scMap(entries ...xdr.ScMapEntry) **xdr.ScMap {
+func fpMap(entries ...xdr.ScMapEntry) **xdr.ScMap {
 	m := xdr.ScMap(entries)
 	p := &m
 	return &p
@@ -92,7 +93,7 @@ func TestRun_ShowFootprint(t *testing.T) {
 	ts := capturedFootprintRPC(t, "balance_check", 91406)
 
 	var stdout, stderr strings.Builder
-	code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--show-footprint"}, &stdout, &stderr)
+	code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--show-footprint"}, strings.NewReader(""), &stdout, &stderr)
 	require.Equal(t, exitOK, code, stderr.String())
 	out := stdout.String()
 	assert.Contains(t, out, "Footprint of each measured call (from the simulation's transactionData):")
@@ -104,14 +105,14 @@ func TestRun_ShowFootprint(t *testing.T) {
 
 	t.Run("without the flag no footprint section appears", func(t *testing.T) {
 		var stdout, stderr strings.Builder
-		code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL}, strings.NewReader(""), &stdout, &stderr)
 		require.Equal(t, exitOK, code, stderr.String())
 		assert.NotContains(t, stdout.String(), "Footprint of each measured call")
 	})
 
 	t.Run("needs a fixture", func(t *testing.T) {
 		var stdout, stderr strings.Builder
-		code := run([]string{"--baseline", base, "--new", base, "--show-footprint"}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--new", base, "--show-footprint"}, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitError, code)
 		assert.Contains(t, stderr.String(), "--show-footprint needs --fixture.")
 		assert.Empty(t, stdout.String())
@@ -125,7 +126,7 @@ func TestRun_ShowFootprintReadWriteEntries(t *testing.T) {
 	ts := capturedFootprintRPC(t, "transfer_to_contract", 218663)
 
 	var stdout, stderr strings.Builder
-	code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--show-footprint"}, &stdout, &stderr)
+	code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--show-footprint"}, strings.NewReader(""), &stdout, &stderr)
 	require.Equal(t, exitOK, code, stderr.String())
 	out := stdout.String()
 	assert.Contains(t, out, "| transfer_to_contract | read-only | contract instance CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC |")
@@ -175,7 +176,7 @@ func TestFormatFootprints(t *testing.T) {
 			want: `contract data (persistent) on CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC key true`},
 		{name: "contract data void", key: contractData(xdr.ScVal{Type: xdr.ScValTypeScvVoid}, xdr.ContractDataDurabilityPersistent),
 			want: `contract data (persistent) on CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC key void`},
-		{name: "contract data numbers", key: contractData(xdr.ScVal{Type: xdr.ScValTypeScvVec, Vec: scVec(
+		{name: "contract data numbers", key: contractData(xdr.ScVal{Type: xdr.ScValTypeScvVec, Vec: fpVec(
 			xdr.ScVal{Type: xdr.ScValTypeScvU32, U32: ptr(xdr.Uint32(1))},
 			xdr.ScVal{Type: xdr.ScValTypeScvI32, I32: ptr(xdr.Int32(-2))},
 			xdr.ScVal{Type: xdr.ScValTypeScvU64, U64: ptr(xdr.Uint64(3))},
@@ -185,16 +186,16 @@ func TestFormatFootprints(t *testing.T) {
 			xdr.ScVal{Type: xdr.ScValTypeScvBytes, Bytes: ptr(xdr.ScBytes{0xde, 0xad})},
 		)}, xdr.ContractDataDurabilityPersistent),
 			want: `contract data (persistent) on CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC key [1, -2, 3, -4, 5, 6, bytes(dead)]`},
-		{name: "contract data map", key: contractData(xdr.ScVal{Type: xdr.ScValTypeScvMap, Map: scMap(xdr.ScMapEntry{
+		{name: "contract data map", key: contractData(xdr.ScVal{Type: xdr.ScValTypeScvMap, Map: fpMap(xdr.ScMapEntry{
 			Key: xdr.ScVal{Type: xdr.ScValTypeScvSymbol, Sym: ptr(xdr.ScSymbol("K"))},
 			Val: xdr.ScVal{Type: xdr.ScValTypeScvAddress, Address: &contract},
 		})}, xdr.ContractDataDurabilityPersistent),
 			want: `contract data (persistent) on CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC key {symbol("K"): CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC}`},
-		{name: "contract data nested depth", key: contractData(xdr.ScVal{Type: xdr.ScValTypeScvVec, Vec: scVec(
-			xdr.ScVal{Type: xdr.ScValTypeScvVec, Vec: scVec(
-				xdr.ScVal{Type: xdr.ScValTypeScvVec, Vec: scVec(
-					xdr.ScVal{Type: xdr.ScValTypeScvVec, Vec: scVec(
-						xdr.ScVal{Type: xdr.ScValTypeScvVec, Vec: scVec(
+		{name: "contract data nested depth", key: contractData(xdr.ScVal{Type: xdr.ScValTypeScvVec, Vec: fpVec(
+			xdr.ScVal{Type: xdr.ScValTypeScvVec, Vec: fpVec(
+				xdr.ScVal{Type: xdr.ScValTypeScvVec, Vec: fpVec(
+					xdr.ScVal{Type: xdr.ScValTypeScvVec, Vec: fpVec(
+						xdr.ScVal{Type: xdr.ScValTypeScvVec, Vec: fpVec(
 							xdr.ScVal{Type: xdr.ScValTypeScvU32, U32: ptr(xdr.Uint32(9))},
 						)},
 					)},
@@ -258,10 +259,10 @@ func TestFormatFootprints_Descriptions(t *testing.T) {
 	assert.Equal(t, "ScAddressTypeScAddressTypeLiquidityPool", formatScAddress(xdr.ScAddress{Type: xdr.ScAddressTypeScAddressTypeLiquidityPool}))
 	assert.Equal(t, xdr.ContractDataDurability(9).String(), formatDurability(xdr.ContractDataDurability(9)))
 	assert.Equal(t, "liquidity pool share", formatTrustLineAsset(xdr.TrustLineAsset{Type: xdr.AssetTypeAssetTypePoolShare}))
-	assert.Equal(t, xdr.ScValType(99).String(), formatScVal(xdr.ScVal{Type: 99}, 0))
-	assert.Equal(t, "ScValTypeScvU32", formatScVal(xdr.ScVal{Type: xdr.ScValTypeScvU32}, 0))
-	assert.Equal(t, "ScValTypeScvVec", formatScVal(xdr.ScVal{Type: xdr.ScValTypeScvVec}, 0))
-	assert.Equal(t, "ScValTypeScvMap", formatScVal(xdr.ScVal{Type: xdr.ScValTypeScvMap}, 0))
+	assert.Equal(t, xdr.ScValType(99).String(), formatKeyScVal(xdr.ScVal{Type: 99}, 0))
+	assert.Equal(t, "ScValTypeScvU32", formatKeyScVal(xdr.ScVal{Type: xdr.ScValTypeScvU32}, 0))
+	assert.Equal(t, "ScValTypeScvVec", formatKeyScVal(xdr.ScVal{Type: xdr.ScValTypeScvVec}, 0))
+	assert.Equal(t, "ScValTypeScvMap", formatKeyScVal(xdr.ScVal{Type: xdr.ScValTypeScvMap}, 0))
 	assert.Equal(t, "ledger entry (LedgerEntryTypeAccount)", describeLedgerKey(xdr.LedgerKey{Type: xdr.LedgerEntryTypeAccount}))
 	assert.Equal(t, "ledger entry (LedgerEntryTypeTrustline)", describeLedgerKey(xdr.LedgerKey{Type: xdr.LedgerEntryTypeTrustline}))
 	assert.Equal(t, "ledger entry (LedgerEntryTypeContractData)", describeLedgerKey(xdr.LedgerKey{Type: xdr.LedgerEntryTypeContractData}))
@@ -271,11 +272,11 @@ func TestFormatFootprints_Descriptions(t *testing.T) {
 	assert.Equal(t, "ledger entry (LedgerEntryTypeLiquidityPool)", describeLedgerKey(xdr.LedgerKey{Type: xdr.LedgerEntryTypeLiquidityPool}))
 	assert.Equal(t, "ledger entry (LedgerEntryTypeConfigSetting)", describeLedgerKey(xdr.LedgerKey{Type: xdr.LedgerEntryTypeConfigSetting}))
 	assert.Equal(t, "ledger entry (LedgerEntryTypeTtl)", describeLedgerKey(xdr.LedgerKey{Type: xdr.LedgerEntryTypeTtl}))
-	assert.Equal(t, "ScValTypeScvAddress", formatScVal(xdr.ScVal{Type: xdr.ScValTypeScvAddress}, 0))
-	assert.Equal(t, "ScValTypeScvBool", formatScVal(xdr.ScVal{Type: xdr.ScValTypeScvBool}, 0))
-	assert.Equal(t, "ScValTypeScvString", formatScVal(xdr.ScVal{Type: xdr.ScValTypeScvString}, 0))
-	assert.Equal(t, "ScValTypeScvSymbol", formatScVal(xdr.ScVal{Type: xdr.ScValTypeScvSymbol}, 0))
-	assert.Equal(t, "ScValTypeScvBytes", formatScVal(xdr.ScVal{Type: xdr.ScValTypeScvBytes}, 0))
+	assert.Equal(t, "ScValTypeScvAddress", formatKeyScVal(xdr.ScVal{Type: xdr.ScValTypeScvAddress}, 0))
+	assert.Equal(t, "ScValTypeScvBool", formatKeyScVal(xdr.ScVal{Type: xdr.ScValTypeScvBool}, 0))
+	assert.Equal(t, "ScValTypeScvString", formatKeyScVal(xdr.ScVal{Type: xdr.ScValTypeScvString}, 0))
+	assert.Equal(t, "ScValTypeScvSymbol", formatKeyScVal(xdr.ScVal{Type: xdr.ScValTypeScvSymbol}, 0))
+	assert.Equal(t, "ScValTypeScvBytes", formatKeyScVal(xdr.ScVal{Type: xdr.ScValTypeScvBytes}, 0))
 }
 
 // TestParseTransactionData_Footprints checks that the footprint kept with the counts is the

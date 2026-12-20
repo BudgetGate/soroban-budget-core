@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/stellar/go-stellar-sdk/network"
 	"github.com/stellar/go-stellar-sdk/xdr"
@@ -75,6 +76,18 @@ func FetchNetworkCaps(ctx context.Context, rpcURL string) (NetworkCaps, error) {
 	return NetworkCaps{ProtocolVersion: protocol, Passphrase: passphrase, Ledger: ledger, Limits: limits}, nil
 }
 
+// limitMetrics is the fixed order metrics are listed in the report and by --show-caps.
+var limitMetrics = []string{"CPUInstructions", "ReadBytes", "WriteBytes", "ReadEntries", "WriteEntries"}
+
+// formatLimits returns the Limits line that the report footer and --show-caps print.
+func formatLimits(limits map[string]int64) string {
+	parts := make([]string, len(limitMetrics))
+	for i, metric := range limitMetrics {
+		parts[i] = fmt.Sprintf("%s %d", metric, limits[metric])
+	}
+	return "Limits: " + strings.Join(parts, ", ") + "."
+}
+
 // parseCapEntries maps a getLedgerEntries response for capSettings to limits by metric name.
 //
 // read_entries counts every footprint entry, so its limit is TxMaxFootprintEntries, not
@@ -119,7 +132,7 @@ func parseCapEntries(body []byte) (map[string]int64, int64, error) {
 		}
 	}
 
-	for _, metric := range []string{"CPUInstructions", "ReadBytes", "WriteBytes", "ReadEntries", "WriteEntries"} {
+	for _, metric := range limitMetrics {
 		if limits[metric] <= 0 {
 			return nil, 0, fmt.Errorf("getLedgerEntries: no limit for %s in the network's config settings", metric)
 		}

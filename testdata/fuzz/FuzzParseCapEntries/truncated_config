@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"result\": {\n    \"entries\": [\n      {\n        \"key\": \"AAAACAAAAAE=\",\n        \"xdr\": \"AAAACAAAAAEAAAAAIpIZAAAAAAAX14QAAAAAAAAAAAMCgAAA\",\n        \"lastModifiedLedgerSeq\": 5194532,\n        \"extXdr\": \"AAAAAA==\"\n      },\n      {\n        \"key\": \"AAAACAAAAAI=\",\n        \"xdr\": \"AAAACAAAAAIAAAfQAAYagAAAB9AABIgoAAAAyAADDUAAAADIAAIEAA")

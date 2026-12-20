@@ -1,6 +1,9 @@
 package main
 
 import (
+	"fmt"
+	"strings"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"testing"
@@ -377,4 +380,139 @@ func TestCompareSnapshots_AddedFunctionValues(t *testing.T) {
 	// Entry counts missing from the new snapshot (e.g. a 1.0 file) are reported as unavailable.
 	assert.True(t, results[3].Unavailable && results[3].Added)
 	assert.True(t, results[4].Unavailable && results[4].Added)
+}
+
+// The report shows a function-level summary, puts attention rows in the main table, and folds
+// rows with status OK into a details block with a blank line after summary.
+func TestFormatDiffs_SummaryAndCollapse(t *testing.T) {
+	ok := DiffResult{FunctionName: "f", Metric: "ReadBytes", BaselineValue: 1, NewValue: 1, HasCap: true}
+	tests := []struct {
+		name        string
+		results     []DiffResult
+		wantSummary string
+		wantMain    []string // rows outside the details block
+		wantFolded  []string // rows inside the details block (OK rows only)
+	}{
+		{
+			name:        "only unchanged rows",
+			results:     []DiffResult{ok, {FunctionName: "g", Metric: "CPUInstructions", BaselineValue: 2, NewValue: 2, HasCap: true}},
+			wantSummary: "**No changes · 2 unchanged** (2 functions)",
+			wantFolded:  []string{"| f | ReadBytes |", "| g | CPUInstructions |"},
+		},
+		{
+			name: "one regression among many OK rows",
+			results: []DiffResult{
+				ok,
+				{FunctionName: "bad", Metric: "CPUInstructions", BaselineValue: 1, NewValue: 9, Delta: 8, DeltaPct: 800, HasCap: true, Regression: true},
+				{FunctionName: "g", Metric: "ReadBytes", BaselineValue: 3, NewValue: 3, HasCap: true},
+			},
+			wantSummary: "**1 regressed · 2 unchanged** (3 functions)",
+			wantMain:    []string{"| bad | CPUInstructions |", "❌ REGRESSION"},
+			wantFolded:  []string{"| f | ReadBytes |", "| g | ReadBytes |"},
+		},
+		{
+			name: "new and removed only",
+			results: []DiffResult{
+				{FunctionName: "added", Metric: "CPUInstructions", NewValue: 10, HasCap: true, Added: true},
+				{FunctionName: "gone", Removed: true},
+			},
+			wantSummary: "**1 new · 1 removed** (2 functions)",
+			wantMain:    []string{"| added | CPUInstructions |", "🆕 NEW", "| gone | — |", "🗑️ REMOVED"},
+		},
+		{
+			name: "cap warning without regression",
+			results: []DiffResult{
+				{FunctionName: "hot", Metric: "CPUInstructions", BaselineValue: 90, NewValue: 95, Delta: 5, DeltaPct: 5.56, AbsoluteCapPct: 95, HasCap: true, CapWarning: true},
+			},
+			wantSummary: "**1 cap warning** (1 function)",
+			wantMain:    []string{"⚠️ CAP WARNING"},
+		},
+		{
+			name: "function with regression and OK metric counts once as regressed",
+			results: []DiffResult{
+				{FunctionName: "f", Metric: "CPUInstructions", BaselineValue: 1, NewValue: 9, Delta: 8, DeltaPct: 800, HasCap: true, Regression: true},
+				{FunctionName: "f", Metric: "ReadBytes", BaselineValue: 1, NewValue: 1, HasCap: true},
+			},
+			wantSummary: "**1 regressed** (1 function)",
+			wantMain:    []string{"| f | CPUInstructions |", "❌ REGRESSION"},
+			wantFolded:  []string{"| f | ReadBytes |", "✅ OK"},
+		},
+		{
+			name: "every status at once",
+			results: []DiffResult{
+				{FunctionName: "reg", Metric: "CPUInstructions", BaselineValue: 1, NewValue: 9, Delta: 8, DeltaPct: 800, HasCap: true, Regression: true},
+				{FunctionName: "reg", Metric: "ReadBytes", BaselineValue: 1, NewValue: 1, HasCap: true},
+				{FunctionName: "warn", Metric: "CPUInstructions", BaselineValue: 90, NewValue: 90, AbsoluteCapPct: 90, HasCap: true, CapWarning: true},
+				{FunctionName: "new", Metric: "CPUInstructions", NewValue: 10, HasCap: true, Added: true},
+				{FunctionName: "gone", Removed: true},
+				{FunctionName: "missing", Metric: "ReadEntries", Unavailable: true},
+				{FunctionName: "fine", Metric: "ReadBytes", BaselineValue: 1, NewValue: 1, HasCap: true},
+			},
+			wantSummary: "**1 regressed · 1 cap warning · 1 new · 1 removed · 1 not reported · 1 unchanged** (6 functions)",
+			wantMain:    []string{"❌ REGRESSION", "⚠️ CAP WARNING", "🆕 NEW", "🗑️ REMOVED", "➖ NOT REPORTED"},
+			wantFolded:  []string{"| fine | ReadBytes |", "✅ OK"},
+		},
+		{
+			name: "removals allowed and failed are marked differently",
+			results: []DiffResult{
+				{FunctionName: "ok-gone", Removed: true, RemovalAllowed: true},
+				{FunctionName: "bad-gone", Removed: true, RemovalFailed: true},
+				{FunctionName: "plain-gone", Removed: true},
+			},
+			wantSummary: "**3 removed** (3 functions)",
+			wantMain:    []string{"| ok-gone | — | n/a | n/a | n/a | n/a | n/a | 🗑️ REMOVED (allowed) |", "| bad-gone | — | n/a | n/a | n/a | n/a | n/a | ❌ REMOVED |", "| plain-gone | — | n/a | n/a | n/a | n/a | n/a | 🗑️ REMOVED |"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out := FormatDiffs(tt.results)
+			assert.Contains(t, out, tt.wantSummary)
+			mainPart, foldedPart, hasDetails := strings.Cut(out, "<details>")
+			if len(tt.wantFolded) > 0 {
+				require.True(t, hasDetails, "expected a details block:\n%s", out)
+				assert.Contains(t, foldedPart, "<summary>Unchanged (")
+				assert.Contains(t, foldedPart, "</summary>\n\n| Function | Metric |", "a blank line is needed after summary for GitHub to render the table")
+				for _, row := range tt.wantFolded {
+					assert.Contains(t, foldedPart, row)
+				}
+			}
+			for _, row := range tt.wantMain {
+				assert.Contains(t, mainPart, row)
+			}
+			if len(tt.wantMain) == 0 {
+				assert.NotContains(t, mainPart, "| Function | Metric |", "the main table is omitted when there are no attention rows")
+			}
+			// The full layout has the same values and no details block.
+			full := FormatDiffsFull(tt.results)
+			assert.NotContains(t, full, "<details>")
+			assert.Contains(t, full, tt.wantSummary)
+		})
+	}
+}
+
+func TestFormatDiffs_100Functions(t *testing.T) {
+	base := &Snapshot{SchemaVersion: CurrentSchemaVersion}
+	cur := &Snapshot{SchemaVersion: CurrentSchemaVersion}
+	for i := 0; i < 100; i++ {
+		cost := FunctionCost{
+			Name: fmt.Sprintf("fn_%03d", i), CPUInstructions: 1000, ReadBytes: 100, WriteBytes: 10,
+			ReadEntries: int64Ptr(1), WriteEntries: int64Ptr(1),
+		}
+		base.Functions = append(base.Functions, cost)
+		next := cost
+		if i == 42 {
+			next.CPUInstructions = 5000
+		}
+		cur.Functions = append(cur.Functions, next)
+	}
+	results := CompareSnapshots(base, cur, Thresholds{MaxDeltaPct: 10})
+	out := FormatDiffs(results)
+	assert.Contains(t, out, "**1 regressed · 99 unchanged** (100 functions)")
+	assert.Contains(t, out, "| fn_042 | CPUInstructions | 1000 | 5000 | 4000 | 400.00% |")
+	assert.Contains(t, out, "<summary>Unchanged (499 rows)</summary>")
+	mainPart, foldedPart, _ := strings.Cut(out, "<details>")
+	assert.Contains(t, mainPart, "| fn_042 | CPUInstructions |")
+	assert.NotContains(t, mainPart, "| fn_001 |")
+	assert.Contains(t, foldedPart, "| fn_001 |")
+	assert.Contains(t, foldedPart, "| fn_099 |")
 }
