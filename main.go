@@ -168,8 +168,17 @@ func newFlagSet() (*flag.FlagSet, *options) {
 // callers can use it as-is; progress and error messages go to stderr. Help asked for with -h goes
 // to stdout and exits 0; usage shown after an error goes to stderr and exits 2.
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	if len(args) > 0 && args[0] == "accept" {
-		return runAccept(args[1:], stdin, stdout, stderr)
+	if len(args) > 0 {
+		switch args[0] {
+		case "accept":
+			return runAccept(args[1:], stdin, stdout, stderr)
+		case "validate":
+			return runValidate(args[1:], stdout, stderr)
+		case "merge":
+			return runMerge(args[1:], stdin, stdout, stderr)
+		case "history":
+			return runHistory(args[1:], stdin, stdout, stderr)
+		}
 	}
 	var server runServer
 	code := runWith(ctx, args, stdin, stdout, stderr, &server)

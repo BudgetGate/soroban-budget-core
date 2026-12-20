@@ -517,6 +517,27 @@ A baseline that is refreshed on every merge lets a cost creep up in steps that e
 ./budget-core --baseline baseline.json --reference v0.3.0.json --max-reference-delta-pct 25 --fixture fixture.json
 ```
 
+### Offline commands (`validate`, `merge`, `history`)
+
+```bash
+# Check that snapshot files are valid (offline, reports every problem).
+budget-core validate snapshot.json [other.json...]
+
+# Merge snapshots from parallel jobs into one (offline).
+budget-core merge a.json b.json --output merged.json
+budget-core merge a.json b.json --output merged.json --prefix
+
+# Keep a local cost history (offline, atomic write).
+budget-core history append --history history.json snapshot.json
+budget-core history append --history history.json snapshot.json --limit 200
+
+# Summarise a history file (offline).
+budget-core history report history.json
+budget-core history report history.json --since 2026-01-01
+```
+
+`validate` exits `2` when any file is invalid. `merge` exits `2` on conflicting inputs. `history append` refuses to overwrite an invalid history file. `history report` exits `2` when `--since` matches no snapshot or the range spans networks.
+
 ### Accepting a regression for chosen functions (`accept`)
 
 `budget-core accept --baseline b.json --new n.json --only transfer --output b.json` writes a baseline where only the functions named with `--only` (repeat it for several) take their values from the new snapshot; every other function keeps its baseline values. It prints the old and new CPU, read bytes and write bytes of each accepted function on stderr. Both snapshots must be from the same network and use the same supported `schema_version`; an unknown name exits `2` and lists the close ones. Since the result mixes two measurements, `generated_at` and, when the new snapshot has one, `commit_sha` are taken from the new snapshot. Nothing is measured, so no RPC is needed.
