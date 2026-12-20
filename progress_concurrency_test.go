@@ -146,7 +146,8 @@ func TestSimConcurrencyOrder(t *testing.T) {
 	concurrentCode := run(context.Background(), []string{"--baseline", empty, "--fixture", fixture, "--rpc-url", rpc.URL, "--sim-concurrency", "3", "--output-json", concurrentOut}, strings.NewReader(""), &concurrentStdout, &concurrentStderr)
 	require.Equal(t, exitOK, concurrentCode, concurrentStderr.String())
 	assert.Equal(t, []string{"entry-c", "entry-b", "entry-a"}, log.snapshot(), "concurrent completion order should be reversed by the delays")
-	assert.Equal(t, serialStdout.String(), concurrentStdout.String(), "report bytes must not depend on completion order")
+	// Each run is measured at its own time, which the header shows.
+	assert.Equal(t, measuredNow.ReplaceAllString(serialStdout.String(), "measured <now> ("), measuredNow.ReplaceAllString(concurrentStdout.String(), "measured <now> ("), "report bytes must not depend on completion order")
 
 	read := func(path string) *Snapshot {
 		t.Helper()
