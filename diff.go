@@ -61,6 +61,8 @@ type DiffResult struct {
 	// Rename detection by unique fixture_id (#117).
 	RenamedFrom string
 	RenamedTo   string
+	// On a result with RenamedFrom: the old function's value of this metric (set false when unknown).
+	RenamedBaseline metricVal
 }
 
 func CompareSnapshots(baseline, newSnapshot *Snapshot, thresholds Thresholds) []DiffResult {
@@ -123,6 +125,10 @@ func annotateRenames(baseline, newSnapshot *Snapshot, results []DiffResult) {
 		baseNames[fn.Name] = true
 	}
 
+	oldByName := make(map[string]FunctionCost, len(baseline.Functions))
+	for _, fn := range baseline.Functions {
+		oldByName[fn.Name] = fn
+	}
 	oldToNew := make(map[string]string)
 	newToOld := make(map[string]string)
 	for fid, newList := range newByFixture {
@@ -148,6 +154,7 @@ func annotateRenames(baseline, newSnapshot *Snapshot, results []DiffResult) {
 		} else if results[i].Added {
 			if from, ok := newToOld[results[i].FunctionName]; ok {
 				results[i].RenamedFrom = from
+				results[i].RenamedBaseline = metricOf(oldByName[from], results[i].Metric)
 			}
 		}
 	}
@@ -407,6 +414,9 @@ func regressionReasons(res DiffResult) []string {
 		flag := metricLimitFlag[res.Metric]
 		reasons = append(reasons, fmt.Sprintf("+%s > %s (%s)", formatCount(res.Delta), formatCount(res.AbsLimit), flag))
 	}
+	if res.BrokenBudget {
+		reasons = append(reasons, fmt.Sprintf("%s > %s (--budget)", formatCount(res.NewValue), formatCount(res.BudgetCeiling)))
+	}
 	if res.BrokenCeiling {
 		flag := metricCeilingFlag[res.Metric]
 		reasons = append(reasons, fmt.Sprintf("%s > %s (%s)", formatCount(res.NewValue), formatCount(res.CeilingLimit), flag))
@@ -573,7 +583,7 @@ func diffStatusParts(res DiffResult) []statusPart {
 func diffStatus(res DiffResult, ascii bool) string {
 	s := joinStatus(ascii, diffStatusParts(res)...)
 	if res.BrokenBudget {
-		s += fmt.Sprintf(" (over budget: %d)", res.BudgetCeiling)
+		s += fmt.Sprintf(" (over budget: %s)", formatCount(res.BudgetCeiling))
 	}
 	return s
 }
@@ -869,49 +879,37 @@ func formatDiffs(results []DiffResult, full, ascii bool) string {
 	return markdown.String()
 }
 
+// writeRenameNotes lists each likely rename with the old and new value of every metric side
+// by side, since the table shows the two names as one removed and one new function.
 func writeRenameNotes(b *strings.Builder, results []DiffResult, ascii bool) {
-	seen := make(map[string]bool)
-	var pairs [][2]string
+	var order []string
+	values := make(map[string][]string)
+	from := make(map[string]string)
 	for _, r := range results {
-		if r.RenamedFrom != "" && !seen[r.FunctionName] {
-			seen[r.FunctionName] = true
-			pairs = append(pairs, [2]string{r.RenamedFrom, r.FunctionName})
+		if r.RenamedFrom == "" {
+			continue
 		}
+		if _, ok := from[r.FunctionName]; !ok {
+			order = append(order, r.FunctionName)
+			from[r.FunctionName] = r.RenamedFrom
+		}
+		old, now := "not reported", "not reported"
+		if r.RenamedBaseline.set {
+			old = formatCount(r.RenamedBaseline.v)
+		}
+		if !r.Unavailable {
+			now = formatCount(r.NewValue)
+		}
+		values[r.FunctionName] = append(values[r.FunctionName], fmt.Sprintf("%s %s -> %s", r.Metric, old, now))
 	}
-	if len(pairs) == 0 {
+	if len(order) == 0 {
 		return
 	}
 	b.WriteString("\n### Possible renames (matched by fixture_id)\n\n")
-	for _, p := range pairs {
-		fmt.Fprintf(b, "- `%s` -> `%s` (looks like a rename from `%s`; side-by-side values shown in table)\n",
-			tableCell(p[0], ascii), tableCell(p[1], ascii), tableCell(p[0], ascii))
+	b.WriteString("Not compared: the exit code treats them as one removed and one new function.\n\n")
+	for _, name := range order {
+		fmt.Fprintf(b, "- `%s` -> `%s`: %s\n", tableCell(from[name], ascii), tableCell(name, ascii), strings.Join(values[name], ", "))
 	}
-}
-
-// formatGroupedInt formats an integer with comma thousands separators (e.g. 291,573).
-func formatGroupedInt(n int64) string {
-	neg := n < 0
-	if neg {
-		n = -n
-	}
-	s := strconv.FormatInt(n, 10)
-	if len(s) <= 3 {
-		if neg {
-			return "-" + s
-		}
-		return s
-	}
-	var out []byte
-	for i, c := range s {
-		if i > 0 && (len(s)-i)%3 == 0 {
-			out = append(out, ',')
-		}
-		out = append(out, byte(c))
-	}
-	if neg {
-		return "-" + string(out)
-	}
-	return string(out)
 }
 
 // displayWidth returns terminal display width, accounting for wide/emoji runes.
@@ -954,11 +952,11 @@ func FormatTextDiffs(results []DiffResult) string {
 		case res.Unavailable:
 			rows = append(rows, []string{name, res.Metric, "n/a", "n/a", "n/a", "n/a", "n/a", status})
 		case res.Added:
-			rows = append(rows, []string{name, res.Metric, "n/a", formatGroupedInt(res.NewValue), "n/a", "n/a", formatCapPct(res), status})
+			rows = append(rows, []string{name, res.Metric, "n/a", formatCount(res.NewValue), "n/a", "n/a", formatCapPct(res), status})
 		default:
 			rows = append(rows, []string{
-				name, res.Metric, formatGroupedInt(res.BaselineValue), formatGroupedInt(res.NewValue),
-				formatGroupedInt(res.Delta), formatChangePct(res), formatCapPct(res), status,
+				name, res.Metric, formatCount(res.BaselineValue), formatCount(res.NewValue),
+				formatCount(res.Delta), formatChangePct(res), formatCapPct(res), status,
 			})
 		}
 	}
