@@ -182,6 +182,12 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return runMerge(args[1:], stdin, stdout, stderr)
 		case "history":
 			return runHistory(args[1:], stdin, stdout, stderr)
+		case "show":
+			return runShow(args[1:], stdin, stdout, stderr)
+		case "migrate":
+			return runMigrate(args[1:], stdin, stdout, stderr)
+		case "inspect":
+			return runInspect(args[1:], stdin, stdout, stderr)
 		}
 	}
 	var server runServer

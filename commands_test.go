@@ -3,11 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/stellar/go-stellar-sdk/xdr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -330,4 +332,331 @@ func TestHistoryReportGapsAndChanges(t *testing.T) {
 	stdout.Reset()
 	require.Equal(t, exitOK, run(context.Background(), []string{"history", "report", hist, "--since", "2026-12-01T12:00:00Z"}, strings.NewReader(""), &stdout, &stderr), stderr.String())
 	assert.Contains(t, stdout.String(), "History report: 1 snapshots")
+}
+
+func runCLI(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	code := run(context.Background(), args, strings.NewReader(""), &stdout, &stderr)
+	return code, stdout.String(), stderr.String()
+}
+
+func TestShowSnapshotTable(t *testing.T) {
+	code, out, errOut := runCLI(t, "show", "testdata/snapshot_testnet.json")
+	require.Equal(t, exitOK, code, errOut)
+	assert.Empty(t, errOut)
+	for _, want := range []string{
+		"Schema: 2.0",
+		"Network: testnet",
+		"Generated at: 2026-10-26T23:21:33Z",
+		"Commit: not reported",
+		"Functions: 2",
+		"| Function | CPU Instructions | Memory (bytes) | Read Bytes | Write Bytes | Read Entries | Write Entries | % of Network Cap |",
+		"| balance_check | 91406 | not reported | 144 | 0 | 2 | 0 | 0.50% |",
+		"| transfer_to_contract | 218663 | not reported | 144 | 368 | 3 | 2 | 1.00% |",
+	} {
+		assert.Contains(t, out, want)
+	}
+}
+
+func TestShowUnknownAndOldCapValues(t *testing.T) {
+	snap := `{
+  "schema_version": "1.0",
+  "network": "testnet",
+  "generated_at": "",
+  "commit_sha": "",
+  "functions": [
+    {"name": "old", "cpu_instructions": 10, "memory_bytes": 99, "read_bytes": 1, "write_bytes": 2, "pct_of_network_cap": 0},
+    {"name": "a|b<c>", "cpu_instructions": 20, "memory_bytes": null, "read_bytes": 1, "write_bytes": 2, "read_entries": null, "write_entries": null, "pct_of_network_cap": 0.25}
+  ]
+}`
+	file := writeTemp(t, "old.json", snap)
+	code, out, errOut := runCLI(t, "show", file)
+	require.Equal(t, exitOK, code, errOut)
+	assert.Contains(t, out, "Generated at: not reported")
+	assert.Contains(t, out, "| old | 10 | 99 | 1 | 2 | not reported | not reported | not recorded |")
+	assert.Contains(t, out, `| a\|b&lt;c&gt; | 20 | not reported | 1 | 2 | not reported | not reported | 0.25% |`, "names are escaped as in the report")
+}
+
+func TestShowSort(t *testing.T) {
+	snap := `{"schema_version":"2.0","network":"testnet","generated_at":"2026-01-01T00:00:00Z","functions":[
+		{"name":"beta","cpu_instructions":30,"memory_bytes":null,"read_bytes":1,"write_bytes":2,"read_entries":1,"write_entries":0,"pct_of_network_cap":1},
+		{"name":"alpha","cpu_instructions":10,"memory_bytes":5,"read_bytes":1,"write_bytes":2,"read_entries":1,"write_entries":0,"pct_of_network_cap":1},
+		{"name":"gamma","cpu_instructions":20,"memory_bytes":null,"read_bytes":1,"write_bytes":2,"read_entries":1,"write_entries":0,"pct_of_network_cap":1}
+	]}`
+	file := writeTemp(t, "s.json", snap)
+	rows := func(args ...string) []string {
+		code, out, errOut := runCLI(t, append([]string{"show", file}, args...)...)
+		require.Equal(t, exitOK, code, errOut)
+		var names []string
+		for _, line := range strings.Split(out, "\n") {
+			if strings.HasPrefix(line, "| ") && !strings.HasPrefix(line, "| Function") && !strings.HasPrefix(line, "|---") {
+				names = append(names, strings.TrimSpace(strings.Split(line, "|")[1]))
+			}
+		}
+		return names
+	}
+	assert.Equal(t, []string{"alpha", "beta", "gamma"}, rows(), "default sorts by name")
+	assert.Equal(t, []string{"alpha", "beta", "gamma"}, rows("--sort", "name"))
+	assert.Equal(t, []string{"beta", "gamma", "alpha"}, rows("--sort", "cpu_instructions"), "metrics sort highest first")
+	assert.Equal(t, []string{"alpha", "beta", "gamma"}, rows("--sort=memory_bytes"), "missing metrics sort last")
+	assert.Equal(t, []string{"alpha", "beta", "gamma"}, rows("--sort", "memory_bytes"))
+}
+
+func TestShowUsageErrors(t *testing.T) {
+	for _, tc := range []struct{ args []string }{
+		{[]string{"show"}},
+		{[]string{"show", "testdata/snapshot_testnet.json", "extra.json"}},
+		{[]string{"show", "testdata/snapshot_testnet.json", "--sort", "nope"}},
+		{[]string{"show", "testdata/snapshot_testnet.json", "--bogus"}},
+	} {
+		code, out, errOut := runCLI(t, tc.args...)
+		assert.Equal(t, exitError, code)
+		assert.Empty(t, out)
+		assert.NotEmpty(t, errOut)
+	}
+	code, _, errOut := runCLI(t, "show", "no-such-file.json")
+	assert.Equal(t, exitError, code)
+	assert.Contains(t, errOut, "Error reading snapshot")
+}
+
+func TestMigrateOldSnapshot(t *testing.T) {
+	old := `{"schema_version":"1.0","network":"testnet","generated_at":"2025-01-01T00:00:00Z","commit_sha":"abc","functions":[
+		{"name":"f","cpu_instructions":1000,"memory_bytes":12,"read_bytes":1,"write_bytes":2,"pct_of_network_cap":0}
+	]}`
+	in := writeTemp(t, "old.json", old)
+	outPath := filepath.Join(t.TempDir(), "new.json")
+	code, _, errOut := runCLI(t, "migrate", in, "--output", outPath)
+	require.Equal(t, exitOK, code, errOut)
+	assert.Contains(t, errOut, "cpu_instructions in 1.0 snapshots include the RPC's simulation padding")
+	assert.Contains(t, errOut, "not comparable")
+	assert.Contains(t, errOut, "nothing is estimated")
+
+	data, err := os.ReadFile(outPath)
+	require.NoError(t, err)
+	var s Snapshot
+	require.NoError(t, json.Unmarshal(data, &s))
+	assert.Equal(t, "2.0", s.SchemaVersion)
+	require.Len(t, s.Functions, 1)
+	assert.Equal(t, int64(1000), s.Functions[0].CPUInstructions, "CPU kept as recorded, not guessed")
+	assert.NotNil(t, s.Functions[0].MemoryBytes)
+	assert.Nil(t, s.Functions[0].ReadEntries, "missing entry counts stay unknown")
+	assert.Nil(t, s.Functions[0].WriteEntries)
+	assert.Contains(t, string(data), `"read_entries": null`)
+	assert.Contains(t, string(data), `"write_entries": null`)
+}
+
+func TestMigrateCurrentSnapshotCopiedUnchanged(t *testing.T) {
+	cur := "{\"schema_version\":\"2.0\",\"network\":\"testnet\",\"generated_at\":\"2026-01-01T00:00:00Z\",\"commit_sha\":\"\",\"functions\":[]}\n"
+	in := writeTemp(t, "cur.json", cur)
+	outPath := filepath.Join(t.TempDir(), "out.json")
+	code, _, errOut := runCLI(t, "migrate", in, "--output", outPath)
+	require.Equal(t, exitOK, code, errOut)
+	assert.Contains(t, errOut, "Already current")
+	got, err := os.ReadFile(outPath)
+	require.NoError(t, err)
+	assert.Equal(t, cur, string(got))
+}
+
+func TestMigrateHistoryFile(t *testing.T) {
+	hist := `{
+  "snapshots": [
+    {"schema_version": "1.0", "network": "testnet", "generated_at": "2025-01-01T00:00:00Z", "commit_sha": "", "functions": [{"name": "a", "cpu_instructions": 5, "memory_bytes": 1, "read_bytes": 0, "write_bytes": 0}]},
+    {"schema_version": "2.0", "network": "testnet", "generated_at": "2026-01-01T00:00:00Z", "commit_sha": "", "functions": []}
+  ]
+}`
+	in := writeTemp(t, "history.json", hist)
+	outPath := filepath.Join(t.TempDir(), "history-out.json")
+	code, _, errOut := runCLI(t, "migrate", in, "--output", outPath)
+	require.Equal(t, exitOK, code, errOut)
+	assert.Contains(t, errOut, "Migrated 1 of 2 snapshots; 1 were already current")
+	data, err := os.ReadFile(outPath)
+	require.NoError(t, err)
+	var parsed struct {
+		Snapshots []Snapshot `json:"snapshots"`
+	}
+	require.NoError(t, json.Unmarshal(data, &parsed))
+	require.Len(t, parsed.Snapshots, 2)
+	assert.Equal(t, "2.0", parsed.Snapshots[0].SchemaVersion)
+	assert.Nil(t, parsed.Snapshots[0].Functions[0].ReadEntries)
+	assert.Equal(t, "2.0", parsed.Snapshots[1].SchemaVersion)
+}
+
+func TestMigrateErrors(t *testing.T) {
+	bad := writeTemp(t, "v3.json", `{"schema_version":"3.0","functions":[]}`)
+	outPath := filepath.Join(t.TempDir(), "out.json")
+	code, out, errOut := runCLI(t, "migrate", bad, "--output", outPath)
+	assert.Equal(t, exitError, code)
+	assert.Empty(t, out)
+	assert.Contains(t, errOut, "unsupported snapshot schema_version")
+	code, _, _ = runCLI(t, "migrate", bad)
+	assert.Equal(t, exitError, code, "--output is required")
+	assert.NoFileExists(t, outPath)
+}
+
+func TestInspectCommittedFixtures(t *testing.T) {
+	code, out, errOut := runCLI(t, "inspect", "testdata/fixture.json")
+	require.Equal(t, exitOK, code, errOut)
+	assert.Contains(t, out, "Entry 1: balance_check")
+	assert.Contains(t, out, "source: GAUCRY35HXVR46RCJVZ6TEDTWAKIAYEXBC25POJ4MPEPEBELU2RDCQJJ")
+	assert.Contains(t, out, "contract: CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC")
+	assert.Contains(t, out, "function: balance")
+	assert.Contains(t, out, "auth entries: 0")
+	assert.Contains(t, out, "Entry 2: transfer_to_contract")
+	assert.Contains(t, out, "args: [GAUCRY35HXVR46RCJVZ6TEDTWAKIAYEXBC25POJ4MPEPEBELU2RDCQJJ, CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC, 10000000]")
+	assert.Contains(t, out, "auth entries: 1")
+
+	code, out, errOut = runCLI(t, "inspect", "testdata/counter/fixture_v1.json")
+	require.Equal(t, exitOK, code, errOut)
+	assert.Contains(t, out, "function: bump")
+}
+
+func TestInspectBadEntryContinuesAndExitsTwo(t *testing.T) {
+	bad := `[
+		{"name": "broken", "fixture_id": "b", "xdr": "AAAA"},
+		{"name": "good", "fixture_id": "g", "xdr": "AAAAAgAAAAB6WJBvRbhByu1v17qJ+EEGk2YGFdQ4ZMaO1IWybkY6rwAAAGQAUmjIAAAAPAAAAAAAAAAAAAAAAQAAAAAAAAAYAAAAAAAAAAH3fZJdSv75UNcYWSIncRzYnbELIgD+/P5WJkiQnhQAawAAAARidW1wAAAAAAAAAAAAAAAAAAAAAA=="}
+	]`
+	file := writeTemp(t, "bad.json", bad)
+	code, out, errOut := runCLI(t, "inspect", file)
+	assert.Equal(t, exitError, code)
+	assert.Contains(t, errOut, "")
+	assert.Contains(t, out, "Entry 1: broken")
+	assert.Contains(t, out, "error:")
+	assert.Contains(t, out, "Entry 2: good")
+	assert.Contains(t, out, "function: bump")
+}
+
+func TestReadableScValTypes(t *testing.T) {
+	b := true
+	i32 := xdr.Int32(-7)
+	v := scVec(scSym("a"), xdr.ScVal{Type: xdr.ScValTypeScvBool, B: &b}, xdr.ScVal{Type: xdr.ScValTypeScvI32, I32: &i32})
+	assert.Equal(t, "[a, true, -7]", readableScVal(v))
+
+	str := xdr.ScString("v\n")
+	m := scMap(scSym("k"), xdr.ScVal{Type: xdr.ScValTypeScvString, Str: &str})
+	assert.Equal(t, `{k: "v\n"}`, readableScVal(m))
+	assert.Equal(t, "10000000", readableScVal(xdr.ScVal{Type: xdr.ScValTypeScvI128, I128: &xdr.Int128Parts{Hi: 0, Lo: 10000000}}))
+	assert.Equal(t, "-1", readableScVal(xdr.ScVal{Type: xdr.ScValTypeScvI128, I128: &xdr.Int128Parts{Hi: -1, Lo: ^xdr.Uint64(0)}}))
+	raw := xdr.ScBytes{10, 11}
+	assert.Equal(t, "0x0a0b", readableScVal(xdr.ScVal{Type: xdr.ScValTypeScvBytes, Bytes: &raw}))
+}
+
+func TestReadableScValMoreTypes(t *testing.T) {
+	i64 := xdr.Int64(-9)
+	u32 := xdr.Uint32(7)
+	u64 := xdr.Uint64(18446744073709551615)
+	tp := xdr.TimePoint(1700000000)
+	dur := xdr.Duration(60)
+	empty := &xdr.ScVec{}
+	var nilVec *xdr.ScVec
+	contract := xdr.ContractId{1}
+	addr := xdr.ScAddress{Type: xdr.ScAddressTypeScAddressTypeContract, ContractId: &contract}
+	tests := []struct {
+		name string
+		v    xdr.ScVal
+		want string
+	}{
+		{"void", xdr.ScVal{Type: xdr.ScValTypeScvVoid}, "void"},
+		{"i64", xdr.ScVal{Type: xdr.ScValTypeScvI64, I64: &i64}, "-9"},
+		{"u32", xdr.ScVal{Type: xdr.ScValTypeScvU32, U32: &u32}, "7"},
+		{"u64", xdr.ScVal{Type: xdr.ScValTypeScvU64, U64: &u64}, "18446744073709551615"},
+		{"u128 high half", xdr.ScVal{Type: xdr.ScValTypeScvU128, U128: &xdr.UInt128Parts{Hi: 1, Lo: 0}}, "18446744073709551616"},
+		{"u256 low limb", xdr.ScVal{Type: xdr.ScValTypeScvU256, U256: &xdr.UInt256Parts{LoLo: 5}}, "5"},
+		{"u256 second limb", xdr.ScVal{Type: xdr.ScValTypeScvU256, U256: &xdr.UInt256Parts{LoHi: 1}}, "18446744073709551616"},
+		{"i256 minus one", xdr.ScVal{Type: xdr.ScValTypeScvI256, I256: &xdr.Int256Parts{HiHi: -1, HiLo: ^xdr.Uint64(0), LoHi: ^xdr.Uint64(0), LoLo: ^xdr.Uint64(0)}}, "-1"},
+		{"i256 positive", xdr.ScVal{Type: xdr.ScValTypeScvI256, I256: &xdr.Int256Parts{LoLo: 42}}, "42"},
+		{"timepoint", xdr.ScVal{Type: xdr.ScValTypeScvTimepoint, Timepoint: &tp}, "1700000000"},
+		{"duration", xdr.ScVal{Type: xdr.ScValTypeScvDuration, Duration: &dur}, "60"},
+		{"empty vec", xdr.ScVal{Type: xdr.ScValTypeScvVec, Vec: &empty}, "[]"},
+		{"nil vec", xdr.ScVal{Type: xdr.ScValTypeScvVec, Vec: &nilVec}, "[]"},
+		{"address", xdr.ScVal{Type: xdr.ScValTypeScvAddress, Address: &addr}, scAddressText(addr)},
+		{"address missing", xdr.ScVal{Type: xdr.ScValTypeScvAddress}, "address"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, readableScVal(tt.v))
+		})
+	}
+	assert.Equal(t, "0", i256Text(nil))
+	assert.Equal(t, "0", i256UnsignedText(nil))
+}
+
+func TestShowSortEveryMetric(t *testing.T) {
+	snap := `{"schema_version":"2.0","network":"testnet","generated_at":"2026-01-01T00:00:00Z","functions":[
+		{"name":"a","cpu_instructions":1,"read_bytes":3,"write_bytes":1,"read_entries":null,"write_entries":2,"pct_of_network_cap":0.5},
+		{"name":"b","cpu_instructions":2,"read_bytes":1,"write_bytes":3,"read_entries":4,"write_entries":null,"pct_of_network_cap":1.5},
+		{"name":"c","cpu_instructions":3,"read_bytes":2,"write_bytes":2,"read_entries":5,"write_entries":1,"pct_of_network_cap":1.5}
+	]}`
+	file := writeTemp(t, "metrics.json", snap)
+	rows := func(key string) []string {
+		code, out, errOut := runCLI(t, "show", file, "--sort", key)
+		require.Equal(t, exitOK, code, errOut)
+		var names []string
+		for _, line := range strings.Split(out, "\n") {
+			if strings.HasPrefix(line, "| ") && !strings.HasPrefix(line, "| Function") {
+				names = append(names, strings.TrimSpace(strings.Split(line, "|")[1]))
+			}
+		}
+		return names
+	}
+	assert.Equal(t, []string{"a", "c", "b"}, rows("read_bytes"))
+	assert.Equal(t, []string{"b", "c", "a"}, rows("write_bytes"))
+	assert.Equal(t, []string{"c", "b", "a"}, rows("read_entries"))
+	assert.Equal(t, []string{"a", "c", "b"}, rows("write_entries"))
+	assert.Equal(t, []string{"b", "c", "a"}, rows("pct_of_network_cap"), "ties sort by name")
+
+	code, out, _ := runCLI(t, "show", "--help")
+	assert.Equal(t, exitOK, code)
+	assert.Contains(t, out, "Sort keys:")
+	code, _, errOut := runCLI(t, "show", file, "--sort")
+	assert.Equal(t, exitError, code)
+	assert.Contains(t, errOut, "--sort needs a value.")
+	code, _, errOut = runCLI(t, "show", filepath.Join(t.TempDir(), "missing.json"))
+	assert.Equal(t, exitError, code)
+	assert.Contains(t, errOut, "Error reading snapshot")
+	var stdout, stderr bytes.Buffer
+	require.Equal(t, exitOK, run(context.Background(), []string{"show", "-"}, strings.NewReader(snap), &stdout, &stderr), stderr.String())
+	assert.Contains(t, stdout.String(), "Functions: 3")
+}
+
+func TestMigrateAndInspectUsage(t *testing.T) {
+	dir := t.TempDir()
+	old := writeTemp(t, "old.json", `{"schema_version":"1.0","network":"testnet","functions":[{"name":"f","cpu_instructions":1,"memory_bytes":2,"read_bytes":3,"write_bytes":4}]}`)
+	tests := []struct {
+		name       string
+		args       []string
+		stdin      string
+		want       int
+		wantStdout string
+		wantStderr string
+	}{
+		{name: "migrate help", args: []string{"migrate", "--help"}, want: exitOK, wantStdout: "Usage: budget-core migrate"},
+		{name: "migrate --output without a value", args: []string{"migrate", old, "--output"}, want: exitError, wantStderr: "--output needs a value."},
+		{name: "migrate unknown option", args: []string{"migrate", old, "--nope"}, want: exitError, wantStderr: "Unknown option --nope."},
+		{name: "migrate missing file", args: []string{"migrate", filepath.Join(dir, "nope.json"), "--output", "-"}, want: exitError, wantStderr: "Error reading"},
+		{name: "migrate empty input", args: []string{"migrate", "-", "--output", "-"}, stdin: "  ", want: exitError, wantStderr: "input is empty"},
+		{name: "migrate a fixture array", args: []string{"migrate", "-", "--output", "-"}, stdin: "[]", want: exitError, wantStderr: `expected a snapshot or a history file`},
+		{name: "migrate bad JSON", args: []string{"migrate", "-", "--output", "-"}, stdin: "{", want: exitError, wantStderr: "Error reading -"},
+		{name: "migrate snapshots not an array", args: []string{"migrate", "-", "--output", "-"}, stdin: `{"snapshots": 3}`, want: exitError, wantStderr: `"snapshots" must be an array`},
+		{name: "migrate unknown schema", args: []string{"migrate", "-", "--output", "-"}, stdin: `{"schema_version": "9.0", "functions": []}`, want: exitError, wantStderr: "9.0"},
+		{name: "migrate equals form to stdout", args: []string{"migrate", old, "--output=-"}, want: exitOK, wantStdout: `"schema_version": "2.0"`, wantStderr: "Warning: migrated from schema 1.0 to 2.0."},
+		{name: "migrate -o form", args: []string{"migrate", old, "-o", filepath.Join(dir, "o.json")}, want: exitOK, wantStderr: "Wrote "},
+		{name: "migrate -o= form", args: []string{"migrate", old, "-o=" + filepath.Join(dir, "o2.json")}, want: exitOK, wantStderr: "Wrote "},
+		{name: "migrate to a folder", args: []string{"migrate", old, "--output", dir}, want: exitError, wantStderr: "Error writing"},
+		{name: "inspect help", args: []string{"inspect", "--help"}, want: exitOK, wantStdout: "Usage: budget-core inspect"},
+		{name: "inspect unknown option", args: []string{"inspect", "--nope"}, want: exitError, wantStderr: "Unknown option --nope."},
+		{name: "inspect without a file", args: []string{"inspect"}, want: exitError, wantStderr: "Usage: budget-core inspect"},
+		{name: "inspect missing file", args: []string{"inspect", filepath.Join(dir, "nope.json")}, want: exitError, wantStderr: "Error opening fixture"},
+		{name: "inspect bad JSON", args: []string{"inspect", "-"}, stdin: "{", want: exitError, wantStderr: "Error decoding fixture JSON"},
+		{name: "inspect empty xdr", args: []string{"inspect", "-"}, stdin: `[{"name": "f", "xdr": " "}]`, want: exitError, wantStdout: "error: entry has no xdr"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			got := run(context.Background(), tt.args, strings.NewReader(tt.stdin), &stdout, &stderr)
+			assert.Equal(t, tt.want, got, "stdout: %s\nstderr: %s", stdout.String(), stderr.String())
+			assert.Contains(t, stdout.String(), tt.wantStdout)
+			assert.Contains(t, stderr.String(), tt.wantStderr)
+		})
+	}
 }

@@ -90,7 +90,7 @@ Config file:
 // writeHelp prints the help text: description, examples, grouped flags, exit codes, environment.
 // Each flag's description comes from the flag itself, so the text cannot drift from the code.
 func writeHelp(w io.Writer, fs *flag.FlagSet) {
-	fmt.Fprintf(w, "%s\n\nUsage: budget-core [--baseline <file>] [options]\n       budget-core [--baseline <file>] --new <file> | --fixture <file>\n       budget-core accept --baseline <file> --new <file> --only <name> \\\n                          --output <file>\n\n%s\n", helpIntro, helpExamples)
+	fmt.Fprintf(w, "%s\n\nUsage: budget-core [--baseline <file>] [options]\n       budget-core [--baseline <file>] --new <file> | --fixture <file>\n       budget-core accept --baseline <file> --new <file> --only <name> \\\n                          --output <file>\n\n%s\n\n%s\n", helpIntro, helpExamples, subcommandHelp)
 	for _, g := range helpGroups() {
 		fmt.Fprintf(w, "\n%s:\n", g.title)
 		for _, hf := range g.flags {

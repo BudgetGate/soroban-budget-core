@@ -525,7 +525,7 @@ A baseline that is refreshed on every merge lets a cost creep up in steps that e
 ./budget-core --baseline baseline.json --reference v0.3.0.json --max-reference-delta-pct 25 --fixture fixture.json
 ```
 
-### Offline commands (`validate`, `merge`, `history`)
+### Offline commands (`validate`, `merge`, `history`, `show`, `migrate`, `inspect`)
 
 ```bash
 # Check that snapshot files are valid (offline, reports every problem).
@@ -545,6 +545,10 @@ budget-core history report history.json --since 2026-01-01
 ```
 
 `validate` exits `2` when any file is invalid. `merge` exits `2` on conflicting inputs. `history append` refuses to overwrite an invalid history file. `history report` exits `2` when `--since` matches no snapshot or the range spans networks.
+
+- `budget-core show <snapshot.json> [--sort name|metric]` prints a snapshot's metadata and one row per function with every metric. Unknown values say `not reported`; a stored cap share of `0` from an old snapshot says `not recorded`. `--sort` takes `name` (the default, alphabetical) or a metric (`cpu_instructions`, `memory_bytes`, `read_bytes`, `write_bytes`, `read_entries`, `write_entries`, `pct_of_network_cap`), highest first, with unknown values last. Function names are escaped as in the report.
+- `budget-core migrate <snapshot.json|history.json> --output <file>` upgrades a schema `1.0` snapshot, or a history file with a `snapshots` array, to `2.0`. Missing entry counts stay `null` (unknown); nothing is estimated. It warns that old `cpu_instructions` include the RPC's simulation padding and are not comparable with `2.0` values. A snapshot already at `2.0` is copied unchanged, with a note. `--output -` writes to standard output.
+- `budget-core inspect <fixture.json>` decodes a fixture into readable calls: each entry's name, source account, contract, function, arguments and number of auth entries. Addresses, integers, symbols, strings, bytes, booleans, vectors and maps are readable. It needs no network and never signs. An entry that cannot be decoded is reported, the rest are still shown, and the exit code is `2`.
 
 ### Accepting a regression for chosen functions (`accept`)
 

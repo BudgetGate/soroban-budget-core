@@ -569,3 +569,13 @@ func displayTime(s string) string {
 	}
 	return t.UTC().Format("2006-01-02")
 }
+
+// subcommandHelp is the list of word commands shown by --help. Each one is given before any flag.
+const subcommandHelp = `Commands (offline; give the command before any flag):
+  accept     Copy the new costs of chosen functions into a baseline.
+  validate   Check snapshot files with the parser a run uses.
+  merge      Join snapshots from parallel jobs into one.
+  history    append: add a snapshot to a local history; report: summarise it.
+  show       Print one snapshot as a table (--sort name or a metric).
+  migrate    Upgrade a 1.0 snapshot or a history file to schema 2.0.
+  inspect    Decode a fixture's calls (source, contract, function, args).`
