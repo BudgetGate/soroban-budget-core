@@ -1,3 +1,11 @@
+**Baseline:** commit not recorded, network mainnet, measured 2026-11-09T00:00:00Z (1 function)
+**New snapshot:** commit not recorded, network testnet, measured 2026-10-27T14:07:44Z (1 function)
+**Core:** dev · protocol 29
+⚠️ **Network mismatch:** the baseline was measured on mainnet and the new snapshot on testnet.
+⚠️ **Time gap:** the two snapshots were measured 12 days apart.
+
+**1 new** (1 function)
+
 | Function | Metric | Baseline | New | Delta | % Change | % of Cap | Status |
 |----------|--------|----------|-----|-------|----------|----------|--------|
 | bump | CPUInstructions | n/a | 449005 | n/a | n/a | 0.11% | 🆕 NEW |

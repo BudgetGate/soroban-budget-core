@@ -155,13 +155,13 @@ func TestExpectNetwork(t *testing.T) {
 			name:       "matching name",
 			args:       []string{"--baseline", path, "--new", path, "--rpc-url", rpc.URL, "--expect-network", "testnet"},
 			want:       exitOK,
-			wantStdout: "| Function | Metric |",
+			wantStdout: "**No changes** (0 functions)",
 		},
 		{
 			name:       "matching passphrase",
 			args:       []string{"--baseline", path, "--new", path, "--rpc-url", rpc.URL, "--expect-network", "Test SDF Network ; September 2015"},
 			want:       exitOK,
-			wantStdout: "| Function | Metric |",
+			wantStdout: "**No changes** (0 functions)",
 		},
 		{
 			name:       "mismatch",

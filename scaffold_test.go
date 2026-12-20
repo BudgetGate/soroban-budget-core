@@ -135,7 +135,7 @@ func ledgerEntriesRPC(t *testing.T, instance xdr.LedgerEntryData, code *xdr.Ledg
 }
 
 func TestScaffoldWritesSkeletonWithPlaceholders(t *testing.T) {
-	contract := testContractAddress(t)
+	contract := testJSONContractAddress(t)
 	hash := xdr.Hash{0xab, 0xcd}
 	spec := encodeSpecEntries(t,
 		specFunction("__constructor", specInput("admin", xdr.ScSpecTypeScSpecTypeAddress)),
@@ -203,7 +203,7 @@ func TestScaffoldWritesSkeletonWithPlaceholders(t *testing.T) {
 }
 
 func TestScaffoldPrintsToStdoutWithoutOutput(t *testing.T) {
-	contract := testContractAddress(t)
+	contract := testJSONContractAddress(t)
 	hash := xdr.Hash{0x01}
 	spec := encodeSpecEntries(t, specFunction("bump"))
 	wasm := wasmWithCustomSection(t, "contractspecv0", spec)
@@ -227,7 +227,7 @@ func TestScaffoldPrintsToStdoutWithoutOutput(t *testing.T) {
 }
 
 func TestScaffoldBuiltInAssetContractGivesHelpfulMessage(t *testing.T) {
-	contract := testContractAddress(t)
+	contract := testJSONContractAddress(t)
 	instance := contractInstanceEntry(t, contract, xdr.ContractExecutable{
 		Type: xdr.ContractExecutableTypeContractExecutableStellarAsset,
 	})
@@ -244,7 +244,7 @@ func TestScaffoldBuiltInAssetContractGivesHelpfulMessage(t *testing.T) {
 }
 
 func TestScaffoldErrors(t *testing.T) {
-	contract := testContractAddress(t)
+	contract := testJSONContractAddress(t)
 
 	t.Run("missing contract flag", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
@@ -284,4 +284,112 @@ func TestScaffoldErrors(t *testing.T) {
 		assert.Equal(t, exitError, code)
 		assert.Contains(t, stderr.String(), "contractspecv0")
 	})
+}
+
+// TestScaffoldScalarLabelsAreParserKeys checks the promise in scaffoldPlaceholder: a scalar
+// placeholder's key is a type the plain-JSON parser accepts, so replacing the value is enough.
+func TestScaffoldScalarLabelsAreParserKeys(t *testing.T) {
+	for _, typ := range []xdr.ScSpecType{
+		xdr.ScSpecTypeScSpecTypeBool, xdr.ScSpecTypeScSpecTypeVoid, xdr.ScSpecTypeScSpecTypeU32, xdr.ScSpecTypeScSpecTypeI32,
+		xdr.ScSpecTypeScSpecTypeU64, xdr.ScSpecTypeScSpecTypeI64, xdr.ScSpecTypeScSpecTypeU128, xdr.ScSpecTypeScSpecTypeI128,
+		xdr.ScSpecTypeScSpecTypeU256, xdr.ScSpecTypeScSpecTypeI256, xdr.ScSpecTypeScSpecTypeBytes, xdr.ScSpecTypeScSpecTypeString,
+		xdr.ScSpecTypeScSpecTypeSymbol, xdr.ScSpecTypeScSpecTypeAddress,
+	} {
+		label := specTypeLabel(xdr.ScSpecTypeDef{Type: typ})
+		t.Run(label, func(t *testing.T) {
+			_, err := parseTypedArg(json.RawMessage(`{"` + label + `": null}`))
+			if err != nil {
+				assert.NotContains(t, err.Error(), "unsupported type", "scaffold writes %q, which the parser does not know", label)
+			}
+		})
+	}
+	raw := scaffoldPlaceholder("data", xdr.ScSpecTypeDef{Type: xdr.ScSpecTypeScSpecTypeBytes})
+	assert.Contains(t, string(raw), `"bytes":"REPLACE: data (bytes, hex)"`)
+}
+
+func TestScaffoldUsageErrors(t *testing.T) {
+	contract := testJSONContractAddress(t)
+	hash := xdr.Hash{0x01}
+	spec := encodeSpecEntries(t, specFunction("f", xdr.ScSpecFunctionInputV0{Type: xdr.ScSpecTypeDef{Type: xdr.ScSpecTypeScSpecTypeU32}}))
+	instance := contractInstanceEntry(t, contract, xdr.ContractExecutable{Type: xdr.ContractExecutableTypeContractExecutableWasm, WasmHash: &hash})
+	code := contractCodeEntry(hash, wasmWithCustomSection(t, "contractspecv0", spec))
+	srv := ledgerEntriesRPC(t, instance, &code)
+	defer srv.Close()
+	dir := t.TempDir()
+	tests := []struct {
+		name       string
+		args       []string
+		want       int
+		wantStdout string
+		wantStderr string
+	}{
+		{name: "unknown flag", args: []string{"scaffold", "--nope"}, want: exitError, wantStderr: "Usage: budget-core scaffold"},
+		{name: "extra argument", args: []string{"scaffold", "--contract", contract, "extra"}, want: exitError, wantStderr: "takes no arguments after the options (got extra)"},
+		{name: "not a contract address", args: []string{"scaffold", "--contract", "GAUCRY35HXVR46RCJVZ6TEDTWAKIAYEXBC25POJ4MPEPEBELU2RDCQJJ"}, want: exitError, wantStderr: "Error: contract"},
+		{name: "unnamed input gets a numbered name", args: []string{"scaffold", "--contract", contract, "--rpc-url", srv.URL, "--output", "-"}, want: exitOK, wantStdout: "REPLACE: arg1 (u32)"},
+		{name: "output to a folder", args: []string{"scaffold", "--contract", contract, "--rpc-url", srv.URL, "--output", dir}, want: exitError, wantStderr: "Error writing"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			got := run(context.Background(), tt.args, strings.NewReader(""), &stdout, &stderr)
+			assert.Equal(t, tt.want, got, "stdout: %s\nstderr: %s", stdout.String(), stderr.String())
+			assert.Contains(t, stdout.String(), tt.wantStdout)
+			assert.Contains(t, stderr.String(), tt.wantStderr)
+		})
+	}
+}
+
+func TestContractFunctionsReportsEveryBrokenStep(t *testing.T) {
+	contract := testJSONContractAddress(t)
+	addr, err := contractScAddress(contract)
+	require.NoError(t, err)
+	hash := xdr.Hash{0x07}
+	wasmExec := xdr.ContractExecutable{Type: xdr.ContractExecutableTypeContractExecutableWasm, WasmHash: &hash}
+	goodInstance := contractInstanceEntry(t, contract, wasmExec)
+	notInstance := contractInstanceEntry(t, contract, wasmExec)
+	i32 := xdr.Int32(1)
+	notInstance.ContractData.Val = xdr.ScVal{Type: xdr.ScValTypeScvI32, I32: &i32}
+	noSpec := contractCodeEntry(hash, wasmWithCustomSection(t, "other", []byte{1}))
+	notWasm := contractCodeEntry(hash, []byte("not wasm"))
+	tests := []struct {
+		name     string
+		instance xdr.LedgerEntryData
+		code     *xdr.LedgerEntryData
+		want     string
+	}{
+		{"instance is not contract data", contractCodeEntry(hash, nil), nil, "not contract data"},
+		{"contract data is not an instance", notInstance, nil, "does not hold a contract instance"},
+		{"code entry missing", goodInstance, nil, "is missing on the network"},
+		{"code entry of another type", goodInstance, &goodInstance, "not contract code"},
+		{"code is not wasm", goodInstance, &notWasm, "read wasm custom sections"},
+		{"wasm without a spec", goodInstance, &noSpec, "has no contractspecv0 custom section"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := ledgerEntriesRPC(t, tt.instance, tt.code)
+			defer srv.Close()
+			_, _, err := contractFunctions(context.Background(), srv.URL, addr, contract)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.want)
+		})
+	}
+}
+
+func TestFetchLedgerEntryDataErrors(t *testing.T) {
+	answer := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(answer))
+	}))
+	defer srv.Close()
+	key := xdr.LedgerKey{Type: xdr.LedgerEntryTypeContractCode, ContractCode: &xdr.LedgerKeyContractCode{Hash: xdr.Hash{1}}}
+	for _, tt := range []struct{ answer, want string }{
+		{`{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"bad keys"}}`, "getLedgerEntries:"},
+		{`{"jsonrpc":"2.0","id":1,"result":{"entries":[{"xdr":"!!"}]}}`, "decode entry XDR"},
+	} {
+		answer = tt.answer
+		_, err := fetchLedgerEntryData(context.Background(), srv.URL, []xdr.LedgerKey{key})
+		require.Error(t, err, tt.answer)
+		assert.Contains(t, err.Error(), tt.want)
+	}
 }

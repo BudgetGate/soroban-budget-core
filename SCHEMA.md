@@ -26,7 +26,7 @@ This schema represents the JSON contract output by `soroban-budget-core`. It is 
 
 ### Fields
 - `schema_version`: Required. The version of this schema the snapshot follows (see [Versions](#versions)).
-- `network`: The network the snapshot was measured on, from the RPC's `getNetwork` passphrase: `testnet`, `mainnet` or `futurenet`, or the passphrase itself for any other network.
+- `network`: The network the snapshot was measured on, from the RPC's `getNetwork` passphrase: `testnet`, `mainnet`, `futurenet` or `local` (a local quickstart network, whose passphrase is `Standalone Network ; February 2017`), or the passphrase itself for any other network. Snapshots written earlier that hold the raw local passphrase compare equal to `local`.
 - `generated_at`: When the snapshot was measured, RFC 3339 in UTC (e.g. `2026-10-26T23:21:33Z`).
 - `commit_sha`: The commit of the contract code that was measured, as passed with `--commit-sha`. Empty when not given.
 
@@ -48,6 +48,8 @@ Snapshots written before core filled these fields have `network` `"testnet"` (ha
 | `1.0` | First version. `memory_bytes` was always a number; no entry counts. |
 
 Core writes `2.0`. Snapshots written by core before this version was introduced say `1.0` even when they already contain `2.0` fields.
+
+`budget-core migrate <file> --output <file>` upgrades a `1.0` snapshot, or a history file (`{"snapshots": [...]}`), to `2.0`. Entry counts that `1.0` did not record stay `null` (unknown), and nothing is estimated. `cpu_instructions` from `1.0` include the RPC's simulation padding, so the command warns that they are not comparable with `2.0` values and keeps them as recorded. A snapshot that is already `2.0` is copied unchanged, with a note.
 
 **Reading.** `soroban-budget-core` reads `1.0` and `2.0` snapshots, as a baseline or with `--new`. A `1.0` snapshot compares cleanly: memory is not compared, and missing entry counts are reported as unavailable. A snapshot with a missing or any other `schema_version` is rejected with an error on stderr and exit code `2`. A new snapshot (`--new`) that has two functions with the same `name` is rejected the same way. A baseline that has one (core did not check names before; a fixture that called one function twice under its name wrote such a baseline) is read with a warning on stderr, and the functions with that name are compared as new, since either entry would be a guess; the next snapshot saved as the baseline no longer has the duplicate. When the baseline and the new snapshot both name their `network` and the two differ, costs are not comparable: a warning goes to stderr, a note goes under the report, and every function is compared as new (exit `0` unless a cap warning fails the run), so a caller that saves the new snapshot as the next baseline recovers on its next run. A snapshot with an empty `generated_at` predates real metadata, so its `network` is treated as unknown and never causes this.
 
@@ -79,7 +81,7 @@ The file is validated strictly. An unreadable or invalid JSON file, an unknown k
 
 ## Fixture Schema (Input)
 
-The fixture JSON file contains an array of inputs for simulation:
+The fixture JSON file contains an array of inputs for simulation. Its machine-readable schema is [`schema/fixture.schema.json`](./schema/fixture.schema.json) (JSON Schema draft 2020-12, version `1.0`), with the stable address `https://raw.githubusercontent.com/BudgetGate/soroban-budget-core/main/schema/fixture.schema.json`. The field descriptions below are the schema's descriptions, so there is one source for them.
 
 ```json
 [
@@ -92,11 +94,35 @@ The fixture JSON file contains an array of inputs for simulation:
 ```
 
 ### Fields
-- `name`: The logical name of the function or test, written to the snapshot as `functions[].name`. Must be unique within the fixture, since the baseline is matched by it; a fixture with a repeated `name` is rejected with exit code `2` before anything is simulated. To measure one function with different arguments, give each call its own name.
-- `fixture_id`: A unique identifier for this fixture item.
-- `xdr`: The base64-encoded XDR of the transaction envelope. Give either `xdr` or the plain-JSON call fields below, never both; an entry with both is rejected with exit code `2` and a message naming the entry.
+- `name`: The logical name of the function or test, written to the snapshot as `functions[].name`. Must be unique within the fixture, since the baseline is matched by it. It must not be empty; a fixture with an empty or repeated `name` is rejected with exit code `2` before anything is simulated. To measure one function with different arguments, give each call its own name.
+- `fixture_id`: A unique identifier for this fixture item. It must be a non-empty string, unique within the file; a missing, empty or repeated `fixture_id` is rejected with exit code `2`.
+- `xdr`: The base64-encoded XDR of the transaction envelope. An envelope the RPC cannot decode fails that call's simulation (exit code `2`). Names, `fixture_id` values and the JSON itself are checked before any network call, and trailing content after the JSON array (including a second JSON value) is rejected. Give either `xdr` or the plain-JSON call fields below, never both; an entry with both, or with neither, is rejected with exit code `2` and a message naming the entry.
 - `contract`, `function`, `args`, `source`: Optional plain-JSON call form, described under [Plain-JSON calls](#plain-json-calls).
-- `execute` (optional): `true` (the default) or `false`, as a JSON boolean. With `--execute`, an entry with `"execute": false` is still measured and written to the snapshot, but its call is not submitted; the execution table shows it as `NOT RUN` with the reason (`the fixture entry sets "execute": false`). Use it for a call that cannot run twice, or that would change the state later calls depend on. Without `--execute` the field has no effect. Any other value (a string, a number, `null`) is rejected with exit code `2` and a message naming the entry, whether or not `--execute` is set. If every entry opts out, core warns on stderr that nothing was executed. The snapshot does not record the field. The command line can narrow the same set from the other side: `--execute-only <name>` (repeatable) submits only the named calls.
+- `execute` (optional): Whether `--execute` submits this call. True (the default) submits it; false skips submission and the report shows NOT RUN. Without `--execute` the field has no effect. `true` (the default) or `false`, as a JSON boolean. With `--execute`, an entry with `"execute": false` is still measured and written to the snapshot, but its call is not submitted; the execution table shows it as `NOT RUN` with the reason (`the fixture entry sets "execute": false`). Use it for a call that cannot run twice, or that would change the state later calls depend on. Without `--execute` the field has no effect. Any other value (a string, a number, `null`) is rejected with exit code `2` and a message naming the entry, whether or not `--execute` is set. If every entry opts out, core warns on stderr that nothing was executed. The snapshot does not record the field. The command line can narrow the same set from the other side: `--execute-only <name>` (repeatable) submits only the named calls.
+
+### Rules JSON Schema cannot express
+- **Unique names.** JSON Schema cannot require that a property value is unique across array items. `budget-core` rejects a repeated `name` with exit code `2`, and `go run ./cmd/validate-fixture` checks the same rule and names the repeated entry.
+- **Unique `fixture_id`.** The same limit applies: the schema cannot require it, but `budget-core` rejects a missing, empty or repeated `fixture_id` with exit code `2` before any network call.
+- **Either `xdr` or a plain-JSON call.** The schema lists `xdr`, `contract`, `function`, `args` and `source` as optional, since its validator has no `oneOf`. `budget-core` requires exactly one form per entry: `xdr`, or `contract`, `function` and `source` (with optional `args`).
+
+### Unknown fields
+Unknown fields are ignored by core (Go's JSON decoder leaves them out of `FixtureEntry`) and allowed by the schema (it does not set `additionalProperties: false`). Both accept the same fixtures, so a tool can add metadata such as a comment or source path without breaking validation. A future version that needs to reject unknown fields would be a breaking change and would publish a new schema version.
+
+### Validating a fixture
+```bash
+go run ./cmd/validate-fixture testdata/fixture.json
+```
+The command validates one or more fixture files against `schema/fixture.schema.json`, checks the unique-name rule, and prints the entry and field that are wrong. It exits `0` when every fixture is valid, `1` when one is invalid, and `2` when a file or the schema cannot be read. The broken fixtures under `testdata/broken/` show the mistakes both the schema and core reject; a Go test checks that they agree.
+
+To connect the schema in VS Code, add this to `.vscode/settings.json`:
+
+```json
+{
+  "json.schemas": [
+    { "fileMatch": ["*fixture*.json"], "url": "./schema/fixture.schema.json" }
+
+### Schema versioning and address
+The schema at `schema/fixture.schema.json` has `"$id": "https://raw.githubusercontent.com/BudgetGate/soroban-budget-core/main/schema/fixture.schema.json"` and `"x-schema-version": "1.1"` (`1.1` made `xdr` optional and added the plain-JSON call fields; every `1.0` fixture is still valid). A change that stays compatible (clarifying a description, for example) updates this file in place. A breaking change (a new required field, a changed type or meaning, or rejecting unknown fields) is published as a new versioned file such as `schema/fixture-2.0.schema.json`, with its own `$id` and `x-schema-version`; the old versioned file stays available, and the unversioned `fixture.schema.json` address starts serving the current version. `SCHEMA.md` and the docs page on fixtures are updated with it.
 
 ### Plain-JSON calls
 

@@ -13,7 +13,18 @@ All notable changes to `soroban-budget-core`. The format follows [Keep a Changel
 - `--max-duration` limits the whole run. When time runs out, core exits `2`, names the call in progress and writes no snapshot (#159).
 - A `Hint:` line after common simulation failures: missing account, contract not found, wrong argument type, missing authorization, contract panic (#163).
 - `--execute` signs for other accounts with the keys in `BUDGET_GATE_AUTH_KEYS` (#167).
+- `--stale-baseline-pct` and `--fail-on-stale-baseline`: a note, and optionally exit `1`, when a function costs much less than its baseline (#181).
+- `budget-core accept`: copy chosen functions from a new snapshot into the baseline (#179).
+- `--reference` and `--max-reference-delta-pct`: compare with an older snapshot as well, to catch slow growth (#180).
+- `--config <file>`: read options from a JSON file whose keys are flag names; `.budgetgate.json` in the current directory is used when present (#135).
+- `--fixture` can be repeated and takes glob patterns, so several fixture files are measured in one run; a name in two files exits `2` and names both (#148).
+- A fixture entry can describe its call in plain JSON (`contract`, `function`, typed `args`, `source`) instead of `xdr`; the fixture schema is `1.1`. `budget-core scaffold --contract C...` writes a fixture skeleton from a deployed contract's spec. `SOROBAN_RPC_HEADERS` sends custom HTTP headers to the RPC, never printed and dropped on a redirect to another host. A `Local network check` workflow measures counter v1 and v2 on a local quickstart network (#145, #146, #155, #156).
+- `budget-core doctor` checks an RPC and a fixture's accounts and contracts; `--fallback-rpc-url` tries extra RPCs on the same network and restarts measurement on the one it switches to; `--rpc-rps` limits the request rate; a local quickstart network is recorded as `local` (#152, #154, #157, #158).
+- `budget-core show` prints one snapshot as a table, `migrate` upgrades a `1.0` snapshot or history file to `2.0` with a warning that old CPU values include padding, and `inspect` decodes a fixture's calls; all three work offline (#138, #143, #144).
+- Offline commands: `budget-core validate` checks snapshot files with the parser a run uses, `merge` joins snapshots from parallel jobs, and `history append` / `history report` keep and summarise a local history in the dashboard's format (#136, #137, #139, #140).
+- Function names and messages in the report no longer become GitHub mentions or links: `@user`, `@org/team`, `#123`, `GH-123`, `www.` and `scheme://` text is broken up with `<span>` and shows as typed (#177).
 - The execution table shows the executed CPU, its difference from the simulation, and the memory, from the transaction's `core_metrics` events (#168).
+- `--show-footprint`: with `--fixture`, adds a section after the report listing the read-only and read-write ledger entries each measured call touches, in readable form, escaped for Markdown, with long keys shortened by a digest so they cannot collide.
 - `--inclusion-fee` (stroops, default `100`, at most `4294967295`) and `--max-total-fee` for `--execute`; each executed call shows the fee charged next to the highest fee offered, and an account that cannot pay gets the balance that is needed in the message.
 - The report footer names the RPC server version from `getVersionInfo` when the server reports it, and says when the server software is built for another protocol than the limits came from. A failed run prints the version on stderr.
 - Benchmarks for `CompareSnapshots`, `FormatDiffs` and `ParseSnapshot`.
@@ -21,6 +32,9 @@ All notable changes to `soroban-budget-core`. The format follows [Keep a Changel
 - `--keep-going` measures the remaining calls after one that cannot be measured, shows the failed ones as `❗ NOT MEASURED`, lists every error and exits `2`. `--output-json` is not written and nothing is executed. It stops early when the RPC no longer answers (#165).
 - `--show-results` adds a section with the value each measured call returned; error values are marked (#172).
 - `--show-state-changes` adds a section with the ledger entries each call creates, updates and deletes, with their sizes before and after (#173).
+- `--only` and `--skip` (repeatable names or simple `*`/`?`/`[...]` patterns) with `--fixture` measure only the selected calls; filtered calls are omitted from the report and never shown as removed, a line under the report gives measured and skipped counts, and `--output-json` is refused because the snapshot would be partial. A malformed or unmatched pattern, or a selection that leaves no calls, exits `2`.
+- `--dry-run`: checks all inputs that need no simulation, reads network caps as a real run does, then prints the plan (call count, redacted RPC host, thresholds in force and output files) without simulating, submitting or writing any file; with `--execute` it reports a key that does not match a fixture transaction's source account. Exits `0` when the run could start and `2` otherwise.
+- `--show-entry-types` adds a section that breaks each measured call's footprint entries down by storage and ledger key type (persistent, temporary, instance, code, account, trustline, other), with totals that equal its read and write entry counts (#132).
 
 ### Changed
 - Every RPC response is checked once, for every method: an empty body, an HTML page, a cut-off response, a wrong `jsonrpc` version, an `id` that is not the request's, or neither `result` nor `error` exits `2` with a message naming the method and host. A simulation that lacks `transactionData`, `minResourceFee` or `latestLedger` is an error.

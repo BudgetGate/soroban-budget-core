@@ -113,8 +113,8 @@ func TestFormatCallResults(t *testing.T) {
 	}
 	assert.Equal(t, `| f\|g | 100000000000 |`, row(capturedSim(t, "simulate_balance_check.json")))
 	assert.Equal(t, `| f\|g | void |`, row(capturedSim(t, "simulate_transfer_to_contract.json")))
-	assert.Equal(t, `| f\|g | ⚠️ ERROR RETURNED: Error(Contract, #3) |`, row(simReturning(b64(t, scContractError(3)))))
-	assert.Equal(t, `| f\|g | ⚠️ CONTAINS AN ERROR: \[a, Error(Contract, #3)\] |`, row(simReturning(b64(t, scVec(scSym("a"), scContractError(3))))))
+	assert.Equal(t, `| f\|g | ⚠️ ERROR RETURNED: Error(Contract, <span>#</span>3) |`, row(simReturning(b64(t, scContractError(3)))))
+	assert.Equal(t, `| f\|g | ⚠️ CONTAINS AN ERROR: \[a, Error(Contract, <span>#</span>3)\] |`, row(simReturning(b64(t, scVec(scSym("a"), scContractError(3))))))
 	assert.Contains(t, row(simReturning(b64(t, scMap(scSym("k"), scContractError(3))))), "CONTAINS AN ERROR")
 	assert.Equal(t, `| f\|g | ➖ the value could not be decoded |`, row(simReturning("AAAA")))
 	assert.Equal(t, `| f\|g | ➖ the server returned no value |`, row(&SimulateTransactionResponse{}))
@@ -297,7 +297,9 @@ func callRPC(t *testing.T) (*httptest.Server, *[]string) {
 }
 
 func TestRun_KeepGoing(t *testing.T) {
-	entry := func(name, tx string) string { return fmt.Sprintf(`{"name":%q,"fixture_id":"t","xdr":%q}`, name, tx) }
+	entry := func(name, tx string) string {
+		return fmt.Sprintf(`{"name":%q,"fixture_id":%q,"xdr":%q}`, name, "t-"+name, tx)
+	}
 	const base = `{"schema_version": "2.0", "functions": [{"name": "bad", "cpu_instructions": 1, "read_bytes": 1, "write_bytes": 1, "read_entries": 1, "write_entries": 1}]}`
 	start := func(t *testing.T, entries []string, extra ...string) (int, string, string, string, []string) {
 		t.Helper()
@@ -351,19 +353,21 @@ func TestRun_KeepGoing(t *testing.T) {
 		assert.NoFileExists(t, out)
 	})
 	t.Run("no failure behaves as without the flag, sections leave the snapshot alone", func(t *testing.T) {
-		code, stdout, _, out, _ := start(t, []string{entry("bad", "OK")}, "--keep-going", "--max-delta-pct", "0", "--show-results", "--show-state-changes")
+		code, stdout, _, out, _ := start(t, []string{entry("bad", "OK")}, "--keep-going", "--max-delta-pct", "0", "--show-results", "--show-state-changes", "--show-entry-types")
 		assert.Equal(t, exitOK, code)
 		assert.Contains(t, stdout, "| bad | void |")
 		assert.Contains(t, stdout, "| bad | updated | account ")
+		assert.Contains(t, stdout, "Footprint entries by type")
 		data, err := os.ReadFile(out)
 		require.NoError(t, err)
 		assert.NotContains(t, string(data), "updated")
+		assert.NotContains(t, string(data), "persistent")
 	})
 }
 
 func TestRun_FixtureOnlyFlags(t *testing.T) {
 	var stdout, stderr strings.Builder
-	assert.Equal(t, exitError, run(context.Background(), []string{"--baseline", "a", "--new", "b", "--keep-going", "--show-results", "--show-state-changes"}, strings.NewReader(""), &stdout, &stderr))
-	assert.Contains(t, stderr.String(), "--keep-going and --show-results and --show-state-changes only work with --fixture.")
+	assert.Equal(t, exitError, run(context.Background(), []string{"--baseline", "a", "--new", "b", "--keep-going", "--show-results", "--show-state-changes", "--show-entry-types"}, strings.NewReader(""), &stdout, &stderr))
+	assert.Contains(t, stderr.String(), "--keep-going and --show-entry-types and --show-results and --show-state-changes only work with --fixture.")
 	assert.Empty(t, stdout.String())
 }

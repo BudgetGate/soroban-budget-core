@@ -155,10 +155,7 @@ func scaffoldPlaceholder(argName string, typ xdr.ScSpecTypeDef) json.RawMessage 
 // specTypeLabel returns the Soroban spec name of a type, such as "address" or "i128".
 func specTypeLabel(typ xdr.ScSpecTypeDef) string {
 	const prefix = "ScSpecTypeScSpecType"
-	name := typ.Type.String()
-	if strings.HasPrefix(name, prefix) {
-		name = strings.TrimPrefix(name, prefix)
-	}
+	name := strings.TrimPrefix(typ.Type.String(), prefix)
 	return strings.ToLower(name)
 }
 

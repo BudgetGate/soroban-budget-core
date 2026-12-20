@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -174,4 +175,51 @@ func TestRPCHeadersNotSentAfterCrossHostRedirect(t *testing.T) {
 	assert.Empty(t, targetHeaders.Get("X-API-Key"), "custom headers must not cross a host redirect")
 	assert.NotContains(t, stdout.String(), "redirect-secret-token")
 	assert.NotContains(t, stderr.String(), "redirect-secret-token")
+}
+
+// TestRPCHeadersLeaveSharedClientUnchanged checks that the redirect rule for custom headers is
+// set on a per-request copy: the run's client is shared by concurrent requests.
+func TestRPCHeadersLeaveSharedClientUnchanged(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{}}`))
+	}))
+	defer srv.Close()
+	shared := &http.Client{Timeout: 5 * time.Second}
+	ctx := withRPCConfig(context.Background(), rpcConfig{Client: shared})
+	ctx = withRPCHeaders(ctx, http.Header{"X-Api-Key": []string{"k"}})
+	_, err := postJSONRPC(ctx, srv.URL, "getNetwork", nil)
+	require.NoError(t, err)
+	assert.Nil(t, shared.CheckRedirect, "the shared client must not be changed")
+}
+
+func TestRPCHeadersSameHostRedirects(t *testing.T) {
+	var got []string
+	var hops atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Header.Get("X-Api-Key"))
+		if r.URL.Path == "/loop" {
+			http.Redirect(w, r, "/loop", http.StatusTemporaryRedirect)
+			return
+		}
+		if hops.Add(1) == 1 {
+			http.Redirect(w, r, "/next", http.StatusTemporaryRedirect)
+			return
+		}
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{}}`))
+	}))
+	defer srv.Close()
+	ctx := withRPCHeaders(context.Background(), http.Header{"X-Api-Key": []string{"k"}})
+	_, err := postJSONRPC(ctx, srv.URL, "getNetwork", nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"k", "k"}, got, "a redirect on the same host keeps the headers")
+
+	_, err = postJSONRPC(ctx, srv.URL+"/loop", "getNetwork", nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "stopped after 10 redirects")
+	assert.NotContains(t, err.Error(), "k\"")
+
+	h, err := parseRPCHeaders("X-A: 1;; ;\nX-B: 2")
+	require.NoError(t, err)
+	assert.Equal(t, "1", h.Get("X-A"))
+	assert.Equal(t, "2", h.Get("X-B"))
 }
