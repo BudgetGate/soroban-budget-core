@@ -11,7 +11,7 @@ import (
 const helpWidth = 78
 
 // shortUsage is the line shown after a usage error, with a pointer to the full help.
-const shortUsage = "Usage: budget-core [--baseline <file>] [options]\n       budget-core [--baseline <file>] --new <file> | --fixture <file>\nRun budget-core --help for every option, with examples."
+const shortUsage = "Usage: budget-core [--baseline <file>] [options]\n       budget-core [--baseline <file>] --new <file> | --fixture <file>\n       budget-core scaffold --contract <C...> [--output <file>]\nRun budget-core --help for every option, with examples."
 
 // helpFlag is a flag as --help lists it: its name and the placeholder shown for its value.
 type helpFlag struct{ name, value string }
@@ -50,7 +50,10 @@ const helpExamples = `Examples:
 
   Measure, save the result as the next baseline, and fail on any rise over 5%:
     budget-core --baseline snapshot.json --fixture fixture.json \
-      --output-json snapshot.json --max-delta-pct 5`
+      --output-json snapshot.json --max-delta-pct 5
+
+  Write a fixture skeleton from a deployed contract's spec:
+    budget-core scaffold --contract C... --output fixture.json`
 
 const helpExit = `Exit codes:
   0  no regression (also -h and --version)
@@ -68,7 +71,12 @@ const helpEnv = `Environment:
                           from the environment; never printed.
   BUDGET_GATE_AUTH_KEYS   Secret keys of other accounts whose approval a call
                           needs with --execute, separated by commas or spaces.
-                          Never printed.`
+                          Never printed.
+  SOROBAN_RPC_HEADERS     Custom HTTP headers for RPC requests, as
+                          "Name: value" pairs separated by semicolons or
+                          newlines (for example "Authorization: Bearer ...;
+                          X-API-Key: ..."). Values are never printed, and
+                          headers are not sent after a redirect to another host.`
 
 // writeHelp prints the help text: description, examples, grouped flags, exit codes, environment.
 // Each flag's description comes from the flag itself, so the text cannot drift from the code.

@@ -94,8 +94,54 @@ The fixture JSON file contains an array of inputs for simulation:
 ### Fields
 - `name`: The logical name of the function or test, written to the snapshot as `functions[].name`. Must be unique within the fixture, since the baseline is matched by it; a fixture with a repeated `name` is rejected with exit code `2` before anything is simulated. To measure one function with different arguments, give each call its own name.
 - `fixture_id`: A unique identifier for this fixture item.
-- `xdr`: The base64-encoded XDR of the transaction envelope.
+- `xdr`: The base64-encoded XDR of the transaction envelope. Give either `xdr` or the plain-JSON call fields below, never both; an entry with both is rejected with exit code `2` and a message naming the entry.
+- `contract`, `function`, `args`, `source`: Optional plain-JSON call form, described under [Plain-JSON calls](#plain-json-calls).
 - `execute` (optional): `true` (the default) or `false`, as a JSON boolean. With `--execute`, an entry with `"execute": false` is still measured and written to the snapshot, but its call is not submitted; the execution table shows it as `NOT RUN` with the reason (`the fixture entry sets "execute": false`). Use it for a call that cannot run twice, or that would change the state later calls depend on. Without `--execute` the field has no effect. Any other value (a string, a number, `null`) is rejected with exit code `2` and a message naming the entry, whether or not `--execute` is set. If every entry opts out, core warns on stderr that nothing was executed. The snapshot does not record the field. The command line can narrow the same set from the other side: `--execute-only <name>` (repeatable) submits only the named calls.
+
+### Plain-JSON calls
+
+Instead of `xdr`, an entry may describe a call with `contract`, `function`, `args` and `source`:
+
+```json
+[
+  {
+    "name": "transfer",
+    "fixture_id": "transfer_1",
+    "contract": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+    "function": "transfer",
+    "source": "GAUCRY35HXVR46RCJVZ6TEDTWAKIAYEXBC25POJ4MPEPEBELU2RDCQJJ",
+    "args": [
+      { "address": "GAUCRY35HXVR46RCJVZ6TEDTWAKIAYEXBC25POJ4MPEPEBELU2RDCQJJ" },
+      { "i128": "10000000" },
+      { "symbol": "memo" }
+    ]
+  }
+]
+```
+
+- `contract` (required): A `C...` contract address.
+- `function` (required): The contract function name, as a symbol.
+- `source` (required): A `G...` account address used as the transaction source. It must exist on the network. Core does not sign this transaction to measure it; it only builds the envelope and simulates it. (With `--execute`, the key in `BUDGET_GATE_SECRET_KEY` must still be the transaction's source account, as with XDR fixtures.)
+- `args` (optional): An array of typed arguments, in order. An absent or `null` value means no arguments. Each argument is a JSON object with exactly one key naming its type, so nothing is guessed from a JSON number:
+
+| Type key | Value | Example |
+|---|---|---|
+| `address` | String, `G...` account or `C...` contract | `{"address": "G..."}` |
+| `bool` | JSON boolean | `{"bool": true}` |
+| `i32`, `i64`, `u32`, `u64` | Decimal string or JSON integer, range checked | `{"u32": 7}` |
+| `i128`, `u128`, `i256`, `u256` | Decimal string, range checked (strings keep precision) | `{"i128": "-10000000"}` |
+| `symbol` | String | `{"symbol": "transfer"}` |
+| `string` | String | `{"string": "hello"}` |
+| `bytes` | Hex string, optional `0x` prefix | `{"bytes": "deadbeef"}` |
+| `void` | Ignored | `{"void": null}` |
+| `vec` | Array of typed arguments | `{"vec": [{"u32": 1}, {"u32": 2}]}` |
+| `map` | Array of `{"key": ..., "value": ...}` typed arguments | `{"map": [{"key": {"symbol": "k"}, "value": {"i128": "1"}}]}` |
+
+Any other type key (for example `{"f64": "1.5"}`) is rejected with exit code `2` and a message naming the fixture entry and the argument position. Malformed values, an argument object without exactly one key, and out-of-range integers are rejected the same way before any simulation. `i32`, `i64`, `u32`, `u64`, `i128`, `u128`, `i256` and `u256` accept only decimal digits (with a leading `-` for signed types).
+
+For an entry in plain-JSON form, core builds a transaction envelope from the fields, records the authorization entries the call needs by simulating with `authMode: "record"`, attaches them, and then measures and executes it through the same path as an XDR fixture. Existing `xdr` entries are unchanged and keep their own authorization.
+
+`budget-core scaffold --contract <C...>` writes a fixture skeleton in this format, with one entry per public function from the contract's `contractspecv0` wasm section. Each argument uses its type as the key with a `REPLACE:` placeholder value naming the argument, and `source` is a `REPLACE:` placeholder as well. Constructors (`__constructor`) are skipped because they cannot be called directly. Built-in Stellar Asset Contracts have no custom spec and produce a message that says so.
 
 ## Report Schema (Output)
 

@@ -173,8 +173,29 @@ func postRaw(ctx context.Context, rpcURL, method string, params interface{}) ([]
 		return nil, fmt.Errorf("failed to build request: %w", hideURL(err))
 	}
 	req.Header.Set("Content-Type", "application/json")
+	customHeaders := rpcHeadersFrom(ctx)
+	for name, values := range customHeaders {
+		if len(values) > 0 {
+			req.Header.Set(name, values[len(values)-1])
+		}
+	}
 
 	client := &http.Client{Timeout: rpcTimeout}
+	if len(customHeaders) > 0 {
+		// Custom headers (which may hold API keys) must not follow a redirect to another host.
+		initialHost := req.URL.Host
+		client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			if next.URL.Host != initialHost {
+				for name := range customHeaders {
+					next.Header.Del(name)
+				}
+			}
+			return nil
+		}
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("rpc post failed: %w", hideURL(err))

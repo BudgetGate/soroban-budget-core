@@ -139,6 +139,15 @@ type runServer struct {
 }
 
 func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, server *runServer) int {
+	headers, err := parseRPCHeaders(os.Getenv(rpcHeadersEnv))
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return exitError
+	}
+	ctx = withRPCHeaders(ctx, headers)
+	if len(args) > 0 && args[0] == "scaffold" {
+		return runScaffold(ctx, args[1:], stdin, stdout, stderr)
+	}
 	fs, o := newFlagSet()
 	// The flag package would print its own message and usage; both are written below instead.
 	fs.SetOutput(io.Discard)
@@ -288,7 +297,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	}
 
 	if *showCaps {
-		return runShowCaps(*rpcURL, stdout, stderr)
+		return runShowCaps(ctx, *rpcURL, stdout, stderr)
 	}
 	if *thresholdsPath != "" {
 		overrides, err := loadThresholdsFile(*thresholdsPath)
@@ -429,6 +438,10 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 			fmt.Fprintf(stderr, "Fixture has more than one entry named %s; each name must be unique, since the baseline is matched by name.\n", quotedList(dups))
 			return exitError
 		}
+		if err := validateFixtureEntries(fixtures); err != nil {
+			fmt.Fprintf(stderr, "Error: %v\n", err)
+			return exitError
+		}
 
 		// Checked before anything is measured or submitted: a typo must not run the wrong calls. An
 		// "execute" value is checked even without --execute, but only --execute makes use of it.
@@ -444,6 +457,13 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 				return exitError
 			}
 			executor.Passphrase = caps.Passphrase
+		}
+
+		// Plain-JSON fixture calls are built here, after the network caps are known and before any
+		// measurement, so they use the same measure and execution path as XDR fixtures.
+		if err := resolveFixtureCalls(ctx, *rpcURL, fixtures); err != nil {
+			fmt.Fprintf(stderr, "Error: %v\n", err)
+			return exitError
 		}
 
 		var stopped bool
@@ -687,9 +707,9 @@ func noteSnapshotSkipped(stderr io.Writer, path string) {
 
 // runShowCaps prints the network's protocol version, ledger and limits from the RPC. Everything
 // printed comes from FetchNetworkCaps at run time; nothing is hardcoded.
-func runShowCaps(rpcURL string, stdout, stderr io.Writer) int {
+func runShowCaps(ctx context.Context, rpcURL string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stderr, "Reading network caps from %s...\n", redactURL(rpcURL))
-	caps, err := FetchNetworkCaps(context.Background(), rpcURL)
+	caps, err := FetchNetworkCaps(ctx, rpcURL)
 	if err != nil {
 		fmt.Fprintf(stderr, "Error reading network caps from %s: %v\n", redactURL(rpcURL), err)
 		return exitError
