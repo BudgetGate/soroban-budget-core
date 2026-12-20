@@ -173,7 +173,9 @@ echo '{"schema_version":"2.0","functions":[]}' > empty.json
 | `--ascii` | off | Print statuses as plain words without emoji, align the columns and escape non-ASCII text (see [Statuses and ASCII mode](#statuses-and-ascii-mode)). Also enabled by `BUDGET_GATE_ASCII`; the flag wins. |
 | `--thresholds` | off | Path to a JSON file with per-function threshold overrides (format in [`SCHEMA.md`](./SCHEMA.md#thresholds-file-input)). Unlisted keys and functions fall back to the flags. |
 | `--sim-concurrency` | `1` | With `--fixture`: measure this many fixture entries at the same time (1 to 8). Snapshot order stays fixture order. |
-| `--expect-network` | none | Exit `2` unless the RPC reports this network (`testnet`, `mainnet`, `futurenet` or a passphrase). |
+| `--expect-network` | none | Exit `2` unless the RPC reports this network (`testnet`, `mainnet`, `futurenet`, `local` or a passphrase). |
+| `--fallback-rpc-url` | none | Extra Soroban RPC URL tried in order when the main one cannot be reached (repeatable). A fallback is used only if it reports the same network passphrase, and measurement restarts from the first call so one run never mixes providers. |
+| `--rpc-rps` | `0` | Limit RPC requests per second across every method. `0` means no limit; fractions such as `0.5` (one request every 2 seconds) work. Negative, `NaN` and infinite values exit `2`. |
 | `--ttl-warning-ledgers` | `120960` | With `--fixture`: warn on stderr when a contract instance or wasm touched by the fixture expires within this many ledgers. `120960` is about seven days at 5 seconds per ledger, testnet's minimum persistent TTL; `0` disables the check. |
 | `--fail-on-removed` | off | Exit `1` when a baseline function is missing from the new snapshot. The stderr message names the missing functions. It does not fire when the network changed or the baseline had duplicate names; those runs compare every function as new. |
 | `--allow-removed` | off | With `--fail-on-removed`: accept the removal of this function (repeat the flag for several). A name that was not removed prints a warning on stderr. |
@@ -198,6 +200,46 @@ The status and exit code for each combination of change and limits (a rise above
 <!-- warn-table-end -->
 
 The `ok` row means a fall below the improvement limit or a small rise at or below `--warn-delta-pct`; `warning` is a rise above `--warn-delta-pct` and at or below `--max-delta-pct`; `regression` is a rise above `--max-delta-pct` or a per-metric `--max-*-increase`; `*-cap` rows add a cap warning to the same metric; `cap only` is a cap warning with no notable rise. An improvement shows `📉 IMPROVED`, or `📉 IMPROVED & ⚠️ CAP WARNING` when the same row is over its cap, and never changes the exit code. Removed or not-reported rows never count as improvements.
+
+### Rate-limited RPC providers (`--rpc-rps`)
+
+Free RPC plans often allow only a few requests per second. `--rpc-rps 2` sends at most two requests per second across every RPC method (`getNetwork`, `getLedgerEntries`, `simulateTransaction` and, with `--execute`, `sendTransaction` and `getTransaction`). The first request is sent at once, the limiter respects cancellation and `--max-duration`, and `0` (the default) disables it. For example, against a provider that allows two requests per second:
+
+```bash
+./budget-core --baseline snapshot.json --fixture fixture.json \\
+  --rpc-url https://rpc.example.com/key --rpc-rps 2
+```
+
+### Fallback RPCs (`--fallback-rpc-url`)
+
+Public RPCs have outages. Give one or more extra URLs with `--fallback-rpc-url` (repeatable) and core tries them in order when the main one cannot be reached or cannot serve the network caps. A fallback is used only after core checks that its `getNetwork` reports the same network passphrase; a fallback on another network is named and skipped. When measurement is restarted on a fallback, it starts again from the first fixture call, so one run never mixes providers. A simulation error from the contract is a result and never triggers a fallback. Progress on stderr names the redacted host that was used:
+
+```bash
+./budget-core --baseline snapshot.json --fixture fixture.json \\
+  --rpc-url https://primary.example/key \\
+  --fallback-rpc-url https://backup.example/key
+```
+
+### Local networks
+
+A local `stellar/quickstart` network is a first-class choice. Its standard passphrase (`Standalone Network ; February 2017`) is recorded as network `local`, and snapshots that recorded the raw passphrase compare with new ones instead of showing every function as new. Start one and measure against it:
+
+```bash
+docker run --rm -it -p 8000:8000 --name stellar stellar/quickstart:testing --local
+```
+
+The RPC answers at `http://localhost:8000/rpc`. Fund or create the fixture's source account and deploy its contract on that network, then run:
+
+```bash
+./budget-core --baseline snapshot.json --fixture fixture.json \\
+  --rpc-url http://localhost:8000/rpc --expect-network local
+```
+
+Limits on a local network can differ from testnet and mainnet: quickstart's `--limits` option sets them to `testnet` (quickstart's default configuration), `default` (stellar-core's very low defaults) or `unlimited`. Core reads the limits live from the network on every run, so the report's `% of Cap` always uses the local network's own limits. A local network is ephemeral: restarting the container removes its accounts and contracts, and its history cannot be compared with another network's costs.
+
+### Doctor (`budget-core doctor`)
+
+`budget-core doctor [--fixture <file>] [--rpc-url <url>]` checks a setup in one command and prints a `[PASS]` or `[FAIL]` line with advice for each check: RPC reachable, all needed methods served (`getNetwork`, `getLedgerEntries`, `simulateTransaction`), network and protocol readable, network limits readable, and, when `--fixture` is given, that each source account and contract exists on the network. One failure does not stop the remaining independent checks. URLs are always redacted, so the output is safe to paste in an issue. It exits `0` when every check passes and `2` otherwise.
 
 ### Thresholds file
 

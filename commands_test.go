@@ -660,3 +660,28 @@ func TestMigrateAndInspectUsage(t *testing.T) {
 		})
 	}
 }
+
+func TestMigrateHistoryKeepsOtherKeys(t *testing.T) {
+	history := `{"note": "kept", "snapshots": [
+		{"schema_version": "1.0", "network": "testnet", "functions": [{"name": "f", "cpu_instructions": 1, "memory_bytes": 2, "read_bytes": 3, "write_bytes": 4}]},
+		{"schema_version": "2.0", "network": "testnet", "functions": []}]}`
+	var stdout, stderr bytes.Buffer
+	require.Equal(t, exitOK, run(context.Background(), []string{"migrate", "-", "--output", "-"}, strings.NewReader(history), &stdout, &stderr), stderr.String())
+	var out struct {
+		Note      string     `json:"note"`
+		Snapshots []Snapshot `json:"snapshots"`
+	}
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &out), stdout.String())
+	assert.Equal(t, "kept", out.Note)
+	require.Len(t, out.Snapshots, 2)
+	assert.Equal(t, "2.0", out.Snapshots[0].SchemaVersion)
+	assert.Nil(t, out.Snapshots[0].Functions[0].ReadEntries)
+	assert.Contains(t, stderr.String(), "Migrated 1 of 2 snapshots; 1 were already current.")
+
+	stdout.Reset()
+	stderr.Reset()
+	bad := `{"snapshots": [{"schema_version": "2.0", "functions": []}, {"schema_version": "7.0", "functions": []}]}`
+	assert.Equal(t, exitError, run(context.Background(), []string{"migrate", "-", "--output", "-"}, strings.NewReader(bad), &stdout, &stderr))
+	assert.Contains(t, stderr.String(), "snapshot 2:")
+	assert.Empty(t, stdout.String())
+}

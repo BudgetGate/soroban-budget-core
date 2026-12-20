@@ -571,11 +571,12 @@ func displayTime(s string) string {
 }
 
 // subcommandHelp is the list of word commands shown by --help. Each one is given before any flag.
-const subcommandHelp = `Commands (offline; give the command before any flag):
+const subcommandHelp = `Commands (before any flag; all but doctor work offline):
   accept     Copy the new costs of chosen functions into a baseline.
   validate   Check snapshot files with the parser a run uses.
   merge      Join snapshots from parallel jobs into one.
   history    append: add a snapshot to a local history; report: summarise it.
   show       Print one snapshot as a table (--sort name or a metric).
   migrate    Upgrade a 1.0 snapshot or a history file to schema 2.0.
-  inspect    Decode a fixture's calls (source, contract, function, args).`
+  inspect    Decode a fixture's calls (source, contract, function, args).
+  doctor     Check an RPC and a fixture's accounts and contracts (uses the RPC).`

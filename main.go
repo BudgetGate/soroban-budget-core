@@ -78,6 +78,8 @@ type options struct {
 	sortOrder                                                                                                 *string
 	maxIncrease, warnIncrease, minDecrease                                                                    map[string]*int64
 	ttlWarningLedgers                                                                                         *int64
+	fallbackRPCURLs                                                                                           *stringList
+	rpcRPS                                                                                                    *float64
 }
 
 // defaultConfigFile is read from the current directory when --config is not given.
@@ -97,12 +99,15 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	// The default is resolved after parsing, not set here: flag prints a default in -h, and a URL
 	// from SOROBAN_RPC_URL may carry an API token.
 	o.rpcURL = fs.String("rpc-url", "", "Soroban RPC URL (default: $"+rpcURLEnv+" if set, else "+defaultRPCURL+").")
+	o.fallbackRPCURLs = &stringList{}
+	fs.Var(o.fallbackRPCURLs, "fallback-rpc-url", "Extra Soroban RPC URL tried in order when the main one cannot be reached (repeatable); it must serve the same network.")
+	o.rpcRPS = fs.Float64("rpc-rps", 0, "Limit RPC requests per second across every method; 0 means no limit. Fractions such as 0.5 work.")
 	o.rpcTimeout = fs.Duration("rpc-timeout", defaultRPCTimeout, "Time limit for one RPC request, such as 30s or 2m.")
 	o.rpcRetries = fs.Int("rpc-retries", 0, "Retry an RPC request this many times after a network error or HTTP 429/502/503/504. Read-only calls only; never sendTransaction.")
 	o.sortOrder = fs.String("sort", sortFixture, "Order of functions in the report: fixture, severity or change.")
 	o.top = fs.Int("top", 0, "Show only the first N functions in the report order (0 shows all). The exit code still uses every function.")
 	o.maxDuration = fs.Duration("max-duration", 0, "Stop with exit code 2 when the whole run takes longer than this, such as 5m (default: no limit).")
-	o.expectNetwork = fs.String("expect-network", "", "Exit 2 unless the RPC's network is this one (testnet, mainnet, futurenet or a passphrase).")
+	o.expectNetwork = fs.String("expect-network", "", "Exit 2 unless the RPC's network is this one (testnet, mainnet, futurenet, local or a passphrase).")
 	o.outputJSON = fs.String("output-json", "", "Write the new snapshot to this file.")
 	o.outputReportJSON = fs.String("output-report-json", "", "Write the diff report as JSON to this file.")
 	o.showResults = fs.Bool("show-results", false, "With --fixture: add a section with the value each call returned. Display only.")
@@ -188,6 +193,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return runMigrate(args[1:], stdin, stdout, stderr)
 		case "inspect":
 			return runInspect(args[1:], stdin, stdout, stderr)
+		case "doctor":
+			return runDoctor(ctx, args[1:], stdin, stdout, stderr)
 		}
 	}
 	var server runServer
@@ -265,6 +272,8 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		stderr = asciiWriter{stderr}
 	}
 	inclusionFee, maxTotalFee, verbose, executeOnly := o.inclusionFee, o.maxTotalFee, o.verbose, *o.executeOnly
+	rpcRPS := *o.rpcRPS
+	fallbackRPCs := append([]string(nil), (*o.fallbackRPCURLs)...)
 	rpcTimeout, rpcRetries, sortOrder, top := *o.rpcTimeout, *o.rpcRetries, *o.sortOrder, *o.top
 	allowRemoved := *o.allowRemoved
 	userAgentSuffix := *o.userAgentSuffix
@@ -381,6 +390,15 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	if *simConcurrency < 1 || *simConcurrency > 8 {
 		problems = append(problems, "--sim-concurrency must be between 1 and 8.")
 	}
+	if math.IsNaN(rpcRPS) || math.IsInf(rpcRPS, 0) || rpcRPS < 0 {
+		problems = append(problems, "--rpc-rps must be a finite number of 0 or more (0 means no limit).")
+	}
+	for _, fb := range fallbackRPCs {
+		if u, err := url.Parse(fb); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			problems = append(problems, "--fallback-rpc-url must be an absolute http(s) URL.")
+			break
+		}
+	}
 	if *showCaps {
 		if *baselinePath != "" || *newPath != "" || *fixturePath != "" {
 			problems = append(problems, "--show-caps works alone; do not combine it with --baseline, --new or --fixture.")
@@ -470,8 +488,12 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	ctx = withRPCConfig(ctx, rpcConfig{Client: &http.Client{Timeout: rpcTimeout}, Retries: rpcRetries, RetryBase: defaultRetryBase, RetryMax: defaultRetryMax, Stderr: stderr})
 	// Every RPC request of the run carries the --user-agent-suffix token, if one was given.
 	ctx = withUserAgentSuffix(ctx, userAgentSuffix)
+	if lim := newRateLimiter(rpcRPS); lim != nil {
+		ctx = withRateLimiter(ctx, lim)
+		fmt.Fprintf(stderr, "Limiting RPC requests to %s per second.\n", strconv.FormatFloat(rpcRPS, 'f', -1, 64))
+	}
 	if *showCaps {
-		return runShowCaps(ctx, *rpcURL, stdout, stderr)
+		return runShowCaps(ctx, *rpcURL, fallbackRPCs, stdout, stderr)
 	}
 	if *thresholdsPath != "" {
 		overrides, err := loadThresholdsFile(*thresholdsPath)
@@ -612,15 +634,22 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 			break
 		}
 	}
+	currentURL := *rpcURL
+	remainingFallbacks := fallbackRPCs
 	var caps NetworkCaps
 	if needsCaps || *expectNetwork != "" {
 		fmt.Fprintf(stderr, "Reading network caps from %s...\n", redactURL(*rpcURL))
-		// Best effort, with its own short time limit: it never fails or slows the run.
-		if v, ok := FetchRPCVersion(ctx, *rpcURL); ok {
+		var err error
+		currentURL, caps, remainingFallbacks, err = chooseProvider(ctx, append([]string{*rpcURL}, fallbackRPCs...), stderr)
+		// Best effort, with its own short time limit: it never fails or slows the run. It is read
+		// from the chosen provider, or from --rpc-url when none answered, so a failed run names it.
+		versionURL := currentURL
+		if err != nil {
+			versionURL = *rpcURL
+		}
+		if v, ok := FetchRPCVersion(ctx, versionURL); ok {
 			server.Version = v
 		}
-		var err error
-		caps, err = FetchNetworkCaps(ctx, *rpcURL)
 		if err != nil {
 			if outOfTime("no call was measured, reading the network caps was in progress") {
 				return exitError
@@ -646,7 +675,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	var footprints []Footprint
 
 	if *fixturePath != "" {
-		fmt.Fprintf(stderr, "Simulating transactions from fixture via %s...\n", redactURL(*rpcURL))
+		fmt.Fprintf(stderr, "Simulating transactions from fixture via %s...\n", redactURL(currentURL))
 
 		if executor != nil {
 			if caps.Passphrase == network.PublicNetworkPassphrase {
@@ -657,7 +686,22 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		}
 
 		var stopped bool
-		calls, failures, stopped = measureFixture(ctx, *rpcURL, fixtures, caps.Limits, *o.keepGoing, *simConcurrency, stderr)
+		for {
+			calls, failures, stopped = measureFixture(ctx, currentURL, fixtures, caps.Limits, *o.keepGoing, *simConcurrency, stderr)
+			if ctx.Err() != nil || !hasUnusableFailure(failures) {
+				break
+			}
+			nextURL, rest, ok := switchProvider(ctx, remainingFallbacks, caps.Passphrase, stderr)
+			if !ok {
+				break
+			}
+			currentURL, remainingFallbacks = nextURL, rest
+			fmt.Fprintf(stderr, "Restarting measurement from the first call via %s.\n", redactURL(currentURL))
+			calls, failures, stopped = nil, nil, false
+		}
+		if executor != nil {
+			executor.RPCURL = currentURL
+		}
 		if stopped {
 			progress := fmt.Sprintf("%d of %d calls were measured", len(calls), len(fixtures))
 			if len(failures) > 0 {
@@ -694,7 +738,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 
 		// Check TTLs after measuring every call, before any execution can change state. Warnings
 		// never affect the exit code or the report.
-		CheckExpiringContracts(withUserAgentSuffix(context.Background(), userAgentSuffix), *rpcURL, footprints, caps.Passphrase, ttlWarningLedgers, stderr)
+		CheckExpiringContracts(context.WithoutCancel(ctx), currentURL, footprints, caps.Passphrase, ttlWarningLedgers, stderr)
 
 		// Every call is measured before any runs, so execution never changes the measured state.
 		if executor != nil && len(failures) > 0 {
@@ -1058,9 +1102,9 @@ func noteSnapshotSkipped(stderr io.Writer, path string) {
 
 // runShowCaps prints the network's protocol version, ledger and limits from the RPC. Everything
 // printed comes from FetchNetworkCaps at run time; nothing is hardcoded.
-func runShowCaps(ctx context.Context, rpcURL string, stdout, stderr io.Writer) int {
+func runShowCaps(ctx context.Context, rpcURL string, fallbacks []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stderr, "Reading network caps from %s...\n", redactURL(rpcURL))
-	caps, err := FetchNetworkCaps(ctx, rpcURL)
+	_, caps, _, err := chooseProvider(ctx, append([]string{rpcURL}, fallbacks...), stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "Error reading network caps from %s: %v\n", redactURL(rpcURL), err)
 		return exitError
@@ -1189,7 +1233,7 @@ func snapshotNetwork(s *Snapshot) string {
 	if s.GeneratedAt == "" {
 		return ""
 	}
-	return s.Network
+	return normalizeNetworkName(s.Network)
 }
 
 // writeSnapshot writes s as indented JSON, ending with a newline, atomically (see writeFileAtomic).
