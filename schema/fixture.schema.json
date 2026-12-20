@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/BudgetGate/soroban-budget-core/main/schema/fixture.schema.json",
+  "title": "Budget Gate fixture",
+  "description": "An array of Soroban contract calls to simulate with budget-core --fixture. Each entry is one call with a unique name, an identifier, the base64 XDR of the transaction envelope, and an optional execute flag.",
+  "x-schema-version": "1.0",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "description": "One fixture call to simulate.",
+    "required": ["name", "fixture_id", "xdr"],
+    "properties": {
+      "name": {
+        "type": "string",
+        "minLength": 1,
+        "description": "The logical name of the function or test, written to the snapshot as functions[].name. Must be unique within the fixture, since the baseline is matched by it."
+      },
+      "fixture_id": {
+        "type": "string",
+        "minLength": 1,
+        "description": "A unique identifier for this fixture item."
+      },
+      "xdr": {
+        "type": "string",
+        "minLength": 1,
+        "description": "The base64-encoded XDR of the transaction envelope."
+      },
+      "execute": {
+        "type": "boolean",
+        "description": "Whether `--execute` submits this call. True (the default) submits it; false skips submission and the report shows NOT RUN. Without `--execute` the field has no effect."
+      }
+    }
+  },
+  "examples": [
+    [
+      {
+        "name": "mint",
+        "fixture_id": "test1",
+        "xdr": "AAAAAgAAAABdummyXDR..."
+      }
+    ]
+  ]
+}

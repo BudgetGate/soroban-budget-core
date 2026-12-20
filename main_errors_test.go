@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -55,13 +56,13 @@ func legacyCostRPC(t *testing.T, memBytes string) *httptest.Server {
 func TestRun_LegacyMemoryBytes(t *testing.T) {
 	dir := t.TempDir()
 	base := writeFile(t, dir, "base.json", `{"schema_version": "2.0", "functions": []}`)
-	fixture := writeFile(t, dir, "fixture.json", `[{"name": "f", "fixture_id": "t", "xdr": "AAAA"}]`)
+	fixture := writeFile(t, dir, "fixture.json", `[{"name": "f", "fixture_id": "t", "xdr": "`+validFixtureXDR(t)+`"}]`)
 
 	t.Run("recorded", func(t *testing.T) {
 		ts := legacyCostRPC(t, "2048")
 		out := filepath.Join(dir, "legacy.json")
 		var stdout, stderr strings.Builder
-		code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--output-json", out}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--output-json", out}, strings.NewReader(""), &stdout, &stderr)
 		require.Equal(t, exitOK, code, stderr.String())
 		data, err := os.ReadFile(out)
 		require.NoError(t, err)
@@ -76,7 +77,7 @@ func TestRun_LegacyMemoryBytes(t *testing.T) {
 		ts := legacyCostRPC(t, "lots")
 		out := filepath.Join(dir, "bad.json")
 		var stdout, stderr strings.Builder
-		code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--output-json", out}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--output-json", out}, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitError, code)
 		assert.Contains(t, stderr.String(), "Invalid memBytes for f")
 		assert.Empty(t, stdout.String())
@@ -91,7 +92,7 @@ func TestRun_NegativePercentThresholds(t *testing.T) {
 	for _, flag := range []string{"--max-delta-pct", "--cap-warning-pct"} {
 		t.Run(flag, func(t *testing.T) {
 			var stdout, stderr strings.Builder
-			code := run([]string{"--baseline", snap, "--new", snap, flag, "-1"}, &stdout, &stderr)
+			code := run(context.Background(), []string{"--baseline", snap, "--new", snap, flag, "-1"}, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, exitError, code)
 			assert.Contains(t, stderr.String(), "Thresholds must not be negative.")
 			assert.Empty(t, stdout.String())

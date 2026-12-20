@@ -52,7 +52,7 @@ func TestRunFeeFlags(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr strings.Builder
-			code := run(append([]string{"--baseline", snap, "--new", snap}, tt.args...), &stdout, &stderr)
+			code := run(context.Background(), append([]string{"--baseline", snap, "--new", snap}, tt.args...), strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, exitError, code)
 			assert.Empty(t, stdout.String())
 			assert.Contains(t, stderr.String(), tt.wantErr)
