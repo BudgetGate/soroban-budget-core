@@ -399,7 +399,7 @@ func TestRun_TTLWarning(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--ttl-warning-ledgers", "100"}, strings.NewReader(""), &stdout, &stderr)
 		require.Equal(t, exitOK, code, stderr.String())
-		assert.True(t, strings.HasPrefix(stdout.String(), "| Function | Metric |"))
+		assert.True(t, strings.Contains(stdout.String(), "| Function | Metric |"))
 		assert.NotContains(t, stdout.String(), "Warning")
 		assert.NotContains(t, stdout.String(), "expires in")
 		assert.Contains(t, stderr.String(), "Warning: contract instance")

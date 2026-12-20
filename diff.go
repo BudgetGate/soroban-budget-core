@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -38,6 +39,11 @@ type DiffResult struct {
 	Removed        bool // function is in the baseline but not in the new snapshot; one row, no metric
 	Failed         bool // function could not be measured (--keep-going); one row, no metric
 	Override       bool // judged with per-function thresholds from --thresholds
+	// RemovalAllowed marks a removal named in --allow-removed; RemovalFailed marks a removal that
+	// fails the run because --fail-on-removed is set and the name was not allowed. Only the report
+	// uses them; the exit code is decided in run.
+	RemovalAllowed bool
+	RemovalFailed  bool
 }
 
 func CompareSnapshots(baseline, newSnapshot *Snapshot, thresholds Thresholds) []DiffResult {
@@ -336,57 +342,204 @@ func FormatLimits(thresholds Thresholds, failOnCapWarning bool) string {
 	return b.String()
 }
 
-func FormatDiffs(results []DiffResult) string {
-	// A strings.Builder appends in place; adding to a string in a loop copied the whole report for
-	// every row, which is quadratic in the number of functions.
-	var markdown strings.Builder
-	markdown.WriteString("| Function | Metric | Baseline | New | Delta | % Change | % of Cap | Status |\n")
-	markdown.WriteString("|----------|--------|----------|-----|-------|----------|----------|--------|\n")
+const (
+	statusOK         = "✅ OK"
+	diffTableHeader  = "| Function | Metric | Baseline | New | Delta | % Change | % of Cap | Status |\n"
+	diffTableDivider = "|----------|--------|----------|-----|-------|----------|----------|--------|\n"
+)
 
-	anyOverride := false
+// diffStatus returns the Status cell of a result.
+func diffStatus(res DiffResult) string {
+	if res.Removed {
+		switch {
+		case res.RemovalFailed:
+			return "❌ REMOVED"
+		case res.RemovalAllowed:
+			return "🗑️ REMOVED (allowed)"
+		}
+		return "🗑️ REMOVED"
+	}
+	if res.Failed {
+		return "❗ NOT MEASURED"
+	}
+	if res.Unavailable {
+		return "➖ NOT REPORTED"
+	}
+	if res.Added {
+		if res.CapWarning {
+			return "🆕 NEW & ⚠️ CAP WARNING"
+		}
+		return "🆕 NEW"
+	}
+	if res.Regression && res.CapWarning {
+		return "❌ REGRESSION & ⚠️ CAP WARNING"
+	}
+	if res.Regression {
+		return "❌ REGRESSION"
+	}
+	if res.CapWarning {
+		return "⚠️ CAP WARNING"
+	}
+	return statusOK
+}
+
+// writeDiffTable writes the table header and one row per result, in order. A function judged
+// with --thresholds overrides is marked with †.
+func writeDiffTable(b *strings.Builder, results []DiffResult) {
+	b.WriteString(diffTableHeader)
+	b.WriteString(diffTableDivider)
 	for _, res := range results {
 		name := escapeCell(res.FunctionName)
 		if res.Override {
 			name += "†"
-			anyOverride = true
 		}
-		if res.Removed {
-			fmt.Fprintf(&markdown, "| %s | — | n/a | n/a | n/a | n/a | n/a | 🗑️ REMOVED |\n", name)
-			continue
+		switch {
+		case res.Removed, res.Failed:
+			fmt.Fprintf(b, "| %s | — | n/a | n/a | n/a | n/a | n/a | %s |\n", name, diffStatus(res))
+		case res.Unavailable:
+			fmt.Fprintf(b, "| %s | %s | n/a | n/a | n/a | n/a | n/a | %s |\n", name, res.Metric, diffStatus(res))
+		case res.Added:
+			fmt.Fprintf(b, "| %s | %s | n/a | %d | n/a | n/a | %s | %s |\n",
+				name, res.Metric, res.NewValue, formatCapPct(res), diffStatus(res))
+		default:
+			fmt.Fprintf(b, "| %s | %s | %d | %d | %d | %s | %s | %s |\n",
+				name, res.Metric, res.BaselineValue, res.NewValue, res.Delta, formatChangePct(res), formatCapPct(res), diffStatus(res))
 		}
-		if res.Failed {
-			fmt.Fprintf(&markdown, "| %s | — | n/a | n/a | n/a | n/a | n/a | ❗ NOT MEASURED |\n", escapeCell(res.FunctionName))
-			continue
-		}
-		if res.Unavailable {
-			fmt.Fprintf(&markdown, "| %s | %s | n/a | n/a | n/a | n/a | n/a | ➖ NOT REPORTED |\n", name, res.Metric)
-			continue
-		}
-		if res.Added {
-			status := "🆕 NEW"
-			if res.CapWarning {
-				status = "🆕 NEW & ⚠️ CAP WARNING"
-			}
-			fmt.Fprintf(&markdown, "| %s | %s | n/a | %d | n/a | n/a | %s | %s |\n",
-				name, res.Metric, res.NewValue, formatCapPct(res), status)
-			continue
-		}
-
-		status := "✅ OK"
-		if res.Regression && res.CapWarning {
-			status = "❌ REGRESSION & ⚠️ CAP WARNING"
-		} else if res.Regression {
-			status = "❌ REGRESSION"
-		} else if res.CapWarning {
-			status = "⚠️ CAP WARNING"
-		}
-
-		fmt.Fprintf(&markdown, "| %s | %s | %d | %d | %d | %s | %s | %s |\n",
-			name, res.Metric, res.BaselineValue, res.NewValue, res.Delta, formatChangePct(res), formatCapPct(res), status)
 	}
-	if anyOverride {
+}
+
+// summarizeDiffs counts functions (not rows) by their highest-priority status: regressed, not
+// measured, cap warning, new, removed, not reported, unchanged. Only non-zero categories are listed.
+func summarizeDiffs(results []DiffResult) string {
+	type flags struct{ regressed, failed, capWarning, added, removed, notReported bool }
+	byFunction := map[string]*flags{}
+	var order []string
+	for _, r := range results {
+		f := byFunction[r.FunctionName]
+		if f == nil {
+			f = &flags{}
+			byFunction[r.FunctionName] = f
+			order = append(order, r.FunctionName)
+		}
+		switch {
+		case r.Removed:
+			f.removed = true
+		case r.Failed:
+			f.failed = true
+		case r.Added:
+			f.added = true
+		case r.Regression:
+			f.regressed = true
+		case r.CapWarning:
+			f.capWarning = true
+		case r.Unavailable:
+			f.notReported = true
+		}
+	}
+	var regressed, failed, capWarnings, added, removed, notReported, unchanged int
+	for _, name := range order {
+		f := byFunction[name]
+		switch {
+		case f.regressed:
+			regressed++
+		case f.failed:
+			failed++
+		case f.capWarning:
+			capWarnings++
+		case f.added:
+			added++
+		case f.removed:
+			removed++
+		case f.notReported:
+			notReported++
+		default:
+			unchanged++
+		}
+	}
+	total := len(order)
+	var parts []string
+	if regressed > 0 {
+		parts = append(parts, fmt.Sprintf("%d regressed", regressed))
+	}
+	if failed > 0 {
+		parts = append(parts, fmt.Sprintf("%d not measured", failed))
+	}
+	if capWarnings > 0 {
+		label := "cap warnings"
+		if capWarnings == 1 {
+			label = "cap warning"
+		}
+		parts = append(parts, fmt.Sprintf("%d %s", capWarnings, label))
+	}
+	if added > 0 {
+		parts = append(parts, fmt.Sprintf("%d new", added))
+	}
+	if removed > 0 {
+		parts = append(parts, fmt.Sprintf("%d removed", removed))
+	}
+	if notReported > 0 {
+		parts = append(parts, fmt.Sprintf("%d not reported", notReported))
+	}
+	if unchanged > 0 {
+		parts = append(parts, fmt.Sprintf("%d unchanged", unchanged))
+	}
+	if total-unchanged == 0 {
+		parts = append([]string{"No changes"}, parts...)
+	}
+	functions := "functions"
+	if total == 1 {
+		functions = "function"
+	}
+	return fmt.Sprintf("**%s** (%d %s)", strings.Join(parts, " · "), total, functions)
+}
+
+// FormatDiffs renders the report with a summary line, attention rows in the main table and
+// unchanged rows folded into a <details> block.
+func FormatDiffs(results []DiffResult) string {
+	return formatDiffs(results, false)
+}
+
+// FormatDiffsFull renders the same summary and values as FormatDiffs, with every row in one
+// table, for places that do not render <details>.
+func FormatDiffsFull(results []DiffResult) string {
+	return formatDiffs(results, true)
+}
+
+func formatDiffs(results []DiffResult, full bool) string {
+	// A strings.Builder appends in place; adding to a string in a loop copied the whole report for
+	// every row, which is quadratic in the number of functions.
+	var markdown strings.Builder
+	markdown.WriteString(summarizeDiffs(results))
+	markdown.WriteString("\n\n")
+	if full {
+		writeDiffTable(&markdown, results)
+	} else {
+		var attention, unchanged []DiffResult
+		for _, r := range results {
+			if diffStatus(r) == statusOK {
+				unchanged = append(unchanged, r)
+			} else {
+				attention = append(attention, r)
+			}
+		}
+		if len(attention) > 0 {
+			writeDiffTable(&markdown, attention)
+		}
+		if len(unchanged) > 0 {
+			if len(attention) > 0 {
+				markdown.WriteString("\n")
+			}
+			rows := "rows"
+			if len(unchanged) == 1 {
+				rows = "row"
+			}
+			fmt.Fprintf(&markdown, "<details>\n<summary>Unchanged (%d %s)</summary>\n\n", len(unchanged), rows)
+			writeDiffTable(&markdown, unchanged)
+			markdown.WriteString("\n</details>\n")
+		}
+	}
+	if slices.ContainsFunc(results, func(r DiffResult) bool { return r.Override }) {
 		markdown.WriteString("\n† Judged with per-function thresholds from --thresholds.\n")
 	}
-
 	return markdown.String()
 }

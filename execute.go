@@ -540,27 +540,93 @@ func loadSecretKey(getenv func(string) string) (*keypair.Full, error) {
 // explorer, when not empty, replaces the built-in choice. Read as plain text, the link is the
 // short hash in brackets followed by its address. Every submitted call's full hash is also on stderr.
 func FormatExecutions(network, explorer string, results []ExecResult) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "\nExecuted on %s after measuring, in fixture order:\n\n", escapeCell(network))
+	return formatExecutions(network, explorer, results, false)
+}
+
+// FormatExecutionsFull renders the execution table without folding passed calls away.
+func FormatExecutionsFull(network, explorer string, results []ExecResult) string {
+	return formatExecutions(network, explorer, results, true)
+}
+
+func executionCell(network, explorer string, r ExecResult) string {
+	// Transaction hashes are hex from the RPC; the host's message and addresses are escaped.
+	switch {
+	case r.Ran:
+		return fmt.Sprintf("✅ RAN: %s (tx %s)%s", escapeCell(truncate(cmp.Or(r.Status, "SUCCESS"), 40)), txRef(network, explorer, r.TxHash), feeText(r))
+	case r.Failed():
+		return fmt.Sprintf("❌ FAILED: %s (tx %s)%s", escapeCell(truncate(r.Failure, 300)), txRef(network, explorer, r.TxHash), feeText(r))
+	default:
+		return "➖ NOT RUN: " + escapeCell(r.NotRun)
+	}
+}
+
+func writeExecutionRows(b *strings.Builder, network, explorer string, results []ExecResult) {
 	b.WriteString("| Function | Execution | Executed CPU | vs Simulated CPU | Memory (bytes) |\n")
 	b.WriteString("|----------|-----------|--------------|------------------|----------------|\n")
-	failed := false
 	for _, r := range results {
-		// Transaction hashes are hex from the RPC; the host's message and addresses are escaped.
-		var cell string
-		switch {
-		case r.Ran:
-			cell = fmt.Sprintf("✅ RAN: %s (tx %s)%s", escapeCell(truncate(cmp.Or(r.Status, "SUCCESS"), 40)), txRef(network, explorer, r.TxHash), feeText(r))
-		case r.Failed():
-			failed = true
-			cell = fmt.Sprintf("❌ FAILED: %s (tx %s)%s", escapeCell(truncate(r.Failure, 300)), txRef(network, explorer, r.TxHash), feeText(r))
-		default:
-			cell = "➖ NOT RUN: " + escapeCell(r.NotRun)
-		}
 		cpu, diff, memory := executedCells(r)
-		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n", escapeCell(r.Name), cell, cpu, diff, memory)
+		fmt.Fprintf(b, "| %s | %s | %s | %s | %s |\n", escapeCell(r.Name), executionCell(network, explorer, r), cpu, diff, memory)
 	}
-	if failed {
+}
+
+// formatExecutions renders the execution results with a summary line, failed calls first, calls
+// that did not run next, and passed calls folded into a <details> block unless full is set.
+func formatExecutions(network, explorer string, results []ExecResult, full bool) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "\nExecuted on %s after measuring, in fixture order:\n\n", escapeCell(network))
+
+	var failed, notRun, ran []ExecResult
+	for _, r := range results {
+		switch {
+		case r.Failed():
+			failed = append(failed, r)
+		case r.Ran:
+			ran = append(ran, r)
+		default:
+			notRun = append(notRun, r)
+		}
+	}
+	var parts []string
+	if len(failed) > 0 {
+		parts = append(parts, fmt.Sprintf("%d failed", len(failed)))
+	}
+	if len(notRun) > 0 {
+		parts = append(parts, fmt.Sprintf("%d not run", len(notRun)))
+	}
+	if len(ran) > 0 {
+		parts = append(parts, fmt.Sprintf("%d ran", len(ran)))
+	}
+	if len(failed) == 0 && len(notRun) == 0 {
+		parts = append([]string{"No failures"}, parts...)
+	}
+	calls := "calls"
+	if len(results) == 1 {
+		calls = "call"
+	}
+	fmt.Fprintf(&b, "**%s** (%d %s)\n\n", strings.Join(parts, " · "), len(results), calls)
+
+	attention := append(append([]ExecResult{}, failed...), notRun...)
+	if full {
+		all := append(attention, ran...)
+		writeExecutionRows(&b, network, explorer, all)
+	} else {
+		if len(attention) > 0 {
+			writeExecutionRows(&b, network, explorer, attention)
+		}
+		if len(ran) > 0 {
+			if len(attention) > 0 {
+				b.WriteString("\n")
+			}
+			rows := "calls"
+			if len(ran) == 1 {
+				rows = "call"
+			}
+			fmt.Fprintf(&b, "<details>\n<summary>Ran (%d %s)</summary>\n\n", len(ran), rows)
+			writeExecutionRows(&b, network, explorer, ran)
+			b.WriteString("\n</details>\n")
+		}
+	}
+	if len(failed) > 0 {
 		b.WriteString("\nA call that simulates but fails when it runs usually has a footprint or resource estimate that is wrong for the ledger state it runs on.\n")
 	}
 	return b.String()

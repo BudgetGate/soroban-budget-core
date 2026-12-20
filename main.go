@@ -64,10 +64,11 @@ type options struct {
 	thresholds                                                                                              *string
 	maxDeltaPct, capWarningPct                                                                              *float64
 	failOnCapWarning, showVersion, verbose, execute, showCaps                                               *bool
-	keepGoing, showResults, showStateChanges                                                                *bool
+	keepGoing, showResults, showStateChanges, failOnRemoved, fullTable                                      *bool
 	executeTimeout, maxDuration                                                                             *time.Duration
 	inclusionFee, maxTotalFee                                                                               *int64
-	executeOnly                                                                                             *stringList
+	executeOnly, allowRemoved                                                                               *stringList
+	userAgentSuffix                                                                                         *string
 	simConcurrency                                                                                          *int
 	maxIncrease                                                                                             map[string]*int64
 	ttlWarningLedgers                                                                                       *int64
@@ -102,6 +103,11 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	o.executeTimeout = fs.Duration("execute-timeout", defaultExecuteTimeout, "With --execute: how long to wait for each call to be applied (default 90s, at most 5m). One call can take up to twice this.")
 	o.inclusionFee = fs.Int64("inclusion-fee", minInclusionFee, "With --execute: fee in stroops paid on top of each call's resource fee (at least 100, the network minimum).")
 	o.maxTotalFee = fs.Int64("max-total-fee", 0, "With --execute: stop before a call that could take the run's fees above this many stroops (0 disables).")
+	o.fullTable = fs.Bool("full-table", false, "Show every row in one table instead of folding unchanged rows into a details block, for places that do not render HTML.")
+	o.failOnRemoved = fs.Bool("fail-on-removed", false, "Exit 1 when a baseline function is missing from the new snapshot.")
+	o.allowRemoved = &stringList{}
+	fs.Var(o.allowRemoved, "allow-removed", "With --fail-on-removed: accept the removal of this function (repeat the flag for several).")
+	o.userAgentSuffix = fs.String("user-agent-suffix", "", "Add a short token (letters, digits, '.', '_', '-') to the User-Agent so an organisation can recognise its own traffic.")
 	o.ttlWarningLedgers = fs.Int64("ttl-warning-ledgers", defaultTTLWarningLedgers, "With --fixture: warn on stderr when a touched contract instance or wasm expires within this many ledgers (0 disables).")
 	o.executeOnly = &stringList{}
 	fs.Var(o.executeOnly, "execute-only", "With --execute: submit only the fixture call with this name (repeat the flag for several); the others are measured and shown as NOT RUN.")
@@ -157,9 +163,12 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	maxDeltaPct, capWarningPct := o.maxDeltaPct, o.capWarningPct
 	simConcurrency := o.simConcurrency
 	failOnCapWarning, showVersion, execute, showCaps := o.failOnCapWarning, o.showVersion, o.execute, o.showCaps
+	failOnRemoved, fullTable := o.failOnRemoved, o.fullTable
 	maxIncrease := o.maxIncrease
 	ttlWarningLedgers := *o.ttlWarningLedgers
 	inclusionFee, maxTotalFee, verbose, executeOnly := o.inclusionFee, o.maxTotalFee, o.verbose, *o.executeOnly
+	allowRemoved := *o.allowRemoved
+	userAgentSuffix := *o.userAgentSuffix
 	if *rpcURL == "" {
 		*rpcURL = envOrDefault(rpcURLEnv, defaultRPCURL)
 	}
@@ -212,6 +221,20 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	}
 	if *failOnCapWarning && *capWarningPct == 0 {
 		problems = append(problems, "--fail-on-cap-warning needs --cap-warning-pct above 0.")
+	}
+	if len(allowRemoved) > 0 && !*failOnRemoved {
+		problems = append(problems, "--allow-removed needs --fail-on-removed.")
+	}
+	for _, name := range allowRemoved {
+		if strings.TrimSpace(name) == "" {
+			problems = append(problems, "--allow-removed needs a function name.")
+			break
+		}
+	}
+	if userAgentSuffix != "" {
+		if err := validateUserAgentSuffix(userAgentSuffix); err != nil {
+			problems = append(problems, err.Error()+".")
+		}
 	}
 	if *fixturePath != "" && *newPath != "" {
 		problems = append(problems, "Provide only one of --new or --fixture.")
@@ -287,8 +310,10 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		return exitError
 	}
 
+	// Every RPC request of the run carries the --user-agent-suffix token, if one was given.
+	ctx = withUserAgentSuffix(ctx, userAgentSuffix)
 	if *showCaps {
-		return runShowCaps(*rpcURL, stdout, stderr)
+		return runShowCaps(ctx, *rpcURL, stdout, stderr)
 	}
 	if *thresholdsPath != "" {
 		overrides, err := loadThresholdsFile(*thresholdsPath)
@@ -348,11 +373,13 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 			return code
 		}
 	}
+	var reportNotes []string
 	// A baseline written before names had to be unique may repeat one. Comparing against either
 	// entry would be a guess, so those functions get no baseline and show as new; the next
 	// baseline saved from this run no longer has the duplicate.
 	if dups := duplicateNames(baseline.Functions, functionName); len(dups) > 0 {
 		fmt.Fprintf(stderr, "Warning: the baseline has more than one function named %s; comparing them as new functions.\n", quotedList(dups))
+		reportNotes = append(reportNotes, fmt.Sprintf("The baseline had more than one function named %s; those functions are compared as new.", escapeCell(quotedList(dups))))
 		baseline.Functions = withoutNames(baseline.Functions, dups)
 	}
 
@@ -484,7 +511,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 
 		// Check TTLs after measuring every call, before any execution can change state. Warnings
 		// never affect the exit code or the report.
-		CheckExpiringContracts(context.Background(), *rpcURL, footprints, caps.Passphrase, ttlWarningLedgers, stderr)
+		CheckExpiringContracts(withUserAgentSuffix(context.Background(), userAgentSuffix), *rpcURL, footprints, caps.Passphrase, ttlWarningLedgers, stderr)
 
 		// Every call is measured before any runs, so execution never changes the measured state.
 		if executor != nil && len(failures) > 0 {
@@ -553,14 +580,18 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		}
 	}
 
+	header := FormatReportHeader(baseline, newSnapshot, caps.ProtocolVersion)
+
 	// Costs measured on another network are not comparable. Like a repeated name, this compares
 	// every function as new instead of failing, so a caller that saves this run's snapshot as the
 	// next baseline (the Action on the default branch) recovers on its own.
 	networkNote := ""
+	baselineCleared := false
 	if base, cur := snapshotNetwork(baseline), snapshotNetwork(newSnapshot); base != "" && cur != "" && base != cur {
 		fmt.Fprintf(stderr, "Warning: the baseline was measured on %s and the new snapshot on %s; comparing every function as new.\n", strconv.Quote(base), strconv.Quote(cur))
 		networkNote = fmt.Sprintf("\nThe baseline was measured on %s, not %s, so every function is compared as new.\n", escapeCell(base), escapeCell(cur))
 		baseline.Functions = nil
+		baselineCleared = true
 	}
 
 	results := markFailedCalls(CompareSnapshots(baseline, newSnapshot, thresholds), failures)
@@ -574,9 +605,63 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		fmt.Fprintln(stderr, "Writing the snapshot to standard output; the report goes to standard error.")
 	}
 
+	// Mark removals that --allow-removed accepts and, when --fail-on-removed is set, those that
+	// fail the run. The report uses these to tell the two apart.
+	allowed := map[string]bool{}
+	for _, name := range allowRemoved {
+		allowed[name] = true
+	}
+	var removedNames []string
+	for i := range results {
+		if !results[i].Removed {
+			continue
+		}
+		removedNames = append(removedNames, results[i].FunctionName)
+		switch {
+		case allowed[results[i].FunctionName]:
+			results[i].RemovalAllowed = true
+		case *failOnRemoved:
+			results[i].RemovalFailed = true
+		}
+	}
+	for _, name := range allowRemoved {
+		if !slices.Contains(removedNames, name) {
+			fmt.Fprintf(stderr, "Warning: --allow-removed names %s, which was not removed.\n", strconv.Quote(name))
+		}
+	}
+
+	// An empty new snapshot or one where nothing matches the baseline makes a green run look like
+	// a real comparison. Say so on stderr and under the table.
+	if len(newSnapshot.Functions) == 0 {
+		msg := "Warning: the new snapshot has no functions; nothing was compared."
+		fmt.Fprintln(stderr, msg)
+		reportNotes = append(reportNotes, msg)
+	} else if len(baseline.Functions) > 0 && !baselineCleared {
+		matched := false
+		for _, d := range results {
+			if !d.Added && !d.Removed {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			msg := "Warning: no function in the new snapshot matches the baseline; nothing was compared."
+			fmt.Fprintln(stderr, msg)
+			reportNotes = append(reportNotes, msg)
+		}
+	}
+
 	markdown := FormatDiffs(results)
+	if *fullTable {
+		markdown = FormatDiffsFull(results)
+	}
+	fmt.Fprint(reportOut, header)
+	fmt.Fprint(reportOut, "\n")
 	fmt.Fprint(reportOut, markdown)
 	fmt.Fprint(reportOut, networkNote)
+	for _, note := range reportNotes {
+		fmt.Fprintf(reportOut, "\n%s\n", note)
+	}
 	if reasons := FormatReasons(results, thresholds); reasons != "" {
 		fmt.Fprint(reportOut, reasons)
 	}
@@ -598,7 +683,11 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	}
 	execFailed := false
 	if executor != nil {
-		fmt.Fprint(reportOut, FormatExecutions(newSnapshot.Network, *o.explorerURL, execResults))
+		if *fullTable {
+			fmt.Fprint(reportOut, FormatExecutionsFull(newSnapshot.Network, *o.explorerURL, execResults))
+		} else {
+			fmt.Fprint(reportOut, FormatExecutions(newSnapshot.Network, *o.explorerURL, execResults))
+		}
 		for _, r := range execResults {
 			execFailed = execFailed || r.Failed()
 		}
@@ -647,6 +736,15 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		}
 		return exitRegression
 	}
+	var failedRemovals []string
+	for _, d := range results {
+		if d.RemovalFailed {
+			failedRemovals = append(failedRemovals, d.FunctionName)
+		}
+	}
+	if len(failedRemovals) > 0 {
+		fmt.Fprintf(stderr, "Failing: functions removed: %s and --fail-on-removed is set.\n", quotedList(failedRemovals))
+	}
 	var regressions []DiffResult
 	capWarnings := 0
 	for _, d := range results {
@@ -675,6 +773,9 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		}
 		return exitRegression
 	}
+	if len(failedRemovals) > 0 {
+		return exitRegression
+	}
 	return exitOK
 }
 
@@ -687,9 +788,9 @@ func noteSnapshotSkipped(stderr io.Writer, path string) {
 
 // runShowCaps prints the network's protocol version, ledger and limits from the RPC. Everything
 // printed comes from FetchNetworkCaps at run time; nothing is hardcoded.
-func runShowCaps(rpcURL string, stdout, stderr io.Writer) int {
+func runShowCaps(ctx context.Context, rpcURL string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stderr, "Reading network caps from %s...\n", redactURL(rpcURL))
-	caps, err := FetchNetworkCaps(context.Background(), rpcURL)
+	caps, err := FetchNetworkCaps(ctx, rpcURL)
 	if err != nil {
 		fmt.Fprintf(stderr, "Error reading network caps from %s: %v\n", redactURL(rpcURL), err)
 		return exitError

@@ -30,9 +30,10 @@ func helpGroups() []helpGroup {
 			{"thresholds", "file"}, {"max-delta-pct", "pct"}, {"max-cpu-increase", "n"}, {"max-read-bytes-increase", "n"},
 			{"max-write-bytes-increase", "n"}, {"max-read-entries-increase", "n"}, {"max-write-entries-increase", "n"},
 			{"cap-warning-pct", "pct"}, {"fail-on-cap-warning", ""}, {"ttl-warning-ledgers", "ledgers"},
+			{"fail-on-removed", ""}, {"allow-removed", "name"},
 		}},
-		{"Network", []helpFlag{{"rpc-url", "url"}, {"expect-network", "name"}, {"show-caps", ""}, {"keep-going", ""}, {"max-duration", "duration"}}},
-		{"Output", []helpFlag{{"output-json", "file"}, {"output-report-json", "file"}, {"show-results", ""}, {"show-state-changes", ""}}},
+		{"Network", []helpFlag{{"rpc-url", "url"}, {"user-agent-suffix", "token"}, {"expect-network", "name"}, {"show-caps", ""}, {"keep-going", ""}, {"max-duration", "duration"}}},
+		{"Output", []helpFlag{{"output-json", "file"}, {"output-report-json", "file"}, {"full-table", ""}, {"show-results", ""}, {"show-state-changes", ""}}},
 		{"Execution (changes ledger state; needs --fixture)", []helpFlag{{"execute", ""}, {"execute-only", "name"}, {"execute-timeout", "duration"}, {"inclusion-fee", "stroops"}, {"max-total-fee", "stroops"}, {"explorer-url", "url"}}},
 		{"Other", []helpFlag{{"version", ""}, {"verbose", ""}}},
 	}
