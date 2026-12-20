@@ -627,6 +627,9 @@ budget-core history report history.json --since 2026-01-01
 | `--max-write-entries-increase` | `0` | Same for write entries. |
 | `--cap-warning-pct` | `80` | `⚠️ CAP WARNING` when a metric is above this percentage of the network's per-transaction cap. |
 | `--fail-on-cap-warning` | off | Exit `1` when any metric has a cap warning. Without it, a warning never fails the run. Needs `--cap-warning-pct` above `0`. |
+| `--budget` | none | Path to a per-function absolute budget JSON file (`SCHEMA.md`). |
+| `--format` | `markdown` | Report output format: `markdown` or `text` (aligned terminal table). |
+| `--template` | none | Path to a Go `text/template` file for custom report rendering (use `markdownEscape` for Markdown cells). |
 
 ### Exit Codes Reference
 
