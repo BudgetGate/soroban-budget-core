@@ -826,6 +826,118 @@ func FormatDiffs(results []DiffResult) string {
 	return formatDiffs(results, false, false)
 }
 
+// formatCompactDiffs renders one row per function in first-seen order with each metric's new value
+// and change, plus the worst status across all metrics of that function.
+func formatCompactDiffs(results []DiffResult, ascii bool) string {
+	var order []string
+	byFunc := make(map[string][]DiffResult)
+	for _, res := range results {
+		if _, seen := byFunc[res.FunctionName]; !seen {
+			order = append(order, res.FunctionName)
+		}
+		byFunc[res.FunctionName] = append(byFunc[res.FunctionName], res)
+	}
+
+	header := []string{"Function", "CPU", "Read Bytes", "Write Bytes", "Read Entries", "Write Entries", "Status"}
+	const separator = "|----------|-----|------------|-------------|--------------|---------------|--------|\n"
+	metrics := []string{"CPUInstructions", "ReadBytes", "WriteBytes", "ReadEntries", "WriteEntries"}
+	dash := statusDash.render(ascii)
+
+	rows := make([][]string, 0, len(order))
+	for _, fn := range order {
+		group := byFunc[fn]
+		fnCell := "`" + tableCell(fn, ascii) + "`"
+
+		if len(group) == 1 && (group[0].Removed || group[0].Failed) {
+			rows = append(rows, []string{fnCell, dash, dash, dash, dash, dash, diffStatus(group[0], ascii)})
+			continue
+		}
+
+		byMetric := make(map[string]DiffResult, len(group))
+		for _, r := range group {
+			byMetric[r.Metric] = r
+		}
+
+		cells := make([]string, len(metrics))
+		for i, m := range metrics {
+			r, ok := byMetric[m]
+			if !ok || r.Unavailable {
+				cells[i] = dash
+				continue
+			}
+			val := formatCount(r.NewValue)
+			switch {
+			case r.Added:
+				cells[i] = val
+			case r.RiseFromZero:
+				cells[i] = val + " (from 0)"
+			default:
+				cells[i] = fmt.Sprintf("%s (%+.1f%%)", val, r.DeltaPct)
+			}
+		}
+
+		status := compactGroupStatus(group, ascii)
+		rows = append(rows, []string{fnCell, cells[0], cells[1], cells[2], cells[3], cells[4], status})
+	}
+
+	var b strings.Builder
+	renderTable(&b, header, rows, separator, ascii)
+	return b.String()
+}
+
+func compactGroupStatus(group []DiffResult, ascii bool) string {
+	var hasReg, hasWarn, hasCapWarn, hasAdded, hasImproved, hasAvailable, hasOverride bool
+	for _, r := range group {
+		if r.Override {
+			hasOverride = true
+		}
+		if r.Unavailable {
+			continue
+		}
+		hasAvailable = true
+		if r.Regression {
+			hasReg = true
+		}
+		if r.Warning {
+			hasWarn = true
+		}
+		if r.CapWarning {
+			hasCapWarn = true
+		}
+		if r.Added {
+			hasAdded = true
+		}
+		if r.Improved {
+			hasImproved = true
+		}
+	}
+
+	var parts []statusPart
+	switch {
+	case hasReg:
+		parts = append(parts, statusRegression)
+	case hasWarn:
+		parts = append(parts, statusWarning)
+	case hasAdded:
+		parts = append(parts, statusNew)
+	case hasImproved:
+		parts = append(parts, statusImproved)
+	case !hasAvailable:
+		parts = append(parts, statusNotReported)
+	}
+	if hasCapWarn {
+		parts = append(parts, statusCapWarning)
+	}
+	if len(parts) == 0 {
+		parts = append(parts, statusOK)
+	}
+	s := joinStatus(ascii, parts...)
+	if hasOverride {
+		s += " " + overrideMark.render(ascii)
+	}
+	return s
+}
+
 // FormatDiffsFull renders the same summary and values as FormatDiffs, with every row in one
 // table, for places that do not render <details>.
 func FormatDiffsFull(results []DiffResult) string {
