@@ -32,7 +32,7 @@ func helpGroups() []helpGroup {
 			{"cap-warning-pct", "pct"}, {"fail-on-cap-warning", ""}, {"ttl-warning-ledgers", "ledgers"},
 		}},
 		{"Network", []helpFlag{{"rpc-url", "url"}, {"expect-network", "name"}, {"show-caps", ""}, {"keep-going", ""}, {"max-duration", "duration"}}},
-		{"Output", []helpFlag{{"output-json", "file"}, {"output-report-json", "file"}, {"show-results", ""}, {"show-state-changes", ""}}},
+		{"Output", []helpFlag{{"output-json", "file"}, {"output-report-json", "file"}, {"show-results", ""}, {"show-state-changes", ""}, {"show-entry-types", ""}}},
 		{"Execution (changes ledger state; needs --fixture)", []helpFlag{{"execute", ""}, {"execute-only", "name"}, {"execute-timeout", "duration"}, {"inclusion-fee", "stroops"}, {"max-total-fee", "stroops"}, {"explorer-url", "url"}}},
 		{"Other", []helpFlag{{"version", ""}, {"verbose", ""}}},
 	}
