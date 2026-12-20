@@ -117,7 +117,7 @@ func TestPostJSONRPC_Retries(t *testing.T) {
 
 			var stderr bytes.Buffer
 			cfg := testRetryConfig(&stderr, tt.retries)
-			body, err := postJSONRPC(context.Background(), cfg, ts.URL+"/SECRET?apikey=SECRET", "getNetwork", nil)
+			body, err := postJSONRPC(withRPCConfig(context.Background(), cfg), ts.URL+"/SECRET?apikey=SECRET", "getNetwork", nil)
 			assert.Equal(t, tt.wantCalls, int(calls.Load()))
 			if tt.wantErr != "" {
 				require.Error(t, err)
@@ -156,7 +156,7 @@ func TestPostJSONRPC_AnswerErrorsAreNotRetried(t *testing.T) {
 			defer ts.Close()
 
 			var stderr bytes.Buffer
-			_, err := SimulateTransaction(context.Background(), testRetryConfig(&stderr, 3), ts.URL, "AAAA")
+			_, err := SimulateTransaction(withRPCConfig(context.Background(), testRetryConfig(&stderr, 3)), ts.URL, "AAAA")
 			require.Error(t, err)
 			assert.ErrorContains(t, err, tt.wantErr)
 			assert.Equal(t, int64(1), calls.Load(), "not retried")
@@ -172,7 +172,7 @@ func TestPostJSONRPC_TransportErrorRetried(t *testing.T) {
 
 	var stderr bytes.Buffer
 	cfg := testRetryConfig(&stderr, 2)
-	_, err := postJSONRPC(context.Background(), cfg, url+"?key=SECRET", "getNetwork", nil)
+	_, err := postJSONRPC(withRPCConfig(context.Background(), cfg), url+"?key=SECRET", "getNetwork", nil)
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "rpc post failed")
 	assert.Contains(t, stderr.String(), "attempt 2 of 3")
@@ -194,7 +194,7 @@ func TestPostJSONRPC_CancelDuringBackoffStops(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	_, err := postJSONRPC(ctx, cfg, ts.URL, "getNetwork", nil)
+	_, err := postJSONRPC(withRPCConfig(ctx, cfg), ts.URL, "getNetwork", nil)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.Equal(t, int64(1), calls.Load())
 	assert.Less(t, time.Since(start), 2*time.Second)
@@ -255,11 +255,10 @@ func TestExecute_SendTransactionNotRetried(t *testing.T) {
 
 	e := Executor{
 		RPCURL:       ts.URL,
-		RPC:          testRetryConfig(io.Discard, 3),
 		Timeout:      time.Second,
 		PollInterval: time.Millisecond,
 	}
-	_, err := e.send(context.Background(), "signed", 0, 0, 0)
+	_, err := e.send(withRPCConfig(context.Background(), testRetryConfig(io.Discard, 3)), "signed", 0, 0, 0)
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "rpc returned HTTP 503")
 	assert.Equal(t, int64(1), calls.Load(), "sendTransaction is sent once")
@@ -297,7 +296,7 @@ func TestRun_ExecuteSendNotRetried(t *testing.T) {
 	defer outer.Close()
 
 	var stdout, stderr strings.Builder
-	code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", outer.URL, "--execute", "--rpc-retries", "3"}, &stdout, &stderr)
+	code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", outer.URL, "--execute", "--rpc-retries", "3"}, strings.NewReader(""), &stdout, &stderr)
 	assert.Equal(t, exitError, code)
 	assert.Empty(t, stdout.String())
 	assert.Equal(t, int64(1), sends.Load())
@@ -319,7 +318,7 @@ func TestPostJSONRPC_ReusesConnection(t *testing.T) {
 
 	cfg := rpcConfig{Client: &http.Client{Timeout: 5 * time.Second}}
 	for i := 0; i < 3; i++ {
-		_, err := postJSONRPC(context.Background(), cfg, ts.URL, "getNetwork", nil)
+		_, err := postJSONRPC(withRPCConfig(context.Background(), cfg), ts.URL, "getNetwork", nil)
 		require.NoError(t, err)
 	}
 	mu.Lock()
@@ -341,7 +340,7 @@ func TestRun_RPCTimeout(t *testing.T) {
 
 	start := time.Now()
 	var stdout, stderr strings.Builder
-	code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--rpc-timeout", "50ms"}, &stdout, &stderr)
+	code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--rpc-timeout", "50ms"}, strings.NewReader(""), &stdout, &stderr)
 	assert.Equal(t, exitError, code)
 	assert.Empty(t, stdout.String())
 	assert.Contains(t, stderr.String(), "Error reading network caps")
@@ -366,7 +365,7 @@ func TestRun_NewFlagValidation(t *testing.T) {
 		t.Run(fmt.Sprint(tt.args), func(t *testing.T) {
 			var stdout, stderr strings.Builder
 			args := append([]string{"--baseline", snap, "--new", snap, "--cap-warning-pct", "0"}, tt.args...)
-			code := run(args, &stdout, &stderr)
+			code := run(context.Background(), args, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, exitError, code)
 			assert.Empty(t, stdout.String())
 			assert.Contains(t, stderr.String(), tt.wantErr)

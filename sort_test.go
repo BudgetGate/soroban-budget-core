@@ -1,16 +1,13 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func row(name, metric string, pct float64) DiffResult {
-	return DiffResult{FunctionName: name, Metric: metric, DeltaPct: pct}
-}
 
 func functionOrder(output string) []string {
 	var order []string
@@ -39,7 +36,7 @@ func TestSortResults_Severity(t *testing.T) {
 		{FunctionName: "added-warn", Metric: "CPUInstructions", Added: true, CapWarning: true},
 		{FunctionName: "reg2", Metric: "CPUInstructions", Regression: true},
 	}
-	got := functionOrder(FormatDiffs(sortResults(results, sortSeverity)))
+	got := functionOrder(FormatDiffsFull(sortResults(results, sortSeverity)))
 	assert.Equal(t, []string{"reg", "reg2", "warn", "added-warn", "added", "removed", "missing", "ok"}, got)
 }
 
@@ -54,7 +51,7 @@ func TestSortResults_Change(t *testing.T) {
 		{FunctionName: "removed", Metric: "CPUInstructions", Removed: true},
 		{FunctionName: "missing", Metric: "CPUInstructions", Unavailable: true},
 	}
-	got := functionOrder(FormatDiffs(sortResults(results, sortChange)))
+	got := functionOrder(FormatDiffsFull(sortResults(results, sortChange)))
 	assert.Equal(t, []string{"fromzero", "big", "up", "ok", "down", "added", "removed", "missing"}, got)
 }
 
@@ -142,14 +139,14 @@ func TestRunSortAndTop(t *testing.T) {
 
 	t.Run("severity", func(t *testing.T) {
 		var stdout, stderr strings.Builder
-		code := run([]string{"--baseline", severityBase, "--new", severityNew, "--rpc-url", rpc.URL, "--sort", "severity"}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", severityBase, "--new", severityNew, "--rpc-url", rpc.URL, "--sort", "severity"}, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitRegression, code, stderr.String())
 		assert.Equal(t, []string{"reg", "fromzero", "warn", "added", "removed", "ok"}, functionOrder(stdout.String()))
 	})
 
 	t.Run("severity with top", func(t *testing.T) {
 		var stdout, stderr strings.Builder
-		code := run([]string{"--baseline", severityBase, "--new", severityNew, "--rpc-url", rpc.URL, "--sort", "severity", "--top", "2"}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", severityBase, "--new", severityNew, "--rpc-url", rpc.URL, "--sort", "severity", "--top", "2"}, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitRegression, code, stderr.String())
 		assert.Equal(t, []string{"reg", "fromzero"}, functionOrder(stdout.String()))
 		assert.Contains(t, stdout.String(), "Showing the first 2 of 6 functions (4 left out by --top)")
@@ -173,7 +170,7 @@ func TestRunSortAndTop(t *testing.T) {
 	]}`)
 	t.Run("change", func(t *testing.T) {
 		var stdout, stderr strings.Builder
-		code := run([]string{"--baseline", changeBase, "--new", changeNew, "--cap-warning-pct", "0", "--max-delta-pct", "0", "--sort", "change"}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", changeBase, "--new", changeNew, "--cap-warning-pct", "0", "--max-delta-pct", "0", "--sort", "change"}, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitOK, code, stderr.String())
 		assert.Equal(t, []string{"fromzero", "big", "up", "ok", "down", "added"}, functionOrder(stdout.String()))
 	})
@@ -188,7 +185,7 @@ func TestRunSortAndTop(t *testing.T) {
 			{"name": "b", "cpu_instructions": 200}
 		]}`)
 		var stdout, stderr strings.Builder
-		code := run([]string{"--baseline", topBase, "--new", topNew, "--cap-warning-pct", "0", "--top", "1"}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", topBase, "--new", topNew, "--cap-warning-pct", "0", "--top", "1"}, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitRegression, code, stderr.String())
 		assert.Equal(t, []string{"a"}, functionOrder(stdout.String()))
 		assert.Contains(t, stdout.String(), "Showing the first 1 of 2 functions (1 left out by --top)")

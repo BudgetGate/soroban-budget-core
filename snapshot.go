@@ -8,8 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-
-	"github.com/stellar/go-stellar-sdk/xdr"
 )
 
 // CurrentSchemaVersion is the snapshot schema version core writes. See SCHEMA.md.
@@ -186,7 +184,7 @@ func validateFixtures(fixtures []FixtureEntry) error {
 		}
 	}
 	if dups := duplicateNames(fixtures, func(f FixtureEntry) string { return f.Name }); len(dups) > 0 {
-		return fmt.Errorf("Fixture has more than one entry named %s; each name must be unique, since the baseline is matched by name.", quotedList(dups))
+		return fmt.Errorf("fixture has more than one entry named %s; each name must be unique, since the baseline is matched by name", quotedList(dups))
 	}
 	for _, f := range fixtures {
 		if f.FixtureID == "" {
@@ -194,13 +192,7 @@ func validateFixtures(fixtures []FixtureEntry) error {
 		}
 	}
 	if dups := duplicateNames(fixtures, func(f FixtureEntry) string { return f.FixtureID }); len(dups) > 0 {
-		return fmt.Errorf("Fixture has more than one entry with fixture_id %s; each fixture_id must be unique.", quotedList(dups))
-	}
-	for _, f := range fixtures {
-		var env xdr.TransactionEnvelope
-		if err := xdr.SafeUnmarshalBase64(f.XDR, &env); err != nil {
-			return fmt.Errorf("fixture entry %s: xdr is not a decodable transaction envelope: %w", strconv.Quote(f.Name), err)
-		}
+		return fmt.Errorf("fixture has more than one entry with fixture_id %s; each fixture_id must be unique", quotedList(dups))
 	}
 	return nil
 }

@@ -11,7 +11,7 @@ import (
 const helpWidth = 78
 
 // shortUsage is the line shown after a usage error, with a pointer to the full help.
-const shortUsage = "Usage: budget-core --baseline <file> [--new <file> | --fixture <file>] [options]\nRun budget-core --help for every option, with examples."
+const shortUsage = "Usage: budget-core [--baseline <file>] [options]\n       budget-core [--baseline <file>] --new <file> | --fixture <file>\nRun budget-core --help for every option, with examples."
 
 // helpFlag is a flag as --help lists it: its name and the placeholder shown for its value.
 type helpFlag struct{ name, value string }
@@ -25,14 +25,15 @@ type helpGroup struct {
 // newFlagSet is missing here, or listed here but not defined.
 func helpGroups() []helpGroup {
 	return []helpGroup{
-		{"Inputs", []helpFlag{{"baseline", "file"}, {"new", "file"}, {"fixture", "file"}, {"commit-sha", "sha"}}},
+		{"Inputs", []helpFlag{{"baseline", "file"}, {"new", "file"}, {"fixture", "file"}, {"sim-concurrency", "n"}, {"commit-sha", "sha"}, {"only", "pattern"}, {"skip", "pattern"}}},
 		{"Thresholds (0 disables a check)", []helpFlag{
-			{"max-delta-pct", "pct"}, {"max-cpu-increase", "n"}, {"max-read-bytes-increase", "n"},
+			{"thresholds", "file"}, {"max-delta-pct", "pct"}, {"max-cpu-increase", "n"}, {"max-read-bytes-increase", "n"},
 			{"max-write-bytes-increase", "n"}, {"max-read-entries-increase", "n"}, {"max-write-entries-increase", "n"},
-			{"cap-warning-pct", "pct"}, {"fail-on-cap-warning", ""},
+			{"cap-warning-pct", "pct"}, {"fail-on-cap-warning", ""}, {"ttl-warning-ledgers", "ledgers"},
+			{"fail-on-removed", ""}, {"allow-removed", "name"},
 		}},
-		{"Network", []helpFlag{{"rpc-url", "url"}, {"rpc-timeout", "duration"}, {"rpc-retries", "n"}}},
-		{"Output", []helpFlag{{"output-json", "file"}, {"sort", "order"}, {"top", "n"}}},
+		{"Network", []helpFlag{{"rpc-url", "url"}, {"rpc-timeout", "duration"}, {"rpc-retries", "n"}, {"user-agent-suffix", "token"}, {"expect-network", "name"}, {"show-caps", ""}, {"keep-going", ""}, {"max-duration", "duration"}}},
+		{"Output", []helpFlag{{"output-json", "file"}, {"output-report-json", "file"}, {"sort", "order"}, {"top", "n"}, {"full-table", ""}, {"show-results", ""}, {"show-state-changes", ""}, {"show-footprint", ""}, {"dry-run", ""}}},
 		{"Execution (changes ledger state; needs --fixture)", []helpFlag{{"execute", ""}, {"execute-only", "name"}, {"execute-timeout", "duration"}, {"inclusion-fee", "stroops"}, {"max-total-fee", "stroops"}, {"explorer-url", "url"}}},
 		{"Other", []helpFlag{{"version", ""}, {"verbose", ""}}},
 	}
@@ -65,12 +66,15 @@ const helpEnv = `Environment:
                           (default https://soroban-testnet.stellar.org).
                           May contain an API key; it is never printed.
   BUDGET_GATE_SECRET_KEY  Secret key (S...) that --execute signs with. Read only
-                          from the environment; never printed.`
+                          from the environment; never printed.
+  BUDGET_GATE_AUTH_KEYS   Secret keys of other accounts whose approval a call
+                          needs with --execute, separated by commas or spaces.
+                          Never printed.`
 
 // writeHelp prints the help text: description, examples, grouped flags, exit codes, environment.
 // Each flag's description comes from the flag itself, so the text cannot drift from the code.
 func writeHelp(w io.Writer, fs *flag.FlagSet) {
-	fmt.Fprintf(w, "%s\n\nUsage: budget-core --baseline <file> [--new <file> | --fixture <file>] [options]\n\n%s\n", helpIntro, helpExamples)
+	fmt.Fprintf(w, "%s\n\nUsage: budget-core [--baseline <file>] [options]\n       budget-core [--baseline <file>] --new <file> | --fixture <file>\n\n%s\n", helpIntro, helpExamples)
 	for _, g := range helpGroups() {
 		fmt.Fprintf(w, "\n%s:\n", g.title)
 		for _, hf := range g.flags {

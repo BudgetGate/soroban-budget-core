@@ -42,8 +42,13 @@ type SimulateTransactionResponse struct {
 		MinResourceFee  string `json:"minResourceFee"`
 		// LatestLedger is the ledger the simulation ran against.
 		LatestLedger int64 `json:"latestLedger"`
+		// StateChanges lists the ledger entries the call would change. Servers leave it out when
+		// there are none, and older ones do not have it.
+		StateChanges []stateChange `json:"stateChanges"`
 		// Error is set when the simulation itself failed (e.g. a contract panic).
 		Error string `json:"error"`
+		// Events are base64 DiagnosticEvent XDR; after a failure they carry the host's message.
+		Events []string `json:"events"`
 	} `json:"result,omitempty"`
 	Error *rpcError `json:"error,omitempty"`
 }
@@ -57,14 +62,28 @@ const (
 	defaultRetryMax  = 30 * time.Second
 )
 
-// rpcConfig is the HTTP client and retry setting of one run. It is a value passed down to
-// every RPC call; there is no global state.
+// rpcConfig is the HTTP client and retry setting of one run. run stores it in the context of
+// the run with withRPCConfig, so every RPC call of that run uses it; there is no global state.
 type rpcConfig struct {
 	Client    *http.Client
 	Retries   int
 	RetryBase time.Duration
 	RetryMax  time.Duration
 	Stderr    io.Writer
+}
+
+type rpcConfigKey struct{}
+
+// withRPCConfig stores the run's HTTP client and retry setting in ctx.
+func withRPCConfig(ctx context.Context, cfg rpcConfig) context.Context {
+	return context.WithValue(ctx, rpcConfigKey{}, cfg)
+}
+
+// rpcConfigFrom returns the setting stored by withRPCConfig, or the defaults: a client with
+// defaultRPCTimeout and no retries.
+func rpcConfigFrom(ctx context.Context) rpcConfig {
+	cfg, _ := ctx.Value(rpcConfigKey{}).(rpcConfig)
+	return cfg
 }
 
 func (c rpcConfig) httpClient() *http.Client {
@@ -114,6 +133,50 @@ func hideURL(err error) error {
 
 // requestID is the id of every request core sends; a response must carry it back.
 const requestID = 1
+
+// projectURL is the repository URL sent in the User-Agent, so providers can tell this tool from
+// other scripts and contact the project.
+const projectURL = "https://github.com/BudgetGate/soroban-budget-core"
+
+// defaultUserAgent identifies core to RPC providers. It carries nothing about the user,
+// repository or machine.
+func defaultUserAgent() string {
+	return "soroban-budget-core/" + currentVersion() + " (+" + projectURL + ")"
+}
+
+type userAgentSuffixKey struct{}
+
+// withUserAgentSuffix stores an optional short suffix for the User-Agent in ctx.
+func withUserAgentSuffix(ctx context.Context, suffix string) context.Context {
+	return context.WithValue(ctx, userAgentSuffixKey{}, suffix)
+}
+
+// userAgent returns the User-Agent for a request, with the optional suffix added as one token.
+func userAgent(ctx context.Context) string {
+	ua := defaultUserAgent()
+	if suffix, _ := ctx.Value(userAgentSuffixKey{}).(string); suffix != "" {
+		return ua + " " + suffix
+	}
+	return ua
+}
+
+// validateUserAgentSuffix checks the --user-agent-suffix value. It is one token of letters,
+// digits, '.', '_' or '-', so it cannot contain spaces or header syntax and inject another header.
+func validateUserAgentSuffix(s string) error {
+	if len(s) == 0 || len(s) > 32 {
+		return errors.New("--user-agent-suffix must be 1 to 32 characters of letters, digits, '.', '_' or '-', starting with a letter or digit")
+	}
+	for i, r := range s {
+		ok := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-'
+		if i == 0 {
+			ok = r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'
+		}
+		if !ok {
+			return errors.New("--user-agent-suffix must be 1 to 32 characters of letters, digits, '.', '_' or '-', starting with a letter or digit")
+		}
+	}
+	return nil
+}
 
 // httpStatusError is a non-200 response. Retry-After is kept so a 429 can wait as asked.
 type httpStatusError struct {
@@ -203,8 +266,10 @@ func retryDelay(cfg rpcConfig, attempt int, err error) time.Duration {
 // error, and so is a body that does not answer this request (checkEnvelope), so every method
 // core calls gets the same check. Decoding the result, including any JSON-RPC error, is left to
 // the caller. Errors name the method and the RPC's host, never the rest of the URL. Transient
-// failures are retried up to cfg.Retries times; each retry prints one line to cfg.Stderr.
-func postJSONRPC(ctx context.Context, cfg rpcConfig, rpcURL, method string, params interface{}) ([]byte, error) {
+// failures are retried up to the run's --rpc-retries times (see withRPCConfig); each retry prints
+// one line to stderr.
+func postJSONRPC(ctx context.Context, rpcURL, method string, params interface{}) ([]byte, error) {
+	cfg := rpcConfigFrom(ctx)
 	var body []byte
 	var err error
 	for attempt := 0; ; attempt++ {
@@ -213,21 +278,28 @@ func postJSONRPC(ctx context.Context, cfg rpcConfig, rpcURL, method string, para
 			break
 		}
 		if attempt >= cfg.Retries || !isRetryable(ctx, err) {
-			return nil, fmt.Errorf("%s: %w", method, err)
+			return nil, &unusableRPCError{fmt.Errorf("%s: %w", method, err)}
 		}
 		wait := retryDelay(cfg, attempt, err)
 		if cfg.Stderr != nil {
 			fmt.Fprintf(cfg.Stderr, "RPC %s failed (attempt %d of %d): %v; retrying in %s\n", method, attempt+1, cfg.Retries+1, err, wait)
 		}
 		if err := sleep(ctx, wait); err != nil {
-			return nil, fmt.Errorf("%s: %w", method, err)
+			return nil, &unusableRPCError{fmt.Errorf("%s: %w", method, err)}
 		}
 	}
 	if err := checkEnvelope(body); err != nil {
-		return nil, fmt.Errorf("%s: unusable response from %s: %w", method, rpcHost(rpcURL), err)
+		return nil, &unusableRPCError{fmt.Errorf("%s: unusable response from %s: %w", method, rpcHost(rpcURL), err)}
 	}
 	return body, nil
 }
+
+// unusableRPCError marks an error where the RPC gave no JSON-RPC answer at all (no connection, an
+// HTTP error, a proxy's page), as opposed to answering that the request failed.
+type unusableRPCError struct{ err error }
+
+func (e *unusableRPCError) Error() string { return e.err.Error() }
+func (e *unusableRPCError) Unwrap() error { return e.err }
 
 // rpcHost returns the host of an RPC URL, for messages.
 func rpcHost(raw string) string {
@@ -297,6 +369,7 @@ func postRaw(ctx context.Context, cfg rpcConfig, rpcURL, method string, params i
 		return nil, fmt.Errorf("failed to build request: %w", hideURL(err))
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", userAgent(ctx))
 
 	resp, err := cfg.httpClient().Do(req)
 	if err != nil {
@@ -335,18 +408,18 @@ func (e *rpcError) Error() string {
 }
 
 // SimulateTransaction hits a Soroban RPC node to estimate resources for an XDR transaction envelope
-func SimulateTransaction(ctx context.Context, cfg rpcConfig, rpcURL string, txXDR string) (*SimulateTransactionResponse, error) {
-	return simulateTransaction(ctx, cfg, rpcURL, txXDR, 0)
+func SimulateTransaction(ctx context.Context, rpcURL string, txXDR string) (*SimulateTransactionResponse, error) {
+	return simulateTransaction(ctx, rpcURL, txXDR, 0)
 }
 
 // simulateTransaction calls simulateTransaction, passing resourceConfig.instructionLeeway when leeway > 0.
-func simulateTransaction(ctx context.Context, cfg rpcConfig, rpcURL string, txXDR string, leeway int64) (*SimulateTransactionResponse, error) {
+func simulateTransaction(ctx context.Context, rpcURL string, txXDR string, leeway int64) (*SimulateTransactionResponse, error) {
 	params := map[string]interface{}{"transaction": txXDR}
 	if leeway > 0 {
 		params["resourceConfig"] = map[string]int64{"instructionLeeway": leeway}
 	}
 
-	bodyBytes, err := postJSONRPC(ctx, cfg, rpcURL, "simulateTransaction", params)
+	bodyBytes, err := postJSONRPC(ctx, rpcURL, "simulateTransaction", params)
 	if err != nil {
 		return nil, err
 	}
@@ -361,7 +434,7 @@ func simulateTransaction(ctx context.Context, cfg rpcConfig, rpcURL string, txXD
 	}
 
 	if simResp.Result.Error != "" {
-		return nil, fmt.Errorf("simulation failed: %s", simResp.Result.Error)
+		return nil, &simulationError{Message: simResp.Result.Error, Events: simResp.Result.Events, Hint: simulationAdvice(simResp.Result.Error, simResp.Result.Events)}
 	}
 
 	// Fields core relies on must be present: a missing one would otherwise count as zero.
@@ -405,9 +478,18 @@ type Resources struct {
 	// DiskReadBytes, so entry counts are the only signal for added contract-storage access.
 	ReadEntries  int64 // every footprint entry (read-only and read-write)
 	WriteEntries int64 // read-write footprint entries
+	// Footprint is the ledger keys the call touches. Its lengths are ReadEntries and WriteEntries.
+	Footprint Footprint
 	// Footprint entries the transaction would restore from the archive. Since protocol 23 a
 	// simulation restores archived entries automatically, and its figures include that work.
 	ArchivedEntries int64
+}
+
+// Footprint is the ledger entries a call reads and writes: ReadOnly is read-only, ReadWrite is
+// read-write. Their lengths are Resources.ReadEntries (both) and WriteEntries (ReadWrite only).
+type Footprint struct {
+	ReadOnly  []xdr.LedgerKey
+	ReadWrite []xdr.LedgerKey
 }
 
 // ParseTransactionData decodes the base64 SorobanTransactionData XDR returned by simulateTransaction.
@@ -433,76 +515,102 @@ func ParseTransactionData(b64 string) (Resources, error) {
 		WriteBytes:      int64(txData.Resources.WriteBytes),
 		ReadEntries:     int64(len(footprint.ReadOnly) + len(footprint.ReadWrite)),
 		WriteEntries:    int64(len(footprint.ReadWrite)),
+		Footprint: Footprint{
+			ReadOnly:  footprint.ReadOnly,
+			ReadWrite: footprint.ReadWrite,
+		},
 		ArchivedEntries: archived,
 	}, nil
 }
 
 // The RPC declares instructions as simulated usage plus max(instructionLeeway, a provider-configured
 // minimum pad; 50,000 on soroban-testnet). Simulating with two leeways above that pad makes the
-// declared value exactly usage+leeway, so the pad can be removed without knowing its size. The
-// simulation uses slightly more than an executed call (0.45%-1.14% in testnet checks; SCHEMA.md).
+// declared value exactly usage+leeway, so the pad can be removed without knowing its size. When a
+// pair does not differ by exactly the leeway step on one ledger, the next pair is one step higher:
+// any pair (L, L+1,000,000) with L at or above the pad measures exactly. The simulation uses slightly
+// more than an executed call (0.45%-1.14% in testnet checks; SCHEMA.md).
 const (
-	measureLeewayLow  int64 = 1_000_000
-	measureLeewayHigh int64 = 2_000_000
+	measureLeewayStep int64 = 1_000_000
+	// measureLeewayPairs is how many leeway pairs are tried: (1M,2M), (2M,3M), (3M,4M).
+	measureLeewayPairs = 3
 )
 
-// measureAttempts bounds how often MeasureResources repeats the pair of simulations when a ledger
+// measureAttempts bounds how often MeasureResources repeats a pair of simulations when a ledger
 // closed between them. A contract whose cost depends on the ledger (sequence, timestamp) then
 // declares a different usage in each simulation, and the pad cannot be removed from the pair.
+// One entry makes at most measureLeewayPairs * measureAttempts * 2 = 18 simulations.
 const measureAttempts = 3
 
 // MeasureResources simulates txXDR twice with known instruction leeways and returns the CPU
 // instructions the simulation used, with read/write bytes as declared by the RPC. The first simulation's
-// response is also returned for callers that need other fields from it.
-func MeasureResources(ctx context.Context, cfg rpcConfig, rpcURL string, txXDR string) (Resources, *SimulateTransactionResponse, error) {
-	for attempt := 1; ; attempt++ {
-		lowResp, err := simulateTransaction(ctx, cfg, rpcURL, txXDR, measureLeewayLow)
-		if err != nil {
-			return Resources{}, nil, err
-		}
-		low, err := ParseTransactionData(lowResp.Result.TransactionData)
-		if err != nil {
-			return Resources{}, nil, err
-		}
+// response is also returned for callers that need other fields from it. Each escalated pair makes two
+// fresh simulations, so values from different pairs or ledgers are never mixed.
+func MeasureResources(ctx context.Context, rpcURL string, txXDR string) (Resources, *SimulateTransactionResponse, error) {
+	return measureResources(ctx, rpcURL, txXDR, nil)
+}
 
-		// The figures would include the restore, so they are not the cost of the call. Comparing them
-		// would report a regression that the code did not cause, or hide one as a saved baseline.
-		if low.ArchivedEntries > 0 {
-			return Resources{}, nil, fmt.Errorf(
-				"cannot measure the call alone: the simulation restores archived ledger entries (%d), and its cost includes that; restore the contract and its wasm and extend their TTL (stellar contract restore, stellar contract extend), or redeploy, then measure again",
-				low.ArchivedEntries)
-		}
+// measureResources is MeasureResources with an optional callback. onRetry is called with the next
+// attempt number (2 or 3) when a ledger closed between the two simulations and the pair is repeated.
+func measureResources(ctx context.Context, rpcURL string, txXDR string, onRetry func(attempt int)) (Resources, *SimulateTransactionResponse, error) {
+	var attempted []string
+	for pair := 0; pair < measureLeewayPairs; pair++ {
+		leewayLow := int64(pair+1) * measureLeewayStep
+		leewayHigh := leewayLow + measureLeewayStep
+		for attempt := 1; ; attempt++ {
+			lowResp, err := simulateTransaction(ctx, rpcURL, txXDR, leewayLow)
+			if err != nil {
+				return Resources{}, nil, err
+			}
+			low, err := ParseTransactionData(lowResp.Result.TransactionData)
+			if err != nil {
+				return Resources{}, nil, err
+			}
 
-		highResp, err := simulateTransaction(ctx, cfg, rpcURL, txXDR, measureLeewayHigh)
-		if err != nil {
-			return Resources{}, nil, err
-		}
-		high, err := ParseTransactionData(highResp.Result.TransactionData)
-		if err != nil {
-			return Resources{}, nil, err
-		}
+			// The figures would include the restore, so they are not the cost of the call. Comparing them
+			// would report a regression that the code did not cause, or hide one as a saved baseline.
+			if low.ArchivedEntries > 0 {
+				return Resources{}, nil, fmt.Errorf(
+					"cannot measure the call alone: the simulation restores archived ledger entries (%d), and its cost includes that; restore the contract and its wasm and extend their TTL (stellar contract restore, stellar contract extend), or redeploy, then measure again",
+					low.ArchivedEntries)
+			}
 
-		if high.CPUInstructions-low.CPUInstructions == measureLeewayHigh-measureLeewayLow {
-			low.CPUInstructions -= measureLeewayLow
-			return low, lowResp, nil
+			highResp, err := simulateTransaction(ctx, rpcURL, txXDR, leewayHigh)
+			if err != nil {
+				return Resources{}, nil, err
+			}
+			high, err := ParseTransactionData(highResp.Result.TransactionData)
+			if err != nil {
+				return Resources{}, nil, err
+			}
+
+			if high.CPUInstructions-low.CPUInstructions == measureLeewayStep {
+				low.CPUInstructions -= leewayLow
+				return low, lowResp, nil
+			}
+			// A ledger closed between the two simulations: they measured different states, so the
+			// pair says nothing about the pad. Simulate both again; do not escalate across ledgers.
+			changed := lowResp.Result.LatestLedger != highResp.Result.LatestLedger
+			if changed {
+				if attempt < measureAttempts {
+					if onRetry != nil {
+						onRetry(attempt + 1)
+					}
+					continue
+				}
+				msg := fmt.Sprintf("cannot measure exact CPU instructions: a ledger closed between the two simulations in each of %d attempts, and the call's cost changed with it (declared %d at ledger %d with leeway %d, %d at ledger %d with leeway %d)",
+					measureAttempts, low.CPUInstructions, lowResp.Result.LatestLedger, leewayLow, high.CPUInstructions, highResp.Result.LatestLedger, leewayHigh)
+				if len(attempted) > 0 {
+					msg += "; tried " + strings.Join(attempted, "; ")
+				}
+				return Resources{}, nil, errors.New(msg)
+			}
+			// On one ledger the leeway did not add exactly: the provider's minimum pad may exceed
+			// this pair's low leeway, so try the next pair.
+			attempted = append(attempted, fmt.Sprintf("(%d,%d): declared %d and %d", leewayLow, leewayHigh, low.CPUInstructions, high.CPUInstructions))
+			break
 		}
-		// A ledger closed between the two simulations: they measured different states, so the pair
-		// says nothing about the pad. Simulate both again.
-		changed := lowResp.Result.LatestLedger != highResp.Result.LatestLedger
-		if changed && attempt < measureAttempts {
-			continue
-		}
-		// On one ledger, the leeway did not add exactly: the RPC pads differently than assumed (e.g.
-		// its minimum pad exceeds measureLeewayLow), and subtracting the leeway would be wrong.
-		if !changed {
-			return Resources{}, nil, fmt.Errorf(
-				"cannot measure exact CPU instructions: declared %d with leeway %d and %d with leeway %d",
-				low.CPUInstructions, measureLeewayLow, high.CPUInstructions, measureLeewayHigh)
-		}
-		return Resources{}, nil, fmt.Errorf(
-			"cannot measure exact CPU instructions: a ledger closed between the two simulations in each of %d attempts, and the call's cost changed with it (declared %d at ledger %d with leeway %d, %d at ledger %d with leeway %d)",
-			measureAttempts, low.CPUInstructions, lowResp.Result.LatestLedger, measureLeewayLow, high.CPUInstructions, highResp.Result.LatestLedger, measureLeewayHigh)
 	}
+	return Resources{}, nil, fmt.Errorf("cannot measure exact CPU instructions: no leeway pair differed by %d; tried %s", measureLeewayStep, strings.Join(attempted, "; "))
 }
 
 // parseOptionalInt parses a numeric string, returning nil when the value is absent.

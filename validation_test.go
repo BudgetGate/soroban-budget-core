@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -64,14 +65,13 @@ func TestRun_InvalidFixtureExitsBeforeNetwork(t *testing.T) {
 		{name: "empty name", fixture: `[{"name": "", "fixture_id": "a", "xdr": "` + valid + `"}]`, wantErr: "has an empty name"},
 		{name: "empty fixture_id", fixture: `[{"name": "a", "fixture_id": "", "xdr": "` + valid + `"}]`, wantErr: "has an empty fixture_id"},
 		{name: "duplicate fixture_id", fixture: `[{"name": "a", "fixture_id": "x", "xdr": "` + valid + `"}, {"name": "b", "fixture_id": "x", "xdr": "` + valid + `"}]`, wantErr: `more than one entry with fixture_id "x"`},
-		{name: "bad xdr", fixture: `[{"name": "a", "fixture_id": "a", "xdr": "AAAA"}]`, wantErr: "not a decodable transaction envelope"},
 		{name: "trailing JSON value", fixture: `[{"name": "a", "fixture_id": "a", "xdr": "` + valid + `"}] {"extra": true}`, wantErr: "unexpected content after the JSON value"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fixture := writeFile(t, dir, "fixture.json", tt.fixture)
 			var stdout, stderr strings.Builder
-			code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL}, &stdout, &stderr)
+			code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL}, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, exitError, code)
 			assert.Empty(t, stdout.String())
 			assert.Contains(t, stderr.String(), tt.wantErr)
@@ -90,7 +90,7 @@ func TestRun_EmptyFunctionNames(t *testing.T) {
 
 	t.Run("baseline warns and drops", func(t *testing.T) {
 		var stdout, stderr strings.Builder
-		code := run([]string{"--baseline", baseline, "--new", newSnap, "--cap-warning-pct", "0"}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", baseline, "--new", newSnap, "--cap-warning-pct", "0"}, strings.NewReader(""), &stdout, &stderr)
 		require.Equal(t, exitOK, code, stderr.String())
 		assert.Contains(t, stderr.String(), "Warning: the baseline has a function with an empty name")
 		assert.Contains(t, stdout.String(), "| f | CPUInstructions | 1000 | 1000 |")
@@ -100,7 +100,7 @@ func TestRun_EmptyFunctionNames(t *testing.T) {
 	t.Run("new snapshot exits 2", func(t *testing.T) {
 		bad := writeFile(t, dir, "bad-new.json", `{"schema_version": "2.0", "functions": [{"name": "", "cpu_instructions": 1000}]}`)
 		var stdout, stderr strings.Builder
-		code := run([]string{"--baseline", newSnap, "--new", bad, "--cap-warning-pct", "0"}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", newSnap, "--new", bad, "--cap-warning-pct", "0"}, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitError, code)
 		assert.Empty(t, stdout.String())
 		assert.Contains(t, stderr.String(), "New snapshot has a function with an empty name")

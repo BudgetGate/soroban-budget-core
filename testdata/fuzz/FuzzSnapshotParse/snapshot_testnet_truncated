@@ -1,0 +1,2 @@
+go test fuzz v1
+string("{\n  \"schema_version\": \"2.0\",\n  \"network\": \"testnet\",\n  \"generated_at\": \"2026-10-26T23:21:33Z\",\n  \"commit_sha\": \"\",\n  \"functions\": [\n    {\n      \"name\": \"balance_check\",\n      \"fixture_id\": \"test_balance\",\n      \"cpu_instructions\": 91406,\n      \"memory_bytes\": null,\n      \"read_bytes\": 144,\n      \"write_bytes\": 0,\n      \"read_entries\": 2,\n      \"writ")

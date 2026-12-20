@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/stellar/go-stellar-sdk/network"
 	"github.com/stellar/go-stellar-sdk/xdr"
@@ -41,7 +42,7 @@ func capSettings() []xdr.ConfigSettingId {
 }
 
 // FetchNetworkCaps reads the per-transaction limits and the protocol version from the RPC.
-func FetchNetworkCaps(ctx context.Context, cfg rpcConfig, rpcURL string) (NetworkCaps, error) {
+func FetchNetworkCaps(ctx context.Context, rpcURL string) (NetworkCaps, error) {
 	var keys []string
 	for _, id := range capSettings() {
 		k, err := xdr.MarshalBase64(xdr.LedgerKey{
@@ -54,7 +55,7 @@ func FetchNetworkCaps(ctx context.Context, cfg rpcConfig, rpcURL string) (Networ
 		keys = append(keys, k)
 	}
 
-	body, err := postJSONRPC(ctx, cfg, rpcURL, "getLedgerEntries", map[string]interface{}{"keys": keys})
+	body, err := postJSONRPC(ctx, rpcURL, "getLedgerEntries", map[string]interface{}{"keys": keys})
 	if err != nil {
 		return NetworkCaps{}, err
 	}
@@ -63,7 +64,7 @@ func FetchNetworkCaps(ctx context.Context, cfg rpcConfig, rpcURL string) (Networ
 		return NetworkCaps{}, err
 	}
 
-	body, err = postJSONRPC(ctx, cfg, rpcURL, "getNetwork", nil)
+	body, err = postJSONRPC(ctx, rpcURL, "getNetwork", nil)
 	if err != nil {
 		return NetworkCaps{}, err
 	}
@@ -73,6 +74,18 @@ func FetchNetworkCaps(ctx context.Context, cfg rpcConfig, rpcURL string) (Networ
 	}
 
 	return NetworkCaps{ProtocolVersion: protocol, Passphrase: passphrase, Ledger: ledger, Limits: limits}, nil
+}
+
+// limitMetrics is the fixed order metrics are listed in the report and by --show-caps.
+var limitMetrics = []string{"CPUInstructions", "ReadBytes", "WriteBytes", "ReadEntries", "WriteEntries"}
+
+// formatLimits returns the Limits line that the report footer and --show-caps print.
+func formatLimits(limits map[string]int64) string {
+	parts := make([]string, len(limitMetrics))
+	for i, metric := range limitMetrics {
+		parts[i] = fmt.Sprintf("%s %d", metric, limits[metric])
+	}
+	return "Limits: " + strings.Join(parts, ", ") + "."
 }
 
 // parseCapEntries maps a getLedgerEntries response for capSettings to limits by metric name.
@@ -119,7 +132,7 @@ func parseCapEntries(body []byte) (map[string]int64, int64, error) {
 		}
 	}
 
-	for _, metric := range []string{"CPUInstructions", "ReadBytes", "WriteBytes", "ReadEntries", "WriteEntries"} {
+	for _, metric := range limitMetrics {
 		if limits[metric] <= 0 {
 			return nil, 0, fmt.Errorf("getLedgerEntries: no limit for %s in the network's config settings", metric)
 		}

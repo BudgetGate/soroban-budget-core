@@ -83,7 +83,7 @@ func TestPostJSONRPC_Envelope(t *testing.T) {
 				defer ts.Close()
 				secretURL := ts.URL + "/v1/SECRETKEY123?apikey=SECRETQUERY"
 
-				got, err := postJSONRPC(context.Background(), rpcConfig{}, secretURL, method, nil)
+				got, err := postJSONRPC(context.Background(), secretURL, method, nil)
 				require.Error(t, err)
 				assert.Nil(t, got)
 				msg := err.Error()
@@ -121,7 +121,7 @@ func TestCheckEnvelope_CapturedResponses(t *testing.T) {
 func TestSimulateTransaction_EmptyObject(t *testing.T) {
 	ts := fakeRPC(t, http.StatusOK, `{}`)
 	defer ts.Close()
-	_, err := SimulateTransaction(context.Background(), rpcConfig{}, ts.URL, "AAAA")
+	_, err := SimulateTransaction(context.Background(), ts.URL, "AAAA")
 	assert.ErrorContains(t, err, "simulateTransaction: unusable response from 127.0.0.1:")
 	assert.ErrorContains(t, err, `jsonrpc version is missing, expected "2.0": {}`)
 	assert.NotContains(t, err.Error(), "no transactionData")
@@ -146,7 +146,7 @@ func TestSimulateTransaction_MissingFields(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ts := fakeRPC(t, http.StatusOK, `{"jsonrpc":"2.0","id":1,"result":`+tt.result+`}`)
 			defer ts.Close()
-			_, err := SimulateTransaction(context.Background(), rpcConfig{}, ts.URL, "AAAA")
+			_, err := SimulateTransaction(context.Background(), ts.URL, "AAAA")
 			if tt.wantErr == "" {
 				assert.NoError(t, err)
 				return
@@ -169,7 +169,7 @@ func TestRun_BadEnvelopeExits2(t *testing.T) {
 			ts := fakeRPC(t, http.StatusOK, body)
 			defer ts.Close()
 			var stdout, stderr strings.Builder
-			code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL}, &stdout, &stderr)
+			code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL}, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, exitError, code)
 			assert.Empty(t, stdout.String())
 			assert.Contains(t, stderr.String(), "getLedgerEntries: unusable response from")
