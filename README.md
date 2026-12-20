@@ -611,6 +611,14 @@ budget-core history report history.json --since 2026-01-01
 
 `--output-report-json <path>` writes the diff as versioned JSON (`schema_version` `1.0`) for tools that would otherwise parse the Markdown table. It is a separate contract from the snapshot schema; see [Report Schema (Output)](./SCHEMA.md#report-schema-output). It can be used together with `--output-json`.
 
+`--output-report-csv` (`<path>`) writes the diff as CSV (`function,metric,baseline,new,delta,change_pct,cap_pct,status`) using plain status words (`OK`, `REGRESSION`, `WARNING`, `IMPROVED`, `CAP WARNING`, `NEW`, `REMOVED`, `REMOVED (allowed)`, `REMOVED (failing)`, `NOT REPORTED`, `NOT MEASURED`).
+
+`--output-junit` (`<path>`) writes a JUnit XML report (`<testsuites>` / `<testsuite>` / `<testcase>`) where regressions are `<failure>` elements and unreported metrics are `<skipped>`.
+
+`--output-report-html` (`<path>`) writes a self-contained HTML report with inline CSS (light and dark mode) and escaped values.
+
+`--layout` (`full|compact`, default `full`) switches between one row per metric (`full`) and one row per function (`compact`).
+
 ## Reference Tables
 
 ### Flags Reference
