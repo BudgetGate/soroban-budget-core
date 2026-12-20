@@ -1,0 +1,23 @@
+name: Reproducible Builds
+on:
+  push:
+    branches: [ "*" ]
+  pull_request:
+    branches: [ "*" ]
+jobs:
+  reproducible:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+      - name: Build twice in different folders and compare hashes
+        run: |
+          mkdir -p build1 build2
+          CGO_ENABLED=0 go build -trimpath -o build1/budget-core
+          CGO_ENABLED=0 go build -trimpath -o build2/budget-core
+          sha256sum build1/budget-core build2/budget-core
+          sha256sum build1/budget-core | awk '{print $1}' > h1
+          sha256sum build2/budget-core | awk '{print $1}' > h2
+          diff h1 h2
