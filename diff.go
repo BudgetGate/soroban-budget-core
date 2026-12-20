@@ -348,6 +348,32 @@ const (
 	diffTableDivider = "|----------|--------|----------|-----|-------|----------|----------|--------|\n"
 )
 
+func FormatReferenceDiffs(ref *Snapshot, results []DiffResult) string {
+	var sb strings.Builder
+	sb.WriteString("## Change since reference")
+	if ref.CommitSHA != "" || ref.CreatedAt != "" {
+		sb.WriteString(" (")
+		parts := []string{}
+		if ref.CommitSHA != "" {
+			parts = append(parts, "commit "+ref.CommitSHA)
+		}
+		if ref.CreatedAt != "" {
+			parts = append(parts, ref.CreatedAt)
+		}
+		sb.WriteString(strings.Join(parts, ", "))
+		sb.WriteString(")")
+	}
+	sb.WriteString("\n\n")
+	sb.WriteString(FormatDiffs(results))
+	return sb.String()
+}
+func FormatDiffs(results []DiffResult) string {
+	// A strings.Builder appends in place; adding to a string in a loop copied the whole report for
+	// every row, which is quadratic in the number of functions.
+	var markdown strings.Builder
+	markdown.WriteString(diffTableHeader)
+	markdown.WriteString(diffTableDivider)
+
 // diffStatus returns the Status cell of a result.
 func diffStatus(res DiffResult) string {
 	if res.Removed {

@@ -61,9 +61,9 @@ func envOrDefault(key, fallback string) string {
 
 // options holds the value of every flag of one run.
 type options struct {
-	baseline, newPath, fixture, rpcURL, outputJSON, outputReportJSON, commitSHA, explorerURL, expectNetwork *string
+baseline, reference, newPath, fixture, rpcURL, outputJSON, outputReportJSON, commitSHA, explorerURL, expectNetwork *string
 	thresholds                                                                                              *string
-	maxDeltaPct, capWarningPct                                                                              *float64
+	maxDeltaPct, maxReferenceDeltaPct, capWarningPct                                                        *float64
 	failOnCapWarning, showVersion, verbose, execute, showCaps                                               *bool
 	keepGoing, showResults, showStateChanges, failOnRemoved, fullTable, showFootprint, dryRun               *bool
 	executeTimeout, maxDuration, rpcTimeout                                                                 *time.Duration
@@ -80,7 +80,8 @@ type options struct {
 func newFlagSet() (*flag.FlagSet, *options) {
 	fs := flag.NewFlagSet("budget-core", flag.ContinueOnError)
 	o := &options{}
-	o.baseline = fs.String("baseline", "", "Path to baseline snapshot JSON (optional: without it, every function is compared as new).")
+o.baseline = fs.String("baseline", "", "Path to baseline snapshot JSON (optional: without it, every function is compared as new).")
+	o.reference = fs.String("reference", "", "Path to an older reference snapshot JSON.")
 	o.newPath = fs.String("new", "", "Path to new snapshot JSON. Not needed with --fixture.")
 	o.fixture = fs.String("fixture", "", "Path to fixture JSON with the calls to simulate. Give only one of --new or --fixture.")
 	// The default is resolved after parsing, not set here: flag prints a default in -h, and a URL
@@ -100,6 +101,7 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	o.commitSHA = fs.String("commit-sha", "", "Commit of the contract code being measured, recorded in the snapshot (fixture runs).")
 	o.thresholds = fs.String("thresholds", "", "Path to per-function threshold overrides JSON (see SCHEMA.md).")
 	o.maxDeltaPct = fs.Float64("max-delta-pct", 10.0, "Regression when a metric rises by more than this percentage.")
+	o.maxReferenceDeltaPct = fs.Float64("max-reference-delta-pct", 0, "Regression when a metric rises by more than this percentage since the reference snapshot.")
 	o.capWarningPct = fs.Float64("cap-warning-pct", 80.0, "Warn when a metric exceeds this percentage of its network cap. At 0, a --new run needs no network.")
 	o.failOnCapWarning = fs.Bool("fail-on-cap-warning", false, "Exit 1 when any metric has a cap warning. Needs --cap-warning-pct above 0.")
 	o.showVersion = fs.Bool("version", false, "Print the version and exit.")
@@ -170,9 +172,9 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		fmt.Fprintln(stderr, shortUsage)
 		return exitError
 	}
-	baselinePath, newPath, fixturePath, rpcURL := o.baseline, o.newPath, o.fixture, o.rpcURL
+baselinePath, referencePath, newPath, fixturePath, rpcURL := o.baseline, o.reference, o.newPath, o.fixture, o.rpcURL
 	outputJSON, outputReportJSON, commitSHA, expectNetwork, thresholdsPath := o.outputJSON, o.outputReportJSON, o.commitSHA, o.expectNetwork, o.thresholds
-	maxDeltaPct, capWarningPct := o.maxDeltaPct, o.capWarningPct
+	maxDeltaPct, maxReferenceDeltaPct, capWarningPct := o.maxDeltaPct, o.maxReferenceDeltaPct, o.capWarningPct
 	simConcurrency := o.simConcurrency
 	failOnCapWarning, showVersion, execute, showCaps := o.failOnCapWarning, o.showVersion, o.execute, o.showCaps
 	failOnRemoved, fullTable := o.failOnRemoved, o.fullTable
@@ -207,13 +209,13 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	thresholds := Thresholds{MaxDeltaPct: *maxDeltaPct, CapWarningPct: *capWarningPct, MaxIncrease: map[string]int64{}}
 	// flag accepts NaN and Inf. Every comparison with NaN is false, so it would pass validation
 	// and then silently never report a regression.
-	for _, v := range []float64{*maxDeltaPct, *capWarningPct} {
+	for _, v := range []float64{*maxDeltaPct, *maxReferenceDeltaPct, *capWarningPct} {
 		if math.IsNaN(v) || math.IsInf(v, 0) {
 			problems = append(problems, "Thresholds must be finite numbers (use 0 to disable a check).")
 			break
 		}
 	}
-	negative := *maxDeltaPct < 0 || *capWarningPct < 0 || ttlWarningLedgers < 0
+negative := *maxDeltaPct < 0 || *maxReferenceDeltaPct < 0 || *capWarningPct < 0 || ttlWarningLedgers < 0
 	for metric, v := range maxIncrease {
 		negative = negative || *v < 0
 		thresholds.MaxIncrease[metric] = *v
@@ -415,7 +417,18 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 			return code
 		}
 	}
-	var reportNotes []string
+var reportNotes []string
+	var reference *Snapshot
+	if *referencePath != "" {
+		reference, code = readSnapshot("reference", *referencePath, stderr)
+		if code != exitOK {
+			return code
+		}
+		if dups := duplicateNames(reference.Functions, functionName); len(dups) > 0 {
+			fmt.Fprintf(stderr, "Warning: the reference has more than one function named %s; comparing them as new functions.\n", quotedList(dups))
+			reference.Functions = withoutNames(reference.Functions, dups)
+		}
+	}
 	// A baseline written before names had to be unique may repeat one. Comparing against either
 	// entry would be a guess, so those functions get no baseline and show as new; the next
 	// baseline saved from this run no longer has the duplicate.
@@ -611,7 +624,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 			}
 		}
 	} else {
-		newSnapshot, code = readSnapshot("new snapshot", *newPath, stdin, stderr)
+newSnapshot, code = readSnapshot("new snapshot", *newPath, stdin, stderr)
 		if code != exitOK {
 			return code
 		}
@@ -623,9 +636,9 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 			fmt.Fprintf(stderr, "New snapshot has more than one function named %s; each name must be unique, since the baseline is matched by name.\n", quotedList(dups))
 			return exitError
 		}
-	}
+		}
 
-	if len(thresholds.Overrides) > 0 {
+if len(thresholds.Overrides) > 0 {
 		present := make(map[string]bool)
 		for _, fn := range baseline.Functions {
 			present[fn.Name] = true
@@ -645,19 +658,27 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		}
 	}
 
-	header := FormatReportHeader(baseline, newSnapshot, caps.ProtocolVersion)
+header := FormatReportHeader(baseline, newSnapshot, caps.ProtocolVersion)
 
-	// Costs measured on another network are not comparable. Like a repeated name, this compares
-	// every function as new instead of failing, so a caller that saves this run's snapshot as the
-	// next baseline (the Action on the default branch) recovers on its own.
-	networkNote := ""
-	baselineCleared := false
-	if base, cur := snapshotNetwork(baseline), snapshotNetwork(newSnapshot); base != "" && cur != "" && base != cur {
-		fmt.Fprintf(stderr, "Warning: the baseline was measured on %s and the new snapshot on %s; comparing every function as new.\n", strconv.Quote(base), strconv.Quote(cur))
-		networkNote = fmt.Sprintf("\nThe baseline was measured on %s, not %s, so every function is compared as new.\n", escapeCell(base), escapeCell(cur))
-		baseline.Functions = nil
-		baselineCleared = true
-	}
+		// Costs measured on another network are not comparable. Like a repeated name, this compares
+		// every function as new instead of failing, so a caller that saves this run's snapshot as the
+		// next baseline (the Action on the default branch) recovers on its own.
+		networkNote := ""
+		baselineCleared := false
+		baseNet := snapshotNetwork(baseline)
+		curNet := snapshotNetwork(newSnapshot)
+		if baseNet != "" && curNet != "" && baseNet != curNet {
+			fmt.Fprintf(stderr, "Warning: the baseline was measured on %s and the new snapshot on %s; comparing every function as new.\n", strconv.Quote(baseNet), strconv.Quote(curNet))
+			networkNote = fmt.Sprintf("\nThe baseline was measured on %s, not %s, so every function is compared as new.\n", escapeCell(baseNet), escapeCell(curNet))
+			baseline.Functions = nil
+			baselineCleared = true
+		}
+
+		refNet := snapshotNetwork(reference)
+		if refNet != "" && curNet != "" && refNet != curNet {
+			fmt.Fprintf(stderr, "Error: reference snapshot is from network %s, but new snapshot is from %s.\n", strconv.Quote(refNet), strconv.Quote(curNet))
+			return exitError
+		}
 
 	if hasFilter {
 		baseline.Functions = filterFunctions(baseline.Functions, only, skip)
@@ -665,7 +686,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 
 	results := markFailedCalls(CompareSnapshots(baseline, newSnapshot, thresholds), failures)
 
-	// With --output-json -, standard output carries the snapshot JSON, so the report goes to
+// With --output-json -, standard output carries the snapshot JSON, so the report goes to
 	// standard error instead. Every other mode keeps the report on standard output.
 	outputToStdout := *outputJSON == "-"
 	reportOut := stdout
@@ -673,6 +694,14 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		reportOut = stderr
 		fmt.Fprintln(stderr, "Writing the snapshot to standard output; the report goes to standard error.")
 	}
+
+var refResults []DiffResult
+	refThresholds := Thresholds{MaxDeltaPct: *maxReferenceDeltaPct, CapWarningPct: 0, MaxIncrease: map[string]int64{}}
+	if reference != nil {
+		refResults = CompareSnapshots(reference, newSnapshot, refThresholds)
+	}
+
+	results := CompareSnapshots(baseline, newSnapshot, thresholds)
 
 	// Mark removals that --allow-removed accepts and, when --fail-on-removed is set, those that
 	// fail the run. The report uses these to tell the two apart.
@@ -719,17 +748,20 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 			reportNotes = append(reportNotes, msg)
 		}
 	}
-
-	// --sort and --top change what the report shows; the exit code still uses every result.
+// --sort and --top change what the report shows; the exit code still uses every result.
 	ordered := sortResults(results, sortOrder)
 	shown, total, omitted := limitResults(ordered, top)
 	markdown := FormatDiffs(shown)
 	if *fullTable {
 		markdown = FormatDiffsFull(shown)
 	}
+	}
 	fmt.Fprint(reportOut, header)
 	fmt.Fprint(reportOut, "\n")
 	fmt.Fprint(reportOut, markdown)
+	if reference != nil {
+		fmt.Fprint(reportOut, "\n\n"+FormatReferenceDiffs(reference, refResults))
+	}
 	if hasFilter {
 		fmt.Fprintf(reportOut, "\nMeasured %d of %d fixture calls; %d skipped by --only/--skip.\n", len(fixtures), totalFixtures, totalFixtures-len(fixtures))
 	}
@@ -838,6 +870,11 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		}
 		if d.CapWarning {
 			capWarnings++
+		}
+	}
+for _, d := range refResults {
+		if d.Regression {
+			return exitRegression
 		}
 	}
 	if len(regressions) > 0 {
