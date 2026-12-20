@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"net/http"
@@ -114,6 +115,7 @@ func TestRunExitCodes(t *testing.T) {
 		{name: "limits under the table", args: []string{"--baseline", base, "--new", same}, want: exitOK, wantStdout: "Limits: CPUInstructions 400000000, ReadBytes 200000, WriteBytes 132096, ReadEntries 400, WriteEntries 200."},
 		{name: "show caps", args: []string{"--show-caps"}, want: exitOK, wantStdout: "Network: testnet"},
 		{name: "show caps with baseline", args: []string{"--show-caps", "--baseline", base}, want: exitError, wantStderr: "--show-caps works alone"},
+		{name: "stale baseline suggestion and fail-on-stale-baseline", args: []string{"--baseline", regressed, "--new", base, "--stale-baseline-pct", "10", "--fail-on-stale-baseline"}, want: exitRegression, wantStdout: "The baseline is generous for f", wantStderr: "--fail-on-stale-baseline is set."},
 		{name: "duplicate name in fixture", args: []string{"--baseline", base, "--fixture", dupFixture}, want: exitError, wantStderr: `Fixture has more than one entry named "f"`},
 		{name: "duplicate name in new snapshot", args: []string{"--baseline", base, "--new", dupSnapshot}, want: exitError, wantStderr: `New snapshot has more than one function named "f"`},
 		{name: "duplicate name in baseline is compared as new", args: []string{"--baseline", dupSnapshot, "--new", same}, want: exitOK, wantStdout: "| f | CPUInstructions | n/a | 1000 | n/a | n/a | 0.00% | 🆕 NEW |", wantStderr: `Warning: the baseline has more than one function named "f"`},
@@ -606,6 +608,59 @@ func TestRunOutputReportJSON(t *testing.T) {
 			var report Report
 			require.NoError(t, json.Unmarshal(data, &report))
 			tt.check(t, report)
+		})
+	}
+}
+
+func TestRun_StaleBaseline(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name string, cpu int) string {
+		p := filepath.Join(dir, name)
+		data := fmt.Sprintf(`{"schema_version": "2.0", "functions": [{"name": "f", "cpu_instructions": %d, "read_bytes": 10, "write_bytes": 10, "memory_bytes": null}, {"name": "g", "cpu_instructions": 1000, "read_bytes": 10, "write_bytes": 10, "memory_bytes": null}]}`, cpu)
+		require.NoError(t, os.WriteFile(p, []byte(data), 0o600))
+		return p
+	}
+	base := write("base.json", 1000)
+	lower := write("lower.json", 800)
+	slight := write("slight.json", 950)
+	tests := []struct {
+		name       string
+		args       []string
+		want       int
+		wantStdout string
+		noStdout   string
+		wantStderr string
+	}{
+		{name: "off by default", args: []string{"--baseline", base, "--new", lower}, want: exitOK, noStdout: "The baseline is generous"},
+		{name: "note names the function and the command", args: []string{"--baseline", base, "--new", lower, "--stale-baseline-pct", "10"}, want: exitOK, wantStdout: "The baseline is generous for f: a metric is more than 10% below it, so a later rise up to the baseline would pass unnoticed. Refresh it with (this run does not change any file):\n\n`budget-core --baseline " + base + " --new " + lower + " --output-json " + base + "`\n"},
+		{name: "drop within the limit", args: []string{"--baseline", base, "--new", slight, "--stale-baseline-pct", "10"}, want: exitOK, noStdout: "The baseline is generous"},
+		{name: "fail on a stale baseline", args: []string{"--baseline", base, "--new", lower, "--stale-baseline-pct", "10", "--fail-on-stale-baseline"}, want: exitRegression, wantStderr: `Failing: the baseline is more than 10% above this run for "f" and --fail-on-stale-baseline is set.`},
+		{name: "new functions never count", args: []string{"--new", lower, "--stale-baseline-pct", "10", "--fail-on-stale-baseline"}, want: exitOK, noStdout: "The baseline is generous"},
+		{name: "fail flag needs the percentage", args: []string{"--baseline", base, "--new", lower, "--fail-on-stale-baseline"}, want: exitError, wantStderr: "--fail-on-stale-baseline needs --stale-baseline-pct above 0."},
+		{name: "negative percentage", args: []string{"--baseline", base, "--new", lower, "--stale-baseline-pct", "-1"}, want: exitError},
+		{name: "standard input gives no command", args: []string{"--baseline", base, "--new", "-", "--stale-baseline-pct", "10"}, want: exitOK, wantStdout: "Refresh it by saving this run's snapshot (`--output-json`) over the baseline."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			stdin := strings.NewReader("")
+			if slices.Contains(tt.args, "-") {
+				data, err := os.ReadFile(lower)
+				require.NoError(t, err)
+				stdin = strings.NewReader(string(data))
+			}
+			args := append([]string{"--cap-warning-pct", "0"}, tt.args...)
+			got := run(context.Background(), args, stdin, &stdout, &stderr)
+			assert.Equal(t, tt.want, got, "stderr: %s", stderr.String())
+			if tt.wantStdout != "" {
+				assert.Contains(t, stdout.String(), tt.wantStdout)
+			}
+			if tt.noStdout != "" {
+				assert.NotContains(t, stdout.String(), tt.noStdout)
+			}
+			if tt.wantStderr != "" {
+				assert.Contains(t, stderr.String(), tt.wantStderr)
+			}
 		})
 	}
 }
