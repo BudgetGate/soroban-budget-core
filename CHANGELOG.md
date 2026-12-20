@@ -15,6 +15,7 @@ All notable changes to `soroban-budget-core`. The format follows [Keep a Changel
 - `--execute` signs for other accounts with the keys in `BUDGET_GATE_AUTH_KEYS` (#167).
 - `--stale-baseline-pct` and `--fail-on-stale-baseline`: a note, and optionally exit `1`, when a function costs much less than its baseline (#181).
 - `budget-core accept`: copy chosen functions from a new snapshot into the baseline (#179).
+- `--reference` and `--max-reference-delta-pct`: compare with an older snapshot as well, to catch slow growth (#180).
 - The execution table shows the executed CPU, its difference from the simulation, and the memory, from the transaction's `core_metrics` events (#168).
 - `--show-footprint`: with `--fixture`, adds a section after the report listing the read-only and read-write ledger entries each measured call touches, in readable form, escaped for Markdown, with long keys shortened by a digest so they cannot collide.
 - `--inclusion-fee` (stroops, default `100`, at most `4294967295`) and `--max-total-fee` for `--execute`; each executed call shows the fee charged next to the highest fee offered, and an account that cannot pay gets the balance that is needed in the message.

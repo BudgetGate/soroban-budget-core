@@ -25,9 +25,9 @@ type helpGroup struct {
 // newFlagSet is missing here, or listed here but not defined.
 func helpGroups() []helpGroup {
 	return []helpGroup{
-		{"Inputs", []helpFlag{{"baseline", "file"}, {"new", "file"}, {"fixture", "file"}, {"sim-concurrency", "n"}, {"commit-sha", "sha"}, {"only", "pattern"}, {"skip", "pattern"}}},
+		{"Inputs", []helpFlag{{"baseline", "file"}, {"reference", "file"}, {"new", "file"}, {"fixture", "file"}, {"sim-concurrency", "n"}, {"commit-sha", "sha"}, {"only", "pattern"}, {"skip", "pattern"}}},
 		{"Thresholds (0 disables a check)", []helpFlag{
-			{"thresholds", "file"}, {"max-delta-pct", "pct"}, {"warn-delta-pct", "pct"}, {"improvement-pct", "pct"},
+			{"thresholds", "file"}, {"max-delta-pct", "pct"}, {"max-reference-delta-pct", "pct"}, {"warn-delta-pct", "pct"}, {"improvement-pct", "pct"},
 			{"max-cpu-increase", "n"}, {"max-read-bytes-increase", "n"}, {"max-write-bytes-increase", "n"}, {"max-read-entries-increase", "n"}, {"max-write-entries-increase", "n"},
 			{"warn-cpu-increase", "n"}, {"warn-read-bytes-increase", "n"}, {"warn-write-bytes-increase", "n"}, {"warn-read-entries-increase", "n"}, {"warn-write-entries-increase", "n"},
 			{"min-cpu-decrease", "n"}, {"min-read-bytes-decrease", "n"}, {"min-write-bytes-decrease", "n"}, {"min-read-entries-decrease", "n"}, {"min-write-entries-decrease", "n"},

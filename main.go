@@ -63,6 +63,8 @@ func envOrDefault(key, fallback string) string {
 // options holds the value of every flag of one run.
 type options struct {
 	baseline, newPath, fixture, rpcURL, outputJSON, outputReportJSON, commitSHA, explorerURL, expectNetwork *string
+	reference                                                                                               *string
+	maxReferenceDeltaPct                                                                                    *float64
 	thresholds                                                                                              *string
 	maxDeltaPct, warnDeltaPct, improvementPct, capWarningPct, staleBaselinePct                              *float64
 	failOnCapWarning, failOnWarning, failOnStaleBaseline, showVersion, verbose, execute, showCaps, ascii    *bool
@@ -82,6 +84,7 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	fs := flag.NewFlagSet("budget-core", flag.ContinueOnError)
 	o := &options{}
 	o.baseline = fs.String("baseline", "", "Path to baseline snapshot JSON (optional: without it, every function is compared as new).")
+	o.reference = fs.String("reference", "", "Path to an older snapshot: adds a section with the change since it, to catch slow growth.")
 	o.newPath = fs.String("new", "", "Path to new snapshot JSON. Not needed with --fixture.")
 	o.fixture = fs.String("fixture", "", "Path to fixture JSON with the calls to simulate. Give only one of --new or --fixture.")
 	// The default is resolved after parsing, not set here: flag prints a default in -h, and a URL
@@ -101,6 +104,7 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	o.commitSHA = fs.String("commit-sha", "", "Commit of the contract code being measured, recorded in the snapshot (fixture runs).")
 	o.thresholds = fs.String("thresholds", "", "Path to per-function threshold overrides JSON (see SCHEMA.md).")
 	o.maxDeltaPct = fs.Float64("max-delta-pct", 10.0, "Regression when a metric rises by more than this percentage.")
+	o.maxReferenceDeltaPct = fs.Float64("max-reference-delta-pct", 0, "With --reference: exit 1 when a metric rose by more than this percentage since the reference. At 0, the section is informational.")
 	o.warnDeltaPct = fs.Float64("warn-delta-pct", 0, "Warning when a metric rises by more than this percentage, below the regression limit. At 0, off.")
 	o.improvementPct = fs.Float64("improvement-pct", 5.0, "Improved when a metric falls by at least this percentage. At 0, only the absolute decrease flags count.")
 	o.capWarningPct = fs.Float64("cap-warning-pct", 80.0, "Warn when a metric exceeds this percentage of its network cap. At 0, a --new run needs no network.")
@@ -250,13 +254,13 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	}
 	// flag accepts NaN and Inf. Every comparison with NaN is false, so it would pass validation
 	// and then silently never report a regression.
-	for _, v := range []float64{*maxDeltaPct, *warnDeltaPct, *improvementPct, *capWarningPct, *staleBaselinePct} {
+	for _, v := range []float64{*maxDeltaPct, *warnDeltaPct, *improvementPct, *capWarningPct, *staleBaselinePct, *o.maxReferenceDeltaPct} {
 		if math.IsNaN(v) || math.IsInf(v, 0) {
 			problems = append(problems, "Thresholds must be finite numbers (use 0 to disable a check).")
 			break
 		}
 	}
-	negative := *maxDeltaPct < 0 || *warnDeltaPct < 0 || *improvementPct < 0 || *capWarningPct < 0 || *staleBaselinePct < 0 || ttlWarningLedgers < 0
+	negative := *maxDeltaPct < 0 || *warnDeltaPct < 0 || *improvementPct < 0 || *capWarningPct < 0 || *staleBaselinePct < 0 || *o.maxReferenceDeltaPct < 0 || ttlWarningLedgers < 0
 	for metric, v := range maxIncrease {
 		negative = negative || *v < 0
 		thresholds.MaxIncrease[metric] = *v
@@ -346,7 +350,10 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		}
 	}
 	stdinUses := 0
-	for _, p := range []*string{baselinePath, newPath, fixturePath} {
+	if *o.maxReferenceDeltaPct > 0 && *o.reference == "" {
+		problems = append(problems, "--max-reference-delta-pct needs --reference.")
+	}
+	for _, p := range []*string{baselinePath, newPath, fixturePath, o.reference} {
 		if *p == "-" {
 			stdinUses++
 		}
@@ -493,6 +500,18 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		fmt.Fprintf(stderr, "Warning: the baseline has more than one function named %s; comparing them as new functions.\n", quotedList(dups))
 		reportNotes = append(reportNotes, fmt.Sprintf("The baseline had more than one function named %s; those functions are compared as new.", escapeCell(quotedList(dups))))
 		baseline.Functions = withoutNames(baseline.Functions, dups)
+	}
+	var reference *Snapshot
+	if *o.reference != "" {
+		reference, code = readSnapshot("reference", *o.reference, stdin, stderr)
+		if code != exitOK {
+			return code
+		}
+		reference.Functions = withoutNames(reference.Functions, []string{""})
+		if dups := duplicateNames(reference.Functions, functionName); len(dups) > 0 {
+			fmt.Fprintf(stderr, "Warning: the reference has more than one function named %s; comparing them as new functions.\n", quotedList(dups))
+			reference.Functions = withoutNames(reference.Functions, dups)
+		}
 	}
 
 	// The fixture is read and checked completely before any network call, so a bad file fails
@@ -733,6 +752,21 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		baseline.Functions = filterFunctions(baseline.Functions, only, skip)
 	}
 
+	// The reference follows the baseline's rules: another network compares every function as new.
+	var refResults []DiffResult
+	refNote := ""
+	if reference != nil {
+		if ref, cur := snapshotNetwork(reference), snapshotNetwork(newSnapshot); ref != "" && cur != "" && ref != cur {
+			fmt.Fprintf(stderr, "Warning: the reference was measured on %s and the new snapshot on %s; comparing every function as new.\n", strconv.Quote(ref), strconv.Quote(cur))
+			refNote = fmt.Sprintf("\nThe reference was measured on %s, not %s, so every function is compared as new.\n", escapeCell(ref), escapeCell(cur))
+			reference.Functions = nil
+		}
+		if hasFilter {
+			reference.Functions = filterFunctions(reference.Functions, only, skip)
+		}
+		refResults = markFailedCalls(CompareSnapshots(reference, newSnapshot, Thresholds{MaxDeltaPct: *o.maxReferenceDeltaPct}), failures)
+	}
+
 	results := markFailedCalls(CompareSnapshots(baseline, newSnapshot, thresholds), failures)
 
 	// With --output-json -, standard output carries the snapshot JSON, so the report goes to
@@ -810,6 +844,10 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	}
 	if reasons := FormatReasons(shown, thresholds); reasons != "" {
 		fmt.Fprint(reportOut, reasons)
+	}
+	if reference != nil {
+		fmt.Fprint(reportOut, formatReferenceSection(reference, sortResults(refResults, sortOrder), *fullTable || ascii, ascii))
+		fmt.Fprint(reportOut, refNote)
 	}
 	regressed := false
 	warnCount := 0
@@ -927,10 +965,26 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 			capWarnings++
 		}
 	}
+	var refRegressions []DiffResult
+	for _, d := range refResults {
+		if d.Regression {
+			refRegressions = append(refRegressions, d)
+		}
+	}
 	if len(regressions) > 0 {
 		fmt.Fprintln(stderr, "Failing: a cost limit was broken.")
 		for _, d := range regressions {
 			for _, reason := range regressionReasons(d) {
+				fmt.Fprintf(stderr, "  - %s %s: %s\n", d.FunctionName, d.Metric, reason)
+			}
+		}
+		return exitRegression
+	}
+	if len(refRegressions) > 0 {
+		fmt.Fprintf(stderr, "Failing: a cost rose by more than --max-reference-delta-pct %s%% since the reference.\n", strconv.FormatFloat(*o.maxReferenceDeltaPct, 'f', -1, 64))
+		for _, d := range refRegressions {
+			for _, reason := range regressionReasons(d) {
+				reason = strings.ReplaceAll(reason, "(--max-delta-pct)", "(--max-reference-delta-pct)")
 				fmt.Fprintf(stderr, "  - %s %s: %s\n", d.FunctionName, d.Metric, reason)
 			}
 		}

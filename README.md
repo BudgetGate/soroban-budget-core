@@ -495,6 +495,14 @@ When a function improves and none got worse, the report suggests a command that 
 
 With `--ascii` (or `BUDGET_GATE_ASCII=1`, if the flag is not given), statuses use plain words (`OK`, `REGRESSION`, `WARNING`, `IMPROVED`, `CAP WARNING`, `NEW`, `REMOVED`, `NOT REPORTED`, `NOT MEASURED`, `RAN`, `FAILED`, `NOT RUN`), the removed-row dash is `-`, the truncation suffix is `...`, and the tables are padded so their columns line up when read as plain text. Non-ASCII text in a function name, network name or error message is written as `\uXXXX` (or `\UXXXXXXXX`), which keeps it ASCII and still distinguishable; all of stdout and stderr is ASCII in this mode when the input is ASCII. Emoji output is the default and is byte-for-byte unchanged without the flag or variable. In ASCII mode every row is in one table, as with `--full-table`, since plain text has no `<details>`; the summary line separates its counts with commas, and a function judged with `--thresholds` overrides is marked `*` instead of `†`.
 
+### Catching slow growth (`--reference`)
+
+A baseline that is refreshed on every merge lets a cost creep up in steps that each stay under `--max-delta-pct`. `--reference <snapshot>` adds a section, "Change since the reference", that compares the new snapshot with an older one, such as the snapshot of the last release. It names the reference's commit and measurement time, and lists the functions the reference does not have. The section is informational unless `--max-reference-delta-pct` is above `0`: then a metric that rose by more than that percentage since the reference exits `1`, with a `Failing:` line on stderr. A reference from another network is compared as new, with a note, following the rule for baselines. `--only` and `--skip` apply to the reference too.
+
+```bash
+./budget-core --baseline baseline.json --reference v0.3.0.json --max-reference-delta-pct 25 --fixture fixture.json
+```
+
 ### Accepting a regression for chosen functions (`accept`)
 
 `budget-core accept --baseline b.json --new n.json --only transfer --output b.json` writes a baseline where only the functions named with `--only` (repeat it for several) take their values from the new snapshot; every other function keeps its baseline values. It prints the old and new CPU, read bytes and write bytes of each accepted function on stderr. Both snapshots must be from the same network and use the same supported `schema_version`; an unknown name exits `2` and lists the close ones. Since the result mixes two measurements, `generated_at` and, when the new snapshot has one, `commit_sha` are taken from the new snapshot. Nothing is measured, so no RPC is needed.
