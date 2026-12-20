@@ -380,7 +380,7 @@ func TestFormatExecutions(t *testing.T) {
 		{Name: "b|c", Failure: "Trapped: Storage(ExceededLimit) | <b>x</b>", TxHash: "620d334be2d168f3", MaxFee: 20000},
 		{Name: "d", NotRun: "needs a signature from GABC"},
 	})
-	assert.Equal(t, "\nExecuted on testnet after measuring, in fixture order:\n\n"+
+	assert.Equal(t, "\nExecuted on testnet after measuring, in the report order:\n\n"+
 		"**1 failed · 1 not run · 1 ran** (3 calls)\n\n"+
 		"| Function | Execution | Executed CPU | vs Simulated CPU | Memory (bytes) |\n"+
 		"|----------|-----------|--------------|------------------|----------------|\n"+

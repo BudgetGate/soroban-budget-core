@@ -338,8 +338,13 @@ func accountState(ctx context.Context, rpcURL string, account xdr.AccountId) (in
 func (e Executor) send(ctx context.Context, signed string, balance, maxFee, resourceFee int64) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, e.Timeout)
 	defer cancel()
+	// --rpc-retries never retries sendTransaction: a lost response does not mean the transaction
+	// was not accepted, and submitting it twice changes ledger state again.
+	noRetry := rpcConfigFrom(ctx)
+	noRetry.Retries = 0
+	sendCtx := withRPCConfig(ctx, noRetry)
 	for {
-		body, err := postJSONRPC(ctx, e.RPCURL, "sendTransaction", map[string]interface{}{"transaction": signed})
+		body, err := postJSONRPC(sendCtx, e.RPCURL, "sendTransaction", map[string]interface{}{"transaction": signed})
 		if err != nil {
 			return "", err
 		}
@@ -573,7 +578,7 @@ func writeExecutionRows(b *strings.Builder, network, explorer string, results []
 // that did not run next, and passed calls folded into a <details> block unless full is set.
 func formatExecutions(network, explorer string, results []ExecResult, full bool) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "\nExecuted on %s after measuring, in fixture order:\n\n", escapeCell(network))
+	fmt.Fprintf(&b, "\nExecuted on %s after measuring, in the report order:\n\n", escapeCell(network))
 
 	var failed, notRun, ran []ExecResult
 	for _, r := range results {

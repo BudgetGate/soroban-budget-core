@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
@@ -65,11 +66,12 @@ type options struct {
 	maxDeltaPct, capWarningPct                                                                              *float64
 	failOnCapWarning, showVersion, verbose, execute, showCaps                                               *bool
 	keepGoing, showResults, showStateChanges, failOnRemoved, fullTable, showFootprint, dryRun               *bool
-	executeTimeout, maxDuration                                                                             *time.Duration
+	executeTimeout, maxDuration, rpcTimeout                                                                 *time.Duration
 	inclusionFee, maxTotalFee                                                                               *int64
 	executeOnly, allowRemoved, only, skip                                                                   *stringList
 	userAgentSuffix                                                                                         *string
-	simConcurrency                                                                                          *int
+	simConcurrency, rpcRetries, top                                                                         *int
+	sortOrder                                                                                               *string
 	maxIncrease                                                                                             map[string]*int64
 	ttlWarningLedgers                                                                                       *int64
 }
@@ -84,6 +86,10 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	// The default is resolved after parsing, not set here: flag prints a default in -h, and a URL
 	// from SOROBAN_RPC_URL may carry an API token.
 	o.rpcURL = fs.String("rpc-url", "", "Soroban RPC URL (default: $"+rpcURLEnv+" if set, else "+defaultRPCURL+").")
+	o.rpcTimeout = fs.Duration("rpc-timeout", defaultRPCTimeout, "Time limit for one RPC request, such as 30s or 2m.")
+	o.rpcRetries = fs.Int("rpc-retries", 0, "Retry an RPC request this many times after a network error or HTTP 429/502/503/504. Read-only calls only; never sendTransaction.")
+	o.sortOrder = fs.String("sort", sortFixture, "Order of functions in the report: fixture, severity or change.")
+	o.top = fs.Int("top", 0, "Show only the first N functions in the report order (0 shows all). The exit code still uses every function.")
 	o.maxDuration = fs.Duration("max-duration", 0, "Stop with exit code 2 when the whole run takes longer than this, such as 5m (default: no limit).")
 	o.expectNetwork = fs.String("expect-network", "", "Exit 2 unless the RPC's network is this one (testnet, mainnet, futurenet or a passphrase).")
 	o.outputJSON = fs.String("output-json", "", "Write the new snapshot to this file.")
@@ -174,6 +180,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	maxIncrease := o.maxIncrease
 	ttlWarningLedgers := *o.ttlWarningLedgers
 	inclusionFee, maxTotalFee, verbose, executeOnly := o.inclusionFee, o.maxTotalFee, o.verbose, *o.executeOnly
+	rpcTimeout, rpcRetries, sortOrder, top := *o.rpcTimeout, *o.rpcRetries, *o.sortOrder, *o.top
 	allowRemoved := *o.allowRemoved
 	userAgentSuffix := *o.userAgentSuffix
 	only, skip := *o.only, *o.skip
@@ -224,6 +231,18 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	}
 	if *maxTotalFee < 0 {
 		problems = append(problems, "--max-total-fee must not be negative.")
+	}
+	if rpcTimeout <= 0 {
+		problems = append(problems, "--rpc-timeout must be above 0.")
+	}
+	if rpcRetries < 0 {
+		problems = append(problems, "--rpc-retries must not be negative.")
+	}
+	if !validSortOrder(sortOrder) {
+		problems = append(problems, "--sort must be fixture, severity or change.")
+	}
+	if top < 0 {
+		problems = append(problems, "--top must not be negative.")
 	}
 	if *o.maxDuration < 0 {
 		problems = append(problems, "--max-duration must not be negative.")
@@ -328,6 +347,8 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		return exitError
 	}
 
+	// One HTTP client and one retry setting for the whole run, carried by ctx to every RPC call.
+	ctx = withRPCConfig(ctx, rpcConfig{Client: &http.Client{Timeout: rpcTimeout}, Retries: rpcRetries, RetryBase: defaultRetryBase, RetryMax: defaultRetryMax, Stderr: stderr})
 	// Every RPC request of the run carries the --user-agent-suffix token, if one was given.
 	ctx = withUserAgentSuffix(ctx, userAgentSuffix)
 	if *showCaps {
@@ -398,10 +419,65 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	// A baseline written before names had to be unique may repeat one. Comparing against either
 	// entry would be a guess, so those functions get no baseline and show as new; the next
 	// baseline saved from this run no longer has the duplicate.
+	if slices.ContainsFunc(baseline.Functions, func(fn FunctionCost) bool { return fn.Name == "" }) {
+		fmt.Fprintln(stderr, "Warning: the baseline has a function with an empty name; ignoring it.")
+		baseline.Functions = withoutNames(baseline.Functions, []string{""})
+	}
 	if dups := duplicateNames(baseline.Functions, functionName); len(dups) > 0 {
 		fmt.Fprintf(stderr, "Warning: the baseline has more than one function named %s; comparing them as new functions.\n", quotedList(dups))
 		reportNotes = append(reportNotes, fmt.Sprintf("The baseline had more than one function named %s; those functions are compared as new.", escapeCell(quotedList(dups))))
 		baseline.Functions = withoutNames(baseline.Functions, dups)
+	}
+
+	// The fixture is read and checked completely before any network call, so a bad file fails
+	// offline with exit 2 and nothing is spent on a simulation.
+	var fixtures []FixtureEntry
+	var skips map[string]string
+	totalFixtures := 0
+	if *fixturePath != "" {
+		var fixtureReader io.Reader
+		if *fixturePath == "-" {
+			data, err := readStandardInput("fixture", stdin, stderr)
+			if err != nil {
+				fmt.Fprintf(stderr, "Error reading fixture from standard input: %v\n", err)
+				return exitError
+			}
+			fixtureReader = bytes.NewReader(data)
+		} else {
+			fixtureFile, err := os.Open(*fixturePath)
+			if err != nil {
+				fmt.Fprintf(stderr, "Error opening fixture: %v\n", err)
+				return exitError
+			}
+			defer fixtureFile.Close()
+			fixtureReader = fixtureFile
+		}
+
+		if err := decodeJSONStrict(fixtureReader, &fixtures); err != nil {
+			fmt.Fprintf(stderr, "Error decoding fixture JSON: %v\n", err)
+			return exitError
+		}
+		if err := validateFixtures(fixtures); err != nil {
+			fmt.Fprintf(stderr, "%s.\n", upperFirst(err.Error()))
+			return exitError
+		}
+		totalFixtures = len(fixtures)
+		if hasFilter {
+			var err error
+			fixtures, err = filterFixtures(fixtures, only, skip)
+			if err != nil {
+				fmt.Fprintln(stderr, err)
+				return exitError
+			}
+		}
+		// Checked before anything is measured or submitted: a typo must not run the wrong calls. An
+		// "execute" value is checked even without --execute, but only --execute makes use of it.
+		var err error
+		skips, err = executionSkips(fixtures, executeOnly)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return exitError
+		}
 	}
 
 	// Caps are read live so they match the network and its current protocol version; there is no
@@ -446,53 +522,8 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	var calls []measuredCall
 	var failures []callFailure
 	var footprints []Footprint
-	var fixtures []FixtureEntry
-	totalFixtures := 0
 
 	if *fixturePath != "" {
-		var fixtureReader io.Reader
-		if *fixturePath == "-" {
-			data, err := readStandardInput("fixture", stdin, stderr)
-			if err != nil {
-				fmt.Fprintf(stderr, "Error reading fixture from standard input: %v\n", err)
-				return exitError
-			}
-			fixtureReader = bytes.NewReader(data)
-		} else {
-			fixtureFile, err := os.Open(*fixturePath)
-			if err != nil {
-				fmt.Fprintf(stderr, "Error opening fixture: %v\n", err)
-				return exitError
-			}
-			defer fixtureFile.Close()
-			fixtureReader = fixtureFile
-		}
-
-		if err := json.NewDecoder(fixtureReader).Decode(&fixtures); err != nil {
-			fmt.Fprintf(stderr, "Error decoding fixture JSON: %v\n", err)
-			return exitError
-		}
-		if dups := duplicateNames(fixtures, func(f FixtureEntry) string { return f.Name }); len(dups) > 0 {
-			fmt.Fprintf(stderr, "Fixture has more than one entry named %s; each name must be unique, since the baseline is matched by name.\n", quotedList(dups))
-			return exitError
-		}
-		totalFixtures = len(fixtures)
-		if hasFilter {
-			var err error
-			fixtures, err = filterFixtures(fixtures, only, skip)
-			if err != nil {
-				fmt.Fprintln(stderr, err)
-				return exitError
-			}
-		}
-		// Checked before anything is measured or submitted: a typo must not run the wrong calls. An
-		// "execute" value is checked even without --execute, but only --execute makes use of it.
-		skips, err := executionSkips(fixtures, executeOnly)
-		if err != nil {
-			fmt.Fprintln(stderr, err)
-			return exitError
-		}
-
 		fmt.Fprintf(stderr, "Simulating transactions from fixture via %s...\n", redactURL(*rpcURL))
 
 		if executor != nil {
@@ -583,6 +614,10 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		newSnapshot, code = readSnapshot("new snapshot", *newPath, stdin, stderr)
 		if code != exitOK {
 			return code
+		}
+		if slices.ContainsFunc(newSnapshot.Functions, func(fn FunctionCost) bool { return fn.Name == "" }) {
+			fmt.Fprintln(stderr, "New snapshot has a function with an empty name; each function must be named.")
+			return exitError
 		}
 		if dups := duplicateNames(newSnapshot.Functions, functionName); len(dups) > 0 {
 			fmt.Fprintf(stderr, "New snapshot has more than one function named %s; each name must be unique, since the baseline is matched by name.\n", quotedList(dups))
@@ -685,9 +720,12 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		}
 	}
 
-	markdown := FormatDiffs(results)
+	// --sort and --top change what the report shows; the exit code still uses every result.
+	ordered := sortResults(results, sortOrder)
+	shown, total, omitted := limitResults(ordered, top)
+	markdown := FormatDiffs(shown)
 	if *fullTable {
-		markdown = FormatDiffsFull(results)
+		markdown = FormatDiffsFull(shown)
 	}
 	fmt.Fprint(reportOut, header)
 	fmt.Fprint(reportOut, "\n")
@@ -695,11 +733,14 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	if hasFilter {
 		fmt.Fprintf(reportOut, "\nMeasured %d of %d fixture calls; %d skipped by --only/--skip.\n", len(fixtures), totalFixtures, totalFixtures-len(fixtures))
 	}
+	if omitted > 0 {
+		fmt.Fprintf(reportOut, "\nShowing the first %d of %d functions (%d left out by --top); the exit code still uses every function.\n", top, total, omitted)
+	}
 	fmt.Fprint(reportOut, networkNote)
 	for _, note := range reportNotes {
 		fmt.Fprintf(reportOut, "\n%s\n", note)
 	}
-	if reasons := FormatReasons(results, thresholds); reasons != "" {
+	if reasons := FormatReasons(shown, thresholds); reasons != "" {
 		fmt.Fprint(reportOut, reasons)
 	}
 	if caps.Limits != nil {
@@ -728,9 +769,9 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	}
 	if executor != nil {
 		if *fullTable {
-			fmt.Fprint(reportOut, FormatExecutionsFull(newSnapshot.Network, *o.explorerURL, execResults))
+			fmt.Fprint(reportOut, FormatExecutionsFull(newSnapshot.Network, *o.explorerURL, orderExecResults(execResults, shown)))
 		} else {
-			fmt.Fprint(reportOut, FormatExecutions(newSnapshot.Network, *o.explorerURL, execResults))
+			fmt.Fprint(reportOut, FormatExecutions(newSnapshot.Network, *o.explorerURL, orderExecResults(execResults, shown)))
 		}
 		for _, r := range execResults {
 			execFailed = execFailed || r.Failed()

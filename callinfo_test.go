@@ -297,7 +297,9 @@ func callRPC(t *testing.T) (*httptest.Server, *[]string) {
 }
 
 func TestRun_KeepGoing(t *testing.T) {
-	entry := func(name, tx string) string { return fmt.Sprintf(`{"name":%q,"fixture_id":"t","xdr":%q}`, name, tx) }
+	entry := func(name, tx string) string {
+		return fmt.Sprintf(`{"name":%q,"fixture_id":%q,"xdr":%q}`, name, "t-"+name, tx)
+	}
 	const base = `{"schema_version": "2.0", "functions": [{"name": "bad", "cpu_instructions": 1, "read_bytes": 1, "write_bytes": 1, "read_entries": 1, "write_entries": 1}]}`
 	start := func(t *testing.T, entries []string, extra ...string) (int, string, string, string, []string) {
 		t.Helper()

@@ -17,7 +17,7 @@ Limits: CPUInstructions 400000000, ReadBytes 200000, WriteBytes 132096, ReadEntr
 RPC server version 30.0.1-6b6ec60c8bde5a93984b6290065d3882d384b25d.
 The RPC server software is built for protocol 30, but the network limits above are from protocol 29.
 
-Executed on testnet after measuring, in fixture order:
+Executed on testnet after measuring, in the report order:
 
 **No failures · 1 ran** (1 call)
 

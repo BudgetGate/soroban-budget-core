@@ -32,8 +32,9 @@ func TestRunExitCodes(t *testing.T) {
 	regressed := write("regressed.json", `{"schema_version": "2.0", "functions": [{"name": "f", "cpu_instructions": 2000, "read_bytes": 144, "write_bytes": 0, "read_entries": 2, "write_entries": 0}]}`)
 	badJSON := write("bad.json", `{bad`)
 	badVersion := write("v3.json", `{"schema_version": "3.0", "functions": []}`)
-	fixture := write("fixture.json", `[{"name": "f", "fixture_id": "t", "xdr": "AAAA"}]`)
-	dupFixture := write("dup-fixture.json", `[{"name": "f", "fixture_id": "t", "xdr": "AAAA"}, {"name": "f", "fixture_id": "u", "xdr": "AAAA"}]`)
+	validXDR := validFixtureXDR(t)
+	fixture := write("fixture.json", `[{"name": "f", "fixture_id": "t", "xdr": "`+validXDR+`"}]`)
+	dupFixture := write("dup-fixture.json", `[{"name": "f", "fixture_id": "t", "xdr": "`+validXDR+`"}, {"name": "f", "fixture_id": "u", "xdr": "`+validXDR+`"}]`)
 	// f twice, with different costs: either one would be a guess as the baseline.
 	dupSnapshot := write("dup.json", `{"schema_version": "2.0", "functions": [{"name": "f", "cpu_instructions": 1000, "read_bytes": 144, "write_bytes": 0, "read_entries": 2, "write_entries": 0}, {"name": "f", "cpu_instructions": 9000, "read_bytes": 144, "write_bytes": 0, "read_entries": 2, "write_entries": 0}]}`)
 	// The same costs as base, measured on named networks. A snapshot without generated_at predates
@@ -269,6 +270,16 @@ func TestEnvOrDefault(t *testing.T) {
 
 func ptr[T any](v T) *T { return &v }
 
+// validFixtureXDR returns the xdr of the first entry in testdata/fixture.json: a real transaction
+// envelope that passes fixture validation.
+func validFixtureXDR(t *testing.T) string {
+	t.Helper()
+	var fixtures []FixtureEntry
+	require.NoError(t, json.Unmarshal(capturedFile(t, "fixture.json"), &fixtures))
+	require.NotEmpty(t, fixtures)
+	return fixtures[0].XDR
+}
+
 // TestRPCURLEnvDefault checks the precedence flag > SOROBAN_RPC_URL > built-in default. Each fake
 // RPC counts the requests it gets, so a run that reached the wrong URL fails the test.
 func TestRPCURLEnvDefault(t *testing.T) {
@@ -349,7 +360,7 @@ func TestRPCURLEnvDefault(t *testing.T) {
 		down.Close()
 
 		fixture := filepath.Join(dir, "fixture.json")
-		require.NoError(t, os.WriteFile(fixture, []byte(`[{"name": "f", "fixture_id": "t", "xdr": "AAAA"}]`), 0o644))
+		require.NoError(t, os.WriteFile(fixture, []byte(`[{"name": "f", "fixture_id": "t", "xdr": "`+validFixtureXDR(t)+`"}]`), 0o644))
 		for _, base := range []string{srv.URL, downURL} {
 			t.Setenv(rpcURLEnv, base+"/SECRET-TOKEN?apikey=SECRET-TOKEN")
 			var stdout, stderr bytes.Buffer
@@ -375,7 +386,7 @@ func TestRunOutputJSON(t *testing.T) {
 	base := filepath.Join(dir, "base.json")
 	require.NoError(t, os.WriteFile(base, []byte(`{"schema_version": "2.0", "functions": [{"name": "f", "cpu_instructions": 1000, "read_bytes": 144, "write_bytes": 52, "read_entries": 0, "write_entries": 0}]}`), 0o644))
 	fixture := filepath.Join(dir, "fixture.json")
-	require.NoError(t, os.WriteFile(fixture, []byte(`[{"name": "f", "fixture_id": "t", "xdr": "AAAA"}]`), 0o644))
+	require.NoError(t, os.WriteFile(fixture, []byte(`[{"name": "f", "fixture_id": "t", "xdr": "`+validFixtureXDR(t)+`"}]`), 0o644))
 	// The fake RPC reports the same costs as base: 1,000 instructions, 144 read bytes, 52 write bytes, no entries.
 	rpc := paddingRPC(t, 1000, 50000)
 	defer rpc.Close()
