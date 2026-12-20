@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -379,6 +380,48 @@ func TestRPCURLEnvDefault(t *testing.T) {
 		assert.Contains(t, stdout.String(), rpcURLEnv)
 		assert.NotContains(t, stdout.String(), "SECRET-TOKEN")
 	})
+}
+
+func TestParseFlagsAndValidateOptions(t *testing.T) {
+	fs, o := newFlagSet()
+	var buf bytes.Buffer
+	errBuf := &bytes.Buffer
+	// Test invalid verbose flag combination
+	*o.showVersion = false
+	*o.verbose = true
+	code, ok := parseFlags(fs, o, &buf, errBuf)
+	assert.Equal(t, exitError, code)
+	assert.False(t, ok)
+	assert.Contains(t, errBuf.String(), "--verbose only works with --version")
+
+	// Test negative threshold validation
+	fs2, o2 := newFlagSet()
+	*o2.baseline = "base.json"
+	*o2.newPath = "new.json"
+	*o2.maxDeltaPct = -1.0
+	codeVal, okVal := validateOptions(fs2, o2, io.Discard)
+	assert.Equal(t, exitError, codeVal)
+	assert.False(t, okVal)
+}
+
+func TestParseFlags_VersionPath(t *testing.T) {
+	fs, o := newFlagSet()
+	var buf bytes.Buffer
+	*o.showVersion = true
+	code, ok := parseFlags(fs, o, &buf, io.Discard)
+	assert.Equal(t, exitOK, code)
+	assert.False(t, ok)
+	assert.Contains(t, buf.String(), "budget-core ")
+}
+
+func TestValidateOptions_MissingBaseline(t *testing.T) {
+	fs, o := newFlagSet()
+	*o.newPath = "new.json"
+	var errBuf bytes.Buffer
+	code, ok := validateOptions(fs, o, &errBuf)
+	assert.Equal(t, exitError, code)
+	assert.False(t, ok)
+	assert.Contains(t, errBuf.String(), "--baseline is required.")
 }
 
 func TestRunOutputJSON(t *testing.T) {
