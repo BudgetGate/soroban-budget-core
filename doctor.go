@@ -41,7 +41,7 @@ func (d *doctorCheck) fail(advice, format string, args ...any) {
 
 // runDoctor checks an RPC and, with --fixture, the accounts and contracts the fixture uses.
 // One failure does not stop the remaining independent checks. URLs are always redacted.
-func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+func runDoctor(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fixturePath := ""
 	rpcURL := ""
 	help := false
@@ -155,7 +155,7 @@ func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	if fixturePath == "" {
 		d.skip("Fixture checks: no --fixture given")
 	} else {
-		fixtures, err := readFixtureFile(fixturePath)
+		fixtures, err := readFixtureFile(fixturePath, stdin)
 		if err != nil {
 			d.fail("fix the fixture path and its JSON, then run doctor again", "Fixture readable: %v", err)
 		} else {
@@ -265,11 +265,11 @@ func checkFixtureOnNetwork(ctx context.Context, rpcURL string, fixtures []Fixtur
 }
 
 // readFixtureFile reads and decodes a fixture JSON file.
-func readFixtureFile(path string) ([]FixtureEntry, error) {
+func readFixtureFile(path string, stdin io.Reader) ([]FixtureEntry, error) {
 	var data []byte
 	var err error
 	if path == "-" {
-		data, err = io.ReadAll(io.LimitReader(os.Stdin, maxInputBytes+1))
+		data, err = io.ReadAll(io.LimitReader(stdin, maxInputBytes+1))
 	} else {
 		data, err = os.ReadFile(path)
 	}

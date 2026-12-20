@@ -390,3 +390,125 @@ func TestLocalNetwork(t *testing.T) {
 	assert.NotContains(t, out, "compared as new")
 	assert.NotContains(t, errOut, "Warning: the baseline was measured on")
 }
+
+func TestDoctorArguments(t *testing.T) {
+	ts := paddingRPC(t, 91406, 50000)
+	defer ts.Close()
+	dir := t.TempDir()
+	tests := []struct {
+		name       string
+		args       []string
+		stdin      string
+		want       int
+		wantStdout string
+		wantStderr string
+	}{
+		{name: "--fixture without a value", args: []string{"doctor", "--fixture"}, want: exitError, wantStderr: "--fixture needs a value."},
+		{name: "--rpc-url without a value", args: []string{"doctor", "--rpc-url"}, want: exitError, wantStderr: "--rpc-url needs a value."},
+		{name: "unknown option", args: []string{"doctor", "--nope"}, want: exitError, wantStderr: "Unknown option --nope."},
+		{name: "equals forms", args: []string{"doctor", "--rpc-url=" + ts.URL, "--fixture=" + filepath.Join(dir, "missing.json")}, want: exitError, wantStdout: "[FAIL] Fixture readable:"},
+		{name: "fixture from standard input", args: []string{"doctor", "--rpc-url", ts.URL, "--fixture", "-"}, stdin: "{", want: exitError, wantStdout: "decode fixture JSON"},
+		{name: "fixture entry without xdr", args: []string{"doctor", "--rpc-url", ts.URL, "--fixture", "-"}, stdin: `[{"name": "f", "xdr": ""}]`, want: exitError, wantStdout: "Fixture entry f: has no xdr"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			got := run(context.Background(), tt.args, strings.NewReader(tt.stdin), &stdout, &stderr)
+			assert.Equal(t, tt.want, got, "stdout: %s\nstderr: %s", stdout.String(), stderr.String())
+			assert.Contains(t, stdout.String(), tt.wantStdout)
+			assert.Contains(t, stderr.String(), tt.wantStderr)
+		})
+	}
+}
+
+func TestDoctorUnreachableRPC(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	url := ts.URL
+	ts.Close()
+	code, out, _ := runSD(t, "doctor", "--rpc-url", url)
+	assert.Equal(t, exitError, code)
+	for _, want := range []string{"[FAIL] RPC reachable:", "[FAIL] Methods not served or unusable", "[FAIL] Network and protocol: could not be read", "[FAIL] Limits readable:"} {
+		assert.Contains(t, out, want)
+	}
+}
+
+func TestSwitchProviderSkipsUnusableFallbacks(t *testing.T) {
+	notJSON := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{}}`))
+	}))
+	defer notJSON.Close()
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	downURL := down.URL
+	down.Close()
+	good := paddingRPC(t, 1000, 50000)
+	defer good.Close()
+
+	var stderr bytes.Buffer
+	got, rest, ok := switchProvider(context.Background(), []string{downURL, notJSON.URL, good.URL}, "Test SDF Network ; September 2015", &stderr)
+	require.True(t, ok, stderr.String())
+	assert.Equal(t, good.URL, got)
+	assert.Empty(t, rest)
+	assert.Contains(t, stderr.String(), "cannot be reached")
+	assert.Contains(t, stderr.String(), "is not usable")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, _, ok = switchProvider(ctx, []string{good.URL}, "Test SDF Network ; September 2015", &stderr)
+	assert.False(t, ok)
+	_, _, ok = switchProvider(context.Background(), nil, "x", &stderr)
+	assert.False(t, ok)
+}
+
+func TestNewRateLimiterAndContext(t *testing.T) {
+	assert.Nil(t, newRateLimiter(0))
+	assert.Nil(t, newRateLimiter(-1))
+	ctx := context.Background()
+	assert.Equal(t, ctx, withRateLimiter(ctx, nil))
+	assert.Nil(t, rateLimiterFrom(ctx))
+	var nilLimiter *rateLimiter
+	assert.NoError(t, nilLimiter.wait(ctx))
+}
+
+func TestSnapshotNetworkMapsLocalPassphrase(t *testing.T) {
+	assert.Equal(t, "local", snapshotNetwork(&Snapshot{Network: localNetworkPassphrase, GeneratedAt: "2026-12-01T00:00:00Z"}))
+	assert.Equal(t, "testnet", snapshotNetwork(&Snapshot{Network: "testnet", GeneratedAt: "2026-12-01T00:00:00Z"}))
+	assert.Equal(t, "", snapshotNetwork(&Snapshot{Network: localNetworkPassphrase}))
+}
+
+func TestMethodServedAndLedgerEntryExists(t *testing.T) {
+	answer := ""
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(answer))
+	}))
+	defer ts.Close()
+	key, err := accountLedgerKey("GAUCRY35HXVR46RCJVZ6TEDTWAKIAYEXBC25POJ4MPEPEBELU2RDCQJJ")
+	require.NoError(t, err)
+	tests := []struct {
+		name              string
+		answer            string
+		served, servedErr bool
+		exists, existsErr bool
+	}{
+		{name: "method not found", answer: `{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"method not found"}}`, served: false, existsErr: true},
+		{name: "other error means served", answer: `{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"invalid params"}}`, served: true, existsErr: true},
+		{name: "entry found", answer: `{"jsonrpc":"2.0","id":1,"result":{"entries":[{"xdr":"AAAA"}]}}`, served: true, exists: true},
+		{name: "no entry", answer: `{"jsonrpc":"2.0","id":1,"result":{"entries":[]}}`, served: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			answer = tt.answer
+			served, err := methodServed(context.Background(), ts.URL, "getLedgerEntries", map[string]any{"keys": []string{}})
+			assert.Equal(t, tt.servedErr, err != nil, "methodServed error: %v", err)
+			assert.Equal(t, tt.served, served)
+			exists, err := ledgerEntryExists(context.Background(), ts.URL, key)
+			assert.Equal(t, tt.existsErr, err != nil, "ledgerEntryExists error: %v", err)
+			assert.Equal(t, tt.exists, exists)
+		})
+	}
+	_, err = accountLedgerKey("not an account")
+	assert.Error(t, err)
+	_, err = contractInstanceKey("not a contract")
+	assert.Error(t, err)
+}
