@@ -64,8 +64,8 @@ func envOrDefault(key, fallback string) string {
 type options struct {
 	baseline, newPath, fixture, rpcURL, outputJSON, outputReportJSON, commitSHA, explorerURL, expectNetwork *string
 	thresholds                                                                                              *string
-	maxDeltaPct, warnDeltaPct, improvementPct, capWarningPct                                                *float64
-	failOnCapWarning, failOnWarning, showVersion, verbose, execute, showCaps, ascii                         *bool
+	maxDeltaPct, warnDeltaPct, improvementPct, capWarningPct, staleBaselinePct                              *float64
+	failOnCapWarning, failOnWarning, failOnStaleBaseline, showVersion, verbose, execute, showCaps, ascii    *bool
 	keepGoing, showResults, showStateChanges, failOnRemoved, fullTable, showFootprint, dryRun               *bool
 	executeTimeout, maxDuration, rpcTimeout                                                                 *time.Duration
 	inclusionFee, maxTotalFee                                                                               *int64
@@ -107,6 +107,8 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	o.failOnCapWarning = fs.Bool("fail-on-cap-warning", false, "Exit 1 when any metric has a cap warning. Needs --cap-warning-pct above 0.")
 	o.failOnWarning = fs.Bool("fail-on-warning", false, "Exit 1 when any metric has a warning (not a cap warning; see --fail-on-cap-warning).")
 	o.ascii = fs.Bool("ascii", false, "Print statuses as plain words without emoji, and align the report columns. Also enabled by $"+asciiEnv+"; the flag wins.")
+	o.staleBaselinePct = fs.Float64("stale-baseline-pct", 0.0, "Suggest refreshing the baseline when a metric is below it by more than this percentage (0 disables).")
+	o.failOnStaleBaseline = fs.Bool("fail-on-stale-baseline", false, "Exit 1 when any metric is below the baseline by more than --stale-baseline-pct. Needs --stale-baseline-pct above 0.")
 	o.showVersion = fs.Bool("version", false, "Print the version and exit.")
 	o.showCaps = fs.Bool("show-caps", false, "Print the network's protocol version, ledger and per-transaction limits, then exit. Works alone.")
 	o.verbose = fs.Bool("verbose", false, "With --version: also print the Go version, platform and commit, for bug reports.")
@@ -158,6 +160,9 @@ func newFlagSet() (*flag.FlagSet, *options) {
 // callers can use it as-is; progress and error messages go to stderr. Help asked for with -h goes
 // to stdout and exits 0; usage shown after an error goes to stderr and exits 2.
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "accept" {
+		return runAccept(args[1:], stdin, stdout, stderr)
+	}
 	var server runServer
 	code := runWith(ctx, args, stdin, stdout, stderr, &server)
 	// The server's version matters most when a run fails, so it is also reported then.
@@ -191,9 +196,9 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	}
 	baselinePath, newPath, fixturePath, rpcURL := o.baseline, o.newPath, o.fixture, o.rpcURL
 	outputJSON, outputReportJSON, commitSHA, expectNetwork, thresholdsPath := o.outputJSON, o.outputReportJSON, o.commitSHA, o.expectNetwork, o.thresholds
-	maxDeltaPct, warnDeltaPct, improvementPct, capWarningPct := o.maxDeltaPct, o.warnDeltaPct, o.improvementPct, o.capWarningPct
+	maxDeltaPct, warnDeltaPct, improvementPct, capWarningPct, staleBaselinePct := o.maxDeltaPct, o.warnDeltaPct, o.improvementPct, o.capWarningPct, o.staleBaselinePct
 	simConcurrency := o.simConcurrency
-	failOnCapWarning, failOnWarning, showVersion, execute, showCaps := o.failOnCapWarning, o.failOnWarning, o.showVersion, o.execute, o.showCaps
+	failOnCapWarning, failOnWarning, failOnStaleBaseline, showVersion, execute, showCaps := o.failOnCapWarning, o.failOnWarning, o.failOnStaleBaseline, o.showVersion, o.execute, o.showCaps
 	failOnRemoved, fullTable := o.failOnRemoved, o.fullTable
 	showFootprint := o.showFootprint
 	maxIncrease, warnIncrease, minDecrease := o.maxIncrease, o.warnIncrease, o.minDecrease
@@ -245,13 +250,13 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	}
 	// flag accepts NaN and Inf. Every comparison with NaN is false, so it would pass validation
 	// and then silently never report a regression.
-	for _, v := range []float64{*maxDeltaPct, *warnDeltaPct, *improvementPct, *capWarningPct} {
+	for _, v := range []float64{*maxDeltaPct, *warnDeltaPct, *improvementPct, *capWarningPct, *staleBaselinePct} {
 		if math.IsNaN(v) || math.IsInf(v, 0) {
 			problems = append(problems, "Thresholds must be finite numbers (use 0 to disable a check).")
 			break
 		}
 	}
-	negative := *maxDeltaPct < 0 || *warnDeltaPct < 0 || *improvementPct < 0 || *capWarningPct < 0 || ttlWarningLedgers < 0
+	negative := *maxDeltaPct < 0 || *warnDeltaPct < 0 || *improvementPct < 0 || *capWarningPct < 0 || *staleBaselinePct < 0 || ttlWarningLedgers < 0
 	for metric, v := range maxIncrease {
 		negative = negative || *v < 0
 		thresholds.MaxIncrease[metric] = *v
@@ -307,6 +312,9 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	}
 	if *failOnCapWarning && *capWarningPct == 0 {
 		problems = append(problems, "--fail-on-cap-warning needs --cap-warning-pct above 0.")
+	}
+	if *failOnStaleBaseline && *staleBaselinePct == 0 {
+		problems = append(problems, "--fail-on-stale-baseline needs --stale-baseline-pct above 0.")
 	}
 	if len(allowRemoved) > 0 && !*failOnRemoved {
 		problems = append(problems, "--allow-removed needs --fail-on-removed.")
@@ -811,8 +819,12 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 			warnCount++
 		}
 	}
+	staleFuncs := staleFunctions(results, *staleBaselinePct)
+	if len(staleFuncs) > 0 {
+		fmt.Fprint(reportOut, staleBaselineNote(staleFuncs, *staleBaselinePct, *baselinePath, *newPath, *fixturePath))
+	}
 	improved := improvedFunctions(results)
-	if improved > 0 && !regressed {
+	if improved > 0 && !regressed && len(staleFuncs) == 0 {
 		fmt.Fprint(reportOut, baselineUpdateHint(*baselinePath, *newPath, *fixturePath))
 	}
 	if caps.Limits != nil {
@@ -936,6 +948,10 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	if len(failedRemovals) > 0 {
 		return exitRegression
 	}
+	if *failOnStaleBaseline && len(staleFuncs) > 0 {
+		fmt.Fprintf(stderr, "Failing: the baseline is more than %s%% above this run for %s and --fail-on-stale-baseline is set.\n", strconv.FormatFloat(*staleBaselinePct, 'f', -1, 64), quotedList(staleFuncs))
+		return exitRegression
+	}
 	if *failOnWarning && warnCount > 0 {
 		fmt.Fprintf(stderr, "Failing: %d warning(s) and --fail-on-warning is set.\n", warnCount)
 		return exitRegression
@@ -998,12 +1014,11 @@ func envEnabled(v string) bool {
 	return false
 }
 
-// baselineUpdateHint suggests the command that saves this run's snapshot over the baseline, so
-// an improvement is protected by the next run. It is only text: core never changes a file here.
-// The paths go into a code span as they are, since Markdown escapes would change them there. No
-// hint is given when a path cannot be written that way, or when there is no baseline file or an
-// input came from standard input.
-func baselineUpdateHint(baselinePath, newPath, fixturePath string) string {
+// refreshCommand is the command that saves this run's snapshot over the baseline. The paths go
+// into a code span as they are, since Markdown escapes would change them there. It is "" when a
+// path cannot be written that way, or when there is no baseline file or an input came from
+// standard input.
+func refreshCommand(baselinePath, newPath, fixturePath string) string {
 	input, path := "--new", newPath
 	if fixturePath != "" {
 		input, path = "--fixture", fixturePath
@@ -1013,8 +1028,52 @@ func baselineUpdateHint(baselinePath, newPath, fixturePath string) string {
 			return ""
 		}
 	}
-	return fmt.Sprintf("\nFunctions improved and none got worse. Update the baseline to keep the gain (this run does not change any file):\n\n`budget-core --baseline %s %s %s --output-json %s`\n",
-		baselinePath, input, path, baselinePath)
+	return fmt.Sprintf("budget-core --baseline %s %s %s --output-json %s", baselinePath, input, path, baselinePath)
+}
+
+// baselineUpdateHint suggests the command that saves this run's snapshot over the baseline, so
+// an improvement is protected by the next run. It is only text: core never changes a file here.
+func baselineUpdateHint(baselinePath, newPath, fixturePath string) string {
+	cmd := refreshCommand(baselinePath, newPath, fixturePath)
+	if cmd == "" {
+		return ""
+	}
+	return "\nFunctions improved and none got worse. Update the baseline to keep the gain (this run does not change any file):\n\n`" + cmd + "`\n"
+}
+
+// staleFunctions lists, in name order, the functions with a metric more than pct percent below
+// the baseline. Functions compared as new, removed or unmeasured never count. pct 0 disables it.
+func staleFunctions(results []DiffResult, pct float64) []string {
+	if pct <= 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var names []string
+	for _, d := range results {
+		if d.Unavailable || d.Added || d.Removed || d.BaselineValue <= 0 || d.NewValue >= d.BaselineValue || seen[d.FunctionName] {
+			continue
+		}
+		if float64(d.BaselineValue-d.NewValue)*100/float64(d.BaselineValue) > pct {
+			seen[d.FunctionName] = true
+			names = append(names, d.FunctionName)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+// staleBaselineNote names the functions whose baseline has become too generous and gives the
+// command that refreshes it.
+func staleBaselineNote(names []string, pct float64, baselinePath, newPath, fixturePath string) string {
+	escaped := make([]string, len(names))
+	for i, n := range names {
+		escaped[i] = escapeCell(n)
+	}
+	note := fmt.Sprintf("\nThe baseline is generous for %s: a metric is more than %s%% below it, so a later rise up to the baseline would pass unnoticed.", strings.Join(escaped, ", "), strconv.FormatFloat(pct, 'f', -1, 64))
+	if cmd := refreshCommand(baselinePath, newPath, fixturePath); cmd != "" {
+		return note + " Refresh it with (this run does not change any file):\n\n`" + cmd + "`\n"
+	}
+	return note + " Refresh it by saving this run's snapshot (`--output-json`) over the baseline.\n"
 }
 
 // reportSubmitted prints the full hash of every call that was submitted, so a run that stopped

@@ -32,6 +32,7 @@ func helpGroups() []helpGroup {
 			{"warn-cpu-increase", "n"}, {"warn-read-bytes-increase", "n"}, {"warn-write-bytes-increase", "n"}, {"warn-read-entries-increase", "n"}, {"warn-write-entries-increase", "n"},
 			{"min-cpu-decrease", "n"}, {"min-read-bytes-decrease", "n"}, {"min-write-bytes-decrease", "n"}, {"min-read-entries-decrease", "n"}, {"min-write-entries-decrease", "n"},
 			{"cap-warning-pct", "pct"}, {"fail-on-cap-warning", ""}, {"fail-on-warning", ""}, {"ttl-warning-ledgers", "ledgers"},
+			{"stale-baseline-pct", "pct"}, {"fail-on-stale-baseline", ""},
 			{"fail-on-removed", ""}, {"allow-removed", "name"},
 		}},
 		{"Network", []helpFlag{{"rpc-url", "url"}, {"rpc-timeout", "duration"}, {"rpc-retries", "n"}, {"user-agent-suffix", "token"}, {"expect-network", "name"}, {"show-caps", ""}, {"keep-going", ""}, {"max-duration", "duration"}}},
@@ -77,7 +78,7 @@ const helpEnv = `Environment:
 // writeHelp prints the help text: description, examples, grouped flags, exit codes, environment.
 // Each flag's description comes from the flag itself, so the text cannot drift from the code.
 func writeHelp(w io.Writer, fs *flag.FlagSet) {
-	fmt.Fprintf(w, "%s\n\nUsage: budget-core [--baseline <file>] [options]\n       budget-core [--baseline <file>] --new <file> | --fixture <file>\n\n%s\n", helpIntro, helpExamples)
+	fmt.Fprintf(w, "%s\n\nUsage: budget-core [--baseline <file>] [options]\n       budget-core [--baseline <file>] --new <file> | --fixture <file>\n       budget-core accept --baseline <file> --new <file> --only <name> \\\n                          --output <file>\n\n%s\n", helpIntro, helpExamples)
 	for _, g := range helpGroups() {
 		fmt.Fprintf(w, "\n%s:\n", g.title)
 		for _, hf := range g.flags {
