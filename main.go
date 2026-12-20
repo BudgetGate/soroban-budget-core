@@ -67,7 +67,7 @@ type options struct {
 	keepGoing, showResults, showStateChanges, failOnRemoved, fullTable, showFootprint                       *bool
 	executeTimeout, maxDuration                                                                             *time.Duration
 	inclusionFee, maxTotalFee                                                                               *int64
-	executeOnly, allowRemoved                                                                               *stringList
+	executeOnly, allowRemoved, only, skip                                                                   *stringList
 	userAgentSuffix                                                                                         *string
 	simConcurrency                                                                                          *int
 	maxIncrease                                                                                             map[string]*int64
@@ -112,6 +112,10 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	o.ttlWarningLedgers = fs.Int64("ttl-warning-ledgers", defaultTTLWarningLedgers, "With --fixture: warn on stderr when a touched contract instance or wasm expires within this many ledgers (0 disables).")
 	o.executeOnly = &stringList{}
 	fs.Var(o.executeOnly, "execute-only", "With --execute: submit only the fixture call with this name (repeat the flag for several); the others are measured and shown as NOT RUN.")
+	o.only = &stringList{}
+	fs.Var(o.only, "only", "With --fixture: measure only calls whose name matches this pattern (repeat for several; * and ? are wildcards). Refused with --output-json.")
+	o.skip = &stringList{}
+	fs.Var(o.skip, "skip", "With --fixture: skip calls whose name matches this pattern (repeat for several; * and ? are wildcards).")
 	o.explorerURL = fs.String("explorer-url", "", "With --execute: https address that a transaction hash is appended to, for the links in the report. Replaces the built-in explorer.")
 	o.simConcurrency = fs.Int("sim-concurrency", 1, "Measure fixture entries concurrently, 1 to 8 (default 1).")
 	o.maxIncrease = map[string]*int64{
@@ -171,6 +175,8 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	inclusionFee, maxTotalFee, verbose, executeOnly := o.inclusionFee, o.maxTotalFee, o.verbose, *o.executeOnly
 	allowRemoved := *o.allowRemoved
 	userAgentSuffix := *o.userAgentSuffix
+	only, skip := *o.only, *o.skip
+	hasFilter := len(only) > 0 || len(skip) > 0
 	if *rpcURL == "" {
 		*rpcURL = envOrDefault(rpcURLEnv, defaultRPCURL)
 	}
@@ -278,6 +284,12 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	}
 	if *execute && *fixturePath == "" {
 		problems = append(problems, "--execute needs --fixture.")
+	}
+	if hasFilter && *fixturePath == "" {
+		problems = append(problems, "--only and --skip need --fixture.")
+	}
+	if hasFilter && *outputJSON != "" {
+		problems = append(problems, "--output-json cannot be used with --only or --skip: the snapshot would leave out the skipped calls.")
 	}
 	if *showFootprint && *fixturePath == "" {
 		problems = append(problems, "--show-footprint needs --fixture.")
@@ -430,10 +442,10 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	var calls []measuredCall
 	var failures []callFailure
 	var footprints []Footprint
+	var fixtures []FixtureEntry
+	totalFixtures := 0
 
 	if *fixturePath != "" {
-		fmt.Fprintf(stderr, "Simulating transactions from fixture via %s...\n", redactURL(*rpcURL))
-
 		var fixtureReader io.Reader
 		if *fixturePath == "-" {
 			data, err := readStandardInput("fixture", stdin, stderr)
@@ -452,7 +464,6 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 			fixtureReader = fixtureFile
 		}
 
-		var fixtures []FixtureEntry
 		if err := json.NewDecoder(fixtureReader).Decode(&fixtures); err != nil {
 			fmt.Fprintf(stderr, "Error decoding fixture JSON: %v\n", err)
 			return exitError
@@ -461,7 +472,15 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 			fmt.Fprintf(stderr, "Fixture has more than one entry named %s; each name must be unique, since the baseline is matched by name.\n", quotedList(dups))
 			return exitError
 		}
-
+		totalFixtures = len(fixtures)
+		if hasFilter {
+			var err error
+			fixtures, err = filterFixtures(fixtures, only, skip)
+			if err != nil {
+				fmt.Fprintln(stderr, err)
+				return exitError
+			}
+		}
 		// Checked before anything is measured or submitted: a typo must not run the wrong calls. An
 		// "execute" value is checked even without --execute, but only --execute makes use of it.
 		skips, err := executionSkips(fixtures, executeOnly)
@@ -469,6 +488,8 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 			fmt.Fprintln(stderr, err)
 			return exitError
 		}
+
+		fmt.Fprintf(stderr, "Simulating transactions from fixture via %s...\n", redactURL(*rpcURL))
 
 		if executor != nil {
 			if caps.Passphrase == network.PublicNetworkPassphrase {
@@ -599,6 +620,10 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		baselineCleared = true
 	}
 
+	if hasFilter {
+		baseline.Functions = filterFunctions(baseline.Functions, only, skip)
+	}
+
 	results := markFailedCalls(CompareSnapshots(baseline, newSnapshot, thresholds), failures)
 
 	// With --output-json -, standard output carries the snapshot JSON, so the report goes to
@@ -663,6 +688,9 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	fmt.Fprint(reportOut, header)
 	fmt.Fprint(reportOut, "\n")
 	fmt.Fprint(reportOut, markdown)
+	if hasFilter {
+		fmt.Fprintf(reportOut, "\nMeasured %d of %d fixture calls; %d skipped by --only/--skip.\n", len(fixtures), totalFixtures, totalFixtures-len(fixtures))
+	}
 	fmt.Fprint(reportOut, networkNote)
 	for _, note := range reportNotes {
 		fmt.Fprintf(reportOut, "\n%s\n", note)

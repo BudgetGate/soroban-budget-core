@@ -221,6 +221,18 @@ A function removed from the fixture still shows as `🗑️ REMOVED` in the repo
 
 Core identifies itself to RPC providers with the User-Agent `soroban-budget-core/<version> (+https://github.com/BudgetGate/soroban-budget-core)`. It carries nothing about the user, repository or machine. `--user-agent-suffix` adds one validated token to it. The `cmd/genfixture` helper sends its own User-Agent too. Core sends only the JSON-RPC method names and parameters it needs: config setting keys for `getLedgerEntries`, `simulateTransaction` with the fixture or transaction XDR, `getNetwork`, `getVersionInfo`, and with `--execute` the account key, signed transaction and transaction hash. No other network calls are made except to the RPC URL you give.
 
+### Measuring selected calls (`--only`, `--skip`)
+
+With `--fixture`, `--only <pattern>` measures only the calls whose name matches the pattern, and `--skip <pattern>` leaves matching calls out. Repeat either flag to give several patterns. A pattern is a whole name or a simple pattern where `*` matches any run of characters and `?` one character (character classes such as `[0-9]` work too). When both flags are used, a call must match an `--only` pattern and no `--skip` pattern.
+
+A call that is left out is not simulated, not executed, not shown in the report, and not shown as removed from the baseline. Every pattern must match at least one fixture call, and at least one call must be selected; otherwise the run exits `2` before simulating anything. A line under the report states how many fixture calls were measured and how many were skipped, for example:
+
+```markdown
+Measured 1 of 3 fixture calls; 2 skipped by --only/--skip.
+```
+
+A filtered run is partial, so `--only` and `--skip` cannot be combined with `--output-json`; core exits `2` instead of writing a snapshot that leaves calls out.
+
 ### Executing the calls (`--execute`)
 
 A simulation can succeed for a call that then fails on the network: the footprint and resources are fixed when the transaction is simulated, and the ledger can change before it is applied (a new ledger, a new timestamp, a call that ran just before). With `--execute`, core measures every fixture call first, exactly as without the flag, and then submits each call in fixture order and waits for the result:
@@ -424,7 +436,7 @@ With `--fixture`, `--show-footprint` adds a section after the report listing eve
 |------|---------|
 | `0` | No regression. Also `-h`. |
 | `1` | At least one metric regressed, a cap warning with `--fail-on-cap-warning`, a function removed with `--fail-on-removed` (unless allowed), or a call failed on the network with `--execute`. |
-| `2` | The run could not compare: bad or missing flags (including both `--new` and `--fixture`, a `--rpc-url` without an `http`/`https` scheme, `--inclusion-fee` outside 100 to 4294967295, or `--inclusion-fee` and `--max-total-fee` without `--execute`), an RPC response that does not answer the request, unreadable or invalid files, an unsupported `schema_version`, a fixture or `--new` snapshot that repeats a function name, an RPC failure, a call whose simulation would restore archived contract state (its cost would not be the call's own), a `--output-json` or `--output-report-json` file that could not be written, an interrupted run (Ctrl-C), or, with `--execute`, a missing or invalid key, a fixture transaction from another account, the public network, or a call that could not be submitted or was not applied in time. |
+| `2` | The run could not compare: bad or missing flags (including both `--new` and `--fixture`, a `--rpc-url` without an `http`/`https` scheme, `--inclusion-fee` outside 100 to 4294967295, `--inclusion-fee` and `--max-total-fee` without `--execute`, or an `--only`/`--skip` pattern that matches nothing, is malformed, or leaves no calls), an RPC response that does not answer the request, unreadable or invalid files, an unsupported `schema_version`, a fixture or `--new` snapshot that repeats a function name, an RPC failure, a call whose simulation would restore archived contract state (its cost would not be the call's own), a `--output-json` or `--output-report-json` file that could not be written, an interrupted run (Ctrl-C), or, with `--execute`, a missing or invalid key, a fixture transaction from another account, the public network, or a call that could not be submitted or was not applied in time. |
 
 stdout carries only the Markdown report, so it can be redirected or posted as-is, except with `--output-json -` where stdout carries the snapshot JSON and the report goes to stderr. Usage, progress and error messages go to stderr; on an error, stdout is empty, except when only writing `--output-json` or `--output-report-json` failed: the report is printed first, then the run exits `2`, and except with `--keep-going`, which reports the calls that worked.
 
