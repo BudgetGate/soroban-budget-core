@@ -28,6 +28,11 @@ jobs:
     - name: Checks
       run: go run ./cmd/check
 
+    # Race detector for fixture concurrency (--sim-concurrency). Ubuntu-only so the other
+    # platforms do not need a C toolchain.
+    - name: Test with race detector
+      run: go test -race ./...
+
     # Findings show as annotations on the changed lines. The matcher is a file in the repository, so
     # this needs no token and works for pull requests from forks. The versions are pinned; the
     # rules are in staticcheck.conf and .github/errcheck-excludes.txt.

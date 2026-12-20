@@ -39,6 +39,8 @@ const (
 	nativeContract = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"
 	// httpTimeout bounds each RPC and friendbot round trip.
 	httpTimeout = 30 * time.Second
+	// userAgent identifies this helper to RPC providers and friendbot, like core's own header.
+	userAgent = "soroban-budget-core/dev (+https://github.com/BudgetGate/soroban-budget-core) genfixture"
 	// maxAttempts and retryDelay mirror testdata/counter/redeploy.sh: after a testnet reset the
 	// RPC and friendbot can lag for a few seconds.
 	maxAttempts = 3
@@ -187,6 +189,7 @@ func recordAuth(ctx context.Context, envelope string) ([]xdr.SorobanAuthorizatio
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", userAgent)
 	resp, err := (&http.Client{Timeout: httpTimeout}).Do(req)
 	if err != nil {
 		return nil, err
@@ -234,6 +237,7 @@ func fund(ctx context.Context, address string) error {
 	if err != nil {
 		return err
 	}
+	req.Header.Set("User-Agent", userAgent)
 	resp, err := (&http.Client{Timeout: httpTimeout}).Do(req)
 	if err != nil {
 		return err

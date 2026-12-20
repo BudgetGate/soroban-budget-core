@@ -397,9 +397,9 @@ func TestRun_TTLWarning(t *testing.T) {
 		ts := ttlRunRPC(t, 91406, 1000, 1050)
 		defer ts.Close()
 		var stdout, stderr bytes.Buffer
-		code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--ttl-warning-ledgers", "100"}, strings.NewReader(""), &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--ttl-warning-ledgers", "100"}, strings.NewReader(""), &stdout, &stderr)
 		require.Equal(t, exitOK, code, stderr.String())
-		assert.True(t, strings.HasPrefix(stdout.String(), "| Function | Metric |"))
+		assert.True(t, strings.Contains(stdout.String(), "| Function | Metric |"))
 		assert.NotContains(t, stdout.String(), "Warning")
 		assert.NotContains(t, stdout.String(), "expires in")
 		assert.Contains(t, stderr.String(), "Warning: contract instance")
@@ -412,7 +412,7 @@ func TestRun_TTLWarning(t *testing.T) {
 		ts := ttlRunRPC(t, 91406, 1000, 1050)
 		defer ts.Close()
 		var stdout, stderr bytes.Buffer
-		code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--ttl-warning-ledgers", "49"}, strings.NewReader(""), &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--ttl-warning-ledgers", "49"}, strings.NewReader(""), &stdout, &stderr)
 		require.Equal(t, exitOK, code, stderr.String())
 		assert.NotContains(t, stderr.String(), "Warning: contract instance")
 	})
@@ -421,14 +421,14 @@ func TestRun_TTLWarning(t *testing.T) {
 		ts := ttlRunRPC(t, 91406, 1000, 1050)
 		defer ts.Close()
 		var stdout, stderr bytes.Buffer
-		code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--ttl-warning-ledgers", "0"}, strings.NewReader(""), &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--ttl-warning-ledgers", "0"}, strings.NewReader(""), &stdout, &stderr)
 		require.Equal(t, exitOK, code, stderr.String())
 		assert.NotContains(t, stderr.String(), "Warning: contract instance")
 	})
 
 	t.Run("negative exits 2", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		code := run([]string{"--baseline", base, "--new", base, "--ttl-warning-ledgers", "-1"}, strings.NewReader(""), &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--new", base, "--ttl-warning-ledgers", "-1"}, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitError, code)
 		assert.Contains(t, stderr.String(), "Thresholds must not be negative.")
 		assert.Empty(t, stdout.String())
@@ -468,7 +468,7 @@ func TestRun_TTLWarning(t *testing.T) {
 		}))
 		defer ts.Close()
 		var stdout, stderr bytes.Buffer
-		code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--ttl-warning-ledgers", "100"}, strings.NewReader(""), &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--ttl-warning-ledgers", "100"}, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitOK, code, stderr.String())
 		assert.Contains(t, stderr.String(), "Warning: could not check contract TTLs:")
 	})
