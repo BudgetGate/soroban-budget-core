@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -20,16 +21,22 @@ import (
 // reads, prints the plan, and stops before simulating or submitting. With --execute it also checks
 // that the fixture transactions are from the configured key, which a normal run only discovers
 // after measuring every call.
-func runDryRun(o *options, thresholds Thresholds, executor *Executor, stdout, stderr io.Writer) int {
+func runDryRun(ctx context.Context, o *options, thresholds Thresholds, executor *Executor, stdin io.Reader, stdout, stderr io.Writer) int {
 	rpcURL := *o.rpcURL
 	if err := validRPCURL(rpcURL); err != nil {
 		fmt.Fprintln(stderr, err)
 		return exitError
 	}
 
-	baseline, code := readSnapshot("baseline", *o.baseline, stderr)
-	if code != exitOK {
-		return code
+	baseline := &Snapshot{SchemaVersion: CurrentSchemaVersion}
+	code := exitOK
+	if *o.baseline == "" {
+		fmt.Fprintln(stderr, "No --baseline: comparing against an empty baseline.")
+	} else {
+		baseline, code = readSnapshot("baseline", *o.baseline, stdin, stderr)
+		if code != exitOK {
+			return code
+		}
 	}
 	if dups := duplicateNames(baseline.Functions, functionName); len(dups) > 0 {
 		fmt.Fprintf(stderr, "Warning: the baseline has more than one function named %s; comparing them as new functions.\n", quotedList(dups))
@@ -41,10 +48,16 @@ func runDryRun(o *options, thresholds Thresholds, executor *Executor, stdout, st
 	var skips map[string]string
 	if *o.fixture != "" {
 		var err error
-		fixtures, err = readDryRunFixtures(*o.fixture)
+		fixtures, err = readDryRunFixtures(*o.fixture, stdin, stderr)
 		if err != nil {
 			fmt.Fprintln(stderr, upperFirst(err.Error()))
 			return exitError
+		}
+		if len(*o.only) > 0 || len(*o.skip) > 0 {
+			if fixtures, err = filterFixtures(fixtures, *o.only, *o.skip); err != nil {
+				fmt.Fprintln(stderr, err)
+				return exitError
+			}
 		}
 		skips, err = executionSkips(fixtures, *o.executeOnly)
 		if err != nil {
@@ -58,7 +71,7 @@ func runDryRun(o *options, thresholds Thresholds, executor *Executor, stdout, st
 			}
 		}
 	} else {
-		newSnapshot, code = readSnapshot("new snapshot", *o.newPath, stderr)
+		newSnapshot, code = readSnapshot("new snapshot", *o.newPath, stdin, stderr)
 		if code != exitOK {
 			return code
 		}
@@ -77,7 +90,7 @@ func runDryRun(o *options, thresholds Thresholds, executor *Executor, stdout, st
 	var caps NetworkCaps
 	if *o.fixture != "" || thresholds.CapWarningPct > 0 {
 		var err error
-		caps, err = FetchNetworkCaps(context.Background(), rpcURL)
+		caps, err = FetchNetworkCaps(ctx, rpcURL)
 		if err != nil {
 			fmt.Fprintf(stderr, "Error reading network caps from %s: %v\n", redactURL(rpcURL), err)
 			return exitError
@@ -114,14 +127,24 @@ func validRPCURL(raw string) error {
 	return nil
 }
 
-func readDryRunFixtures(path string) ([]FixtureEntry, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("error opening fixture: %v", err)
+func readDryRunFixtures(path string, stdin io.Reader, stderr io.Writer) ([]FixtureEntry, error) {
+	var r io.Reader
+	if path == "-" {
+		data, err := readStandardInput("fixture", stdin, stderr)
+		if err != nil {
+			return nil, fmt.Errorf("error reading fixture from standard input: %w", err)
+		}
+		r = bytes.NewReader(data)
+	} else {
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, fmt.Errorf("error opening fixture: %w", err)
+		}
+		defer f.Close()
+		r = f
 	}
-	defer f.Close()
 	var fixtures []FixtureEntry
-	if err := json.NewDecoder(f).Decode(&fixtures); err != nil {
+	if err := json.NewDecoder(r).Decode(&fixtures); err != nil {
 		return nil, fmt.Errorf("error decoding fixture JSON: %v", err)
 	}
 	if dups := duplicateNames(fixtures, func(f FixtureEntry) string { return f.Name }); len(dups) > 0 {

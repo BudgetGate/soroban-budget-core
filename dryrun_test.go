@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -58,7 +59,7 @@ func TestRunDryRunPrintsPlanWithoutSimulation(t *testing.T) {
 	t.Run("valid fixture setup", func(t *testing.T) {
 		ts, requests := dryRunRPC(t)
 		var stdout, stderr strings.Builder
-		code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--dry-run"}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--dry-run"}, strings.NewReader(""), &stdout, &stderr)
 		require.Equal(t, exitOK, code, stderr.String())
 		assert.Greater(t, requests.Load(), int64(0), "caps are read, nothing is simulated")
 		assert.Empty(t, stderr.String())
@@ -79,7 +80,7 @@ func TestRunDryRunPrintsPlanWithoutSimulation(t *testing.T) {
 		ts, requests := dryRunRPC(t)
 		outPath := dir + "/would-be.json"
 		var stdout, stderr strings.Builder
-		code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--dry-run", "--output-json", outPath}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--dry-run", "--output-json", outPath}, strings.NewReader(""), &stdout, &stderr)
 		require.Equal(t, exitOK, code, stderr.String())
 		assert.Greater(t, requests.Load(), int64(0))
 		assert.Contains(t, stdout.String(), "- Files that would be written: "+outPath+" (not written in a dry run)")
@@ -90,9 +91,9 @@ func TestRunDryRunPrintsPlanWithoutSimulation(t *testing.T) {
 	t.Run("thresholds in force are listed", func(t *testing.T) {
 		ts, _ := dryRunRPC(t)
 		var stdout, stderr strings.Builder
-		code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--dry-run",
+		code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--dry-run",
 			"--max-delta-pct", "2.5", "--max-cpu-increase", "123", "--max-write-entries-increase", "4",
-			"--cap-warning-pct", "70", "--fail-on-cap-warning"}, &stdout, &stderr)
+			"--cap-warning-pct", "70", "--fail-on-cap-warning"}, strings.NewReader(""), &stdout, &stderr)
 		require.Equal(t, exitOK, code, stderr.String())
 		for _, want := range []string{"--max-delta-pct: 2.5", "--max-cpu-increase: 123", "--max-write-entries-increase: 4", "--cap-warning-pct: 70", "--fail-on-cap-warning: true"} {
 			assert.Contains(t, stdout.String(), want)
@@ -103,7 +104,7 @@ func TestRunDryRunPrintsPlanWithoutSimulation(t *testing.T) {
 		ts, _ := dryRunRPC(t)
 		var stdout, stderr strings.Builder
 		secretURL := strings.Replace(ts.URL, "http://", "http://user:pass@", 1) + "/SECRET-PATH?token=SECRET-QUERY"
-		code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", secretURL, "--dry-run"}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", secretURL, "--dry-run"}, strings.NewReader(""), &stdout, &stderr)
 		require.Equal(t, exitOK, code, stderr.String())
 		assert.Contains(t, stdout.String(), "- RPC: "+ts.URL)
 		assert.NotContains(t, stdout.String()+stderr.String(), "SECRET-PATH")
@@ -115,7 +116,7 @@ func TestRunDryRunPrintsPlanWithoutSimulation(t *testing.T) {
 		ts, requests := dryRunRPC(t)
 		same := writeFile(t, dir, "same.json", `{"schema_version": "2.0", "functions": [{"name": "f", "cpu_instructions": 1, "read_bytes": 1, "write_bytes": 0, "read_entries": 0, "write_entries": 0}]}`)
 		var stdout, stderr strings.Builder
-		code := run([]string{"--baseline", base, "--new", same, "--rpc-url", ts.URL, "--dry-run", "--cap-warning-pct", "0", "--output-json", dir + "/never.json"}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--new", same, "--rpc-url", ts.URL, "--dry-run", "--cap-warning-pct", "0", "--output-json", dir + "/never.json"}, strings.NewReader(""), &stdout, &stderr)
 		require.Equal(t, exitOK, code, stderr.String())
 		assert.Equal(t, int64(0), requests.Load(), "offline --new dry run makes no RPC call")
 		assert.Contains(t, stdout.String(), "New snapshot: "+same)
@@ -144,7 +145,7 @@ func TestRunDryRunRejectsBadInputs(t *testing.T) {
 		{name: "missing fixture file", args: []string{"--fixture", dir + "/missing.json"}, wantErr: "Error opening fixture"},
 		{name: "unsupported baseline schema", args: []string{"--baseline", badSnapshot, "--new", base}, wantErr: "unsupported snapshot schema_version"},
 		{name: "missing baseline file", args: []string{"--baseline", dir + "/missing.json", "--new", base}, wantErr: "Error opening baseline"},
-		{name: "invalid RPC URL", args: []string{"--fixture", writeFile(t, dir, "ok.json", `[{"name":"f","fixture_id":"t","xdr":"AAAA"}]`), "--rpc-url", "ftp://rpc.example/SECRET"}, wantErr: "--rpc-url must be an http or https URL"},
+		{name: "invalid RPC URL", args: []string{"--fixture", writeFile(t, dir, "ok.json", `[{"name":"f","fixture_id":"t","xdr":"AAAA"}]`), "--rpc-url", "ftp://rpc.example/SECRET"}, wantErr: "--rpc-url must be an absolute http(s) URL"},
 		{name: "bad threshold still rejected before dry run", args: []string{"--fixture", writeFile(t, dir, "ok2.json", `[{"name":"f","fixture_id":"t","xdr":"AAAA"}]`), "--max-delta-pct", "-1"}, wantErr: "Thresholds must not be negative"},
 	}
 	for _, tt := range tests {
@@ -152,7 +153,7 @@ func TestRunDryRunRejectsBadInputs(t *testing.T) {
 			ts, requests := dryRunRPC(t)
 			var stdout, stderr strings.Builder
 			args := append([]string{"--baseline", base, "--rpc-url", ts.URL, "--dry-run"}, tt.args...)
-			code := run(args, &stdout, &stderr)
+			code := run(context.Background(), args, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, exitError, code)
 			assert.Empty(t, stdout.String())
 			assert.Contains(t, stderr.String(), tt.wantErr)
@@ -171,7 +172,7 @@ func TestRunDryRunChecksRPC(t *testing.T) {
 		}))
 		defer ts.Close()
 		var stdout, stderr strings.Builder
-		code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--dry-run"}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--dry-run"}, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitError, code)
 		assert.Empty(t, stdout.String())
 		assert.Contains(t, stderr.String(), "Error reading network caps")
@@ -197,7 +198,7 @@ func TestRunDryRunChecksRPC(t *testing.T) {
 		}))
 		defer ts.Close()
 		var stdout, stderr strings.Builder
-		code := run([]string{"--baseline", base, "--fixture", validFixture, "--rpc-url", ts.URL, "--dry-run", "--execute"}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--fixture", validFixture, "--rpc-url", ts.URL, "--dry-run", "--execute"}, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitError, code)
 		assert.Empty(t, stdout.String())
 		assert.Contains(t, stderr.String(), "does not run on the public network")
@@ -215,7 +216,7 @@ func TestRunDryRunExecuteKey(t *testing.T) {
 		ts, requests := dryRunRPC(t)
 		t.Setenv(secretKeyEnv, key.Seed())
 		var stdout, stderr strings.Builder
-		code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--dry-run", "--execute"}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--dry-run", "--execute"}, strings.NewReader(""), &stdout, &stderr)
 		require.Equal(t, exitOK, code, stderr.String())
 		assert.Greater(t, requests.Load(), int64(0), "only caps are read; no simulation or sendTransaction")
 		assert.Contains(t, stdout.String(), "- Execution: would submit 1 of 1 call(s)")
@@ -226,7 +227,7 @@ func TestRunDryRunExecuteKey(t *testing.T) {
 		ts, requests := dryRunRPC(t)
 		t.Setenv(secretKeyEnv, other.Seed())
 		var stdout, stderr strings.Builder
-		code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--dry-run", "--execute"}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--dry-run", "--execute"}, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitError, code)
 		assert.Equal(t, int64(0), requests.Load())
 		assert.Empty(t, stdout.String())
@@ -240,7 +241,7 @@ func TestRunDryRunExecuteKey(t *testing.T) {
 		ts, requests := dryRunRPC(t)
 		t.Setenv(secretKeyEnv, "")
 		var stdout, stderr strings.Builder
-		code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--dry-run", "--execute"}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--dry-run", "--execute"}, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitError, code)
 		assert.Equal(t, int64(0), requests.Load())
 		assert.Empty(t, stdout.String())
@@ -252,7 +253,7 @@ func TestRunDryRunExecuteKey(t *testing.T) {
 		skipped := writeFile(t, dir, "skipped.json", `[{"name": "transfer", "fixture_id": "t", "xdr": "`+transferEnvelope(t, key)+`", "execute": false}]`)
 		t.Setenv(secretKeyEnv, other.Seed())
 		var stdout, stderr strings.Builder
-		code := run([]string{"--baseline", base, "--fixture", skipped, "--rpc-url", ts.URL, "--dry-run", "--execute"}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--fixture", skipped, "--rpc-url", ts.URL, "--dry-run", "--execute"}, strings.NewReader(""), &stdout, &stderr)
 		require.Equal(t, exitOK, code, stderr.String())
 		assert.Greater(t, requests.Load(), int64(0))
 		assert.Contains(t, stdout.String(), "- Execution: would submit 0 of 1 call(s)")
@@ -263,8 +264,8 @@ func TestRunDryRunExecuteKey(t *testing.T) {
 		ts, _ := dryRunRPC(t)
 		t.Setenv(secretKeyEnv, key.Seed())
 		var stdout, stderr strings.Builder
-		code := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--dry-run", "--execute",
-			"--execute-timeout", "30s", "--inclusion-fee", "200", "--max-total-fee", "999999"}, &stdout, &stderr)
+		code := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL, "--dry-run", "--execute",
+			"--execute-timeout", "30s", "--inclusion-fee", "200", "--max-total-fee", "999999"}, strings.NewReader(""), &stdout, &stderr)
 		require.Equal(t, exitOK, code, stderr.String())
 		assert.Contains(t, stdout.String(), "--execute-timeout 30s, --inclusion-fee 200, --max-total-fee 999999")
 		assert.Contains(t, stdout.String(), "would submit 1 of 1")

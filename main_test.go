@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -93,6 +94,9 @@ func TestRunExitCodes(t *testing.T) {
 		{name: "invalid baseline JSON", args: []string{"--baseline", badJSON, "--new", same}, want: exitError, wantStderr: "Error reading baseline"},
 		{name: "unsupported baseline version", args: []string{"--baseline", badVersion, "--new", same}, want: exitError, wantStderr: "unsupported snapshot schema_version"},
 		{name: "neither --new nor --fixture", args: []string{"--baseline", base}, want: exitError, wantStderr: "Must provide either --new or --fixture."},
+		{name: "both --new and --fixture", args: []string{"--baseline", base, "--new", same, "--fixture", fixture}, want: exitError, wantStderr: "Provide only one of --new or --fixture."},
+		{name: "no baseline compares against an empty baseline", args: []string{"--new", same}, want: exitOK, wantStdout: "🆕 NEW", wantStderr: "No --baseline: comparing against an empty baseline."},
+		{name: "rpc-url without a scheme", args: []string{"--baseline", base, "--new", same, "--rpc-url", "soroban-testnet.stellar.org"}, want: exitError, wantStderr: "--rpc-url must be an absolute http(s) URL."},
 		{name: "missing new snapshot", args: []string{"--baseline", base, "--new", missing}, want: exitError, wantStderr: "Error opening new snapshot"},
 		{name: "unsupported new version", args: []string{"--baseline", base, "--new", badVersion}, want: exitError, wantStderr: "Error reading new snapshot"},
 		{name: "missing fixture", args: []string{"--baseline", base, "--fixture", missing, "--rpc-url", rpcOK.URL}, want: exitError, wantStderr: "Error opening fixture"},
@@ -106,6 +110,9 @@ func TestRunExitCodes(t *testing.T) {
 		{name: "no cap warning with --fail-on-cap-warning", args: []string{"--baseline", base, "--new", same, "--fail-on-cap-warning"}, want: exitOK},
 		{name: "--fail-on-cap-warning without warnings enabled", args: []string{"--baseline", base, "--new", same, "--cap-warning-pct", "0", "--fail-on-cap-warning"}, want: exitError, wantStderr: "--fail-on-cap-warning needs --cap-warning-pct above 0."},
 		{name: "caps provenance under the table", args: []string{"--baseline", base, "--new", same}, want: exitOK, wantStdout: "% of Cap uses the network's per-transaction limits at protocol 29, ledger 5406471."},
+		{name: "limits under the table", args: []string{"--baseline", base, "--new", same}, want: exitOK, wantStdout: "Limits: CPUInstructions 400000000, ReadBytes 200000, WriteBytes 132096, ReadEntries 400, WriteEntries 200."},
+		{name: "show caps", args: []string{"--show-caps"}, want: exitOK, wantStdout: "Network: testnet"},
+		{name: "show caps with baseline", args: []string{"--show-caps", "--baseline", base}, want: exitError, wantStderr: "--show-caps works alone"},
 		{name: "duplicate name in fixture", args: []string{"--baseline", base, "--fixture", dupFixture}, want: exitError, wantStderr: `Fixture has more than one entry named "f"`},
 		{name: "duplicate name in new snapshot", args: []string{"--baseline", base, "--new", dupSnapshot}, want: exitError, wantStderr: `New snapshot has more than one function named "f"`},
 		{name: "duplicate name in baseline is compared as new", args: []string{"--baseline", dupSnapshot, "--new", same}, want: exitOK, wantStdout: "| f | CPUInstructions | n/a | 1000 | n/a | n/a | 0.00% | 🆕 NEW |", wantStderr: `Warning: the baseline has more than one function named "f"`},
@@ -124,10 +131,15 @@ func TestRunExitCodes(t *testing.T) {
 				args = append(slices.Clone(args), "--rpc-url", rpcOK.URL)
 			}
 			var stdout, stderr bytes.Buffer
-			got := run(args, &stdout, &stderr)
+			got := run(context.Background(), args, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, tt.want, got, "stdout: %s\nstderr: %s", stdout.String(), stderr.String())
 			assert.Contains(t, stdout.String(), tt.wantStdout)
 			assert.Contains(t, stderr.String(), tt.wantStderr)
+			if tt.name == "fixture regresses" {
+				for _, want := range []string{"Measuring 1/1: f...", "Measured 1/1: f in ", "Measured 1 call in "} {
+					assert.Contains(t, stderr.String(), want)
+				}
+			}
 
 			// stdout carries the report and nothing else, so callers can use it as-is.
 			// (TestRunOutputJSON covers the one error that comes after the report.)
@@ -137,8 +149,12 @@ func TestRunExitCodes(t *testing.T) {
 				assert.Empty(t, stderr.String())
 			case tt.want == exitError:
 				assert.Empty(t, stdout.String())
+			case tt.name == "show caps":
+				assert.True(t, strings.HasPrefix(stdout.String(), "Network: testnet\n"), "stdout: %q", stdout.String())
+				assert.Contains(t, stdout.String(), "protocol 29")
+				assert.Contains(t, stdout.String(), "CPUInstructions 400000000")
 			default:
-				assert.True(t, strings.HasPrefix(stdout.String(), "| Function | Metric |"), "stdout: %q", stdout.String())
+				assert.True(t, strings.HasPrefix(stdout.String(), "**Baseline:**"), "stdout: %q", stdout.String())
 			}
 		})
 	}
@@ -179,7 +195,7 @@ func TestCounterContractSnapshots(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			got := run([]string{"--baseline", tt.baseline, "--new", tt.new, "--rpc-url", rpc.URL}, &stdout, &stderr)
+			got := run(context.Background(), []string{"--baseline", tt.baseline, "--new", tt.new, "--rpc-url", rpc.URL}, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, tt.want, got, "stdout: %s\nstderr: %s", stdout.String(), stderr.String())
 			for _, row := range tt.wantRows {
 				assert.Contains(t, stdout.String(), row)
@@ -211,7 +227,7 @@ func TestVersionFlag(t *testing.T) {
 			t.Cleanup(func() { version = old })
 
 			var stdout, stderr bytes.Buffer
-			got := run(tt.args, &stdout, &stderr)
+			got := run(context.Background(), tt.args, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, exitOK, got)
 			assert.Equal(t, tt.want, stdout.String())
 			assert.Empty(t, stderr.String())
@@ -220,7 +236,7 @@ func TestVersionFlag(t *testing.T) {
 
 	t.Run("does not weaken the required flags", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		got := run(nil, &stdout, &stderr)
+		got := run(context.Background(), nil, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitError, got)
 		assert.Empty(t, stdout.String())
 		assert.Contains(t, stderr.String(), "Usage:")
@@ -306,7 +322,7 @@ func TestRPCURLEnvDefault(t *testing.T) {
 			}
 
 			var stdout, stderr bytes.Buffer
-			got := run(args, &stdout, &stderr)
+			got := run(context.Background(), args, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, exitOK, got, "stdout: %s\nstderr: %s", stdout.String(), stderr.String())
 			assert.Contains(t, stdout.String(), "% of Cap uses the network's per-transaction limits")
 			assert.Equal(t, tt.wantEnv, envHits.Load() > 0, "env server reached")
@@ -320,7 +336,7 @@ func TestRPCURLEnvDefault(t *testing.T) {
 		t.Setenv(rpcURLEnv, srv.URL)
 
 		var stdout, stderr bytes.Buffer
-		got := run([]string{"--baseline", snapshot, "--new", snapshot, "--cap-warning-pct", "0"}, &stdout, &stderr)
+		got := run(context.Background(), []string{"--baseline", snapshot, "--new", snapshot, "--cap-warning-pct", "0"}, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitOK, got, "stderr: %s", stderr.String())
 		assert.Zero(t, hits.Load())
 	})
@@ -337,7 +353,7 @@ func TestRPCURLEnvDefault(t *testing.T) {
 		for _, base := range []string{srv.URL, downURL} {
 			t.Setenv(rpcURLEnv, base+"/SECRET-TOKEN?apikey=SECRET-TOKEN")
 			var stdout, stderr bytes.Buffer
-			got := run([]string{"--baseline", snapshot, "--fixture", fixture}, &stdout, &stderr)
+			got := run(context.Background(), []string{"--baseline", snapshot, "--fixture", fixture}, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, exitError, got)
 			assert.Contains(t, stderr.String(), base)
 			assert.NotContains(t, stderr.String(), "SECRET-TOKEN")
@@ -347,7 +363,7 @@ func TestRPCURLEnvDefault(t *testing.T) {
 	t.Run("help does not print the value", func(t *testing.T) {
 		t.Setenv(rpcURLEnv, "https://rpc.example/SECRET-TOKEN")
 		var stdout, stderr bytes.Buffer
-		assert.Equal(t, exitOK, run([]string{"-h"}, &stdout, &stderr))
+		assert.Equal(t, exitOK, run(context.Background(), []string{"-h"}, strings.NewReader(""), &stdout, &stderr))
 		assert.Empty(t, stderr.String(), "help goes to stdout")
 		assert.Contains(t, stdout.String(), rpcURLEnv)
 		assert.NotContains(t, stdout.String(), "SECRET-TOKEN")
@@ -379,11 +395,11 @@ func TestRunOutputJSON(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			before := time.Now().UTC().Truncate(time.Second)
-			got := run([]string{"--baseline", base, "--fixture", fixture, "--rpc-url", rpc.URL, "--output-json", tt.out, "--commit-sha", "abc1234"}, &stdout, &stderr)
+			got := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", rpc.URL, "--output-json", tt.out, "--commit-sha", "abc1234"}, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, tt.want, got, "stderr: %s", stderr.String())
 			assert.Contains(t, stderr.String(), tt.wantStderr)
 			// The report is printed before the snapshot is written, so it is there either way.
-			assert.True(t, strings.HasPrefix(stdout.String(), "| Function | Metric |"), "stdout: %q", stdout.String())
+			assert.True(t, strings.HasPrefix(stdout.String(), "**Baseline:**"), "stdout: %q", stdout.String())
 			if tt.want != exitOK {
 				return
 			}
@@ -405,6 +421,180 @@ func TestRunOutputJSON(t *testing.T) {
 			require.NoError(t, err)
 			assert.False(t, generated.Before(before), "generated_at %s is before the run started", s.GeneratedAt)
 			assert.WithinDuration(t, time.Now(), generated, time.Minute)
+		})
+	}
+}
+
+// TestRunInterrupted checks that a cancelled context stops an in-flight simulation and exits 2.
+func TestRunInterrupted(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "base.json")
+	require.NoError(t, os.WriteFile(base, []byte(`{"schema_version": "2.0", "functions": []}`), 0o644))
+	fixture := filepath.Join(dir, "fixture.json")
+	require.NoError(t, os.WriteFile(fixture, []byte(`[{"name": "f", "fixture_id": "t", "xdr": "AAAA"}]`), 0o644))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Method string `json:"method"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		switch req.Method {
+		case "getLedgerEntries":
+			w.Write(capturedFile(t, "getledgerentries_config.json"))
+		case "getNetwork":
+			w.Write(capturedFile(t, "getnetwork.json"))
+		case "simulateTransaction":
+			close(started)
+			cancel()
+			<-r.Context().Done()
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer ts.Close()
+
+	var stdout, stderr bytes.Buffer
+	start := time.Now()
+	code := run(ctx, []string{"--baseline", base, "--fixture", fixture, "--rpc-url", ts.URL}, strings.NewReader(""), &stdout, &stderr)
+	assert.Equal(t, exitError, code)
+	assert.Empty(t, stdout.String())
+	assert.Contains(t, stderr.String(), "Run interrupted (context cancelled).")
+	assert.Less(t, time.Since(start), 5*time.Second)
+}
+
+func TestRunOutputReportJSON(t *testing.T) {
+	dir := t.TempDir()
+	v1 := filepath.Join("testdata", "counter", "snapshot_v1.json")
+	v2 := filepath.Join("testdata", "counter", "snapshot_v2.json")
+	rpc := paddingRPC(t, 1000, 50000)
+	defer rpc.Close()
+
+	// A baseline with an extra function and a new snapshot with an added one, to check null rows.
+	baseWithGone := filepath.Join(dir, "base_gone.json")
+	require.NoError(t, os.WriteFile(baseWithGone, []byte(`{"schema_version": "2.0", "network": "testnet", "generated_at": "2026-10-27T14:07:42Z", "functions": [
+		{"name": "bump", "cpu_instructions": 291573, "read_bytes": 0, "write_bytes": 80, "read_entries": 3, "write_entries": 1},
+		{"name": "gone", "cpu_instructions": 1000, "read_bytes": 0, "write_bytes": 0, "read_entries": 1, "write_entries": 0}
+	]}`), 0o644))
+	newWithAdded := filepath.Join(dir, "new_added.json")
+	require.NoError(t, os.WriteFile(newWithAdded, []byte(`{"schema_version": "2.0", "network": "testnet", "generated_at": "2026-10-27T14:07:44Z", "functions": [
+		{"name": "bump", "cpu_instructions": 449005, "read_bytes": 0, "write_bytes": 380, "read_entries": 6, "write_entries": 4},
+		{"name": "added", "cpu_instructions": 1000, "read_bytes": 0, "write_bytes": 0, "read_entries": 1, "write_entries": 0}
+	]}`), 0o644))
+
+	tests := []struct {
+		name       string
+		args       []string
+		want       int
+		wantStderr string
+		check      func(t *testing.T, r Report)
+	}{
+		{
+			name: "v1 to v2 with caps",
+			args: []string{"--baseline", v1, "--new", v2, "--rpc-url", rpc.URL},
+			want: exitRegression,
+			check: func(t *testing.T, r Report) {
+				assert.Equal(t, "1.0", r.SchemaVersion)
+				assert.Equal(t, "testnet", r.Network)
+				assert.Equal(t, 29, r.ProtocolVersion)
+				assert.Equal(t, int64(5406471), r.CapsLedger)
+				_, err := time.Parse(time.RFC3339, r.GeneratedAt)
+				require.NoError(t, err)
+				require.Len(t, r.Rows, 5)
+				cpu := r.Rows[0]
+				assert.Equal(t, "bump", cpu.Function)
+				assert.Equal(t, "CPUInstructions", cpu.Metric)
+				require.NotNil(t, cpu.Baseline)
+				assert.Equal(t, int64(291573), *cpu.Baseline)
+				require.NotNil(t, cpu.New)
+				assert.Equal(t, int64(449005), *cpu.New)
+				require.NotNil(t, cpu.Delta)
+				assert.Equal(t, int64(157432), *cpu.Delta)
+				require.NotNil(t, cpu.DeltaPct)
+				assert.InDelta(t, 53.99, *cpu.DeltaPct, 0.01)
+				require.NotNil(t, cpu.CapPct)
+				assert.InDelta(t, 0.11225125, *cpu.CapPct, 1e-9)
+				assert.True(t, cpu.Regression)
+				assert.False(t, cpu.CapWarning)
+				assert.False(t, cpu.Unavailable)
+				assert.False(t, cpu.Added)
+				assert.False(t, cpu.Removed)
+			},
+		},
+		{
+			name: "offline run has no caps",
+			args: []string{"--baseline", v1, "--new", v2, "--cap-warning-pct", "0", "--rpc-url", "http://127.0.0.1:9"},
+			want: exitRegression,
+			check: func(t *testing.T, r Report) {
+				assert.Equal(t, 0, r.ProtocolVersion)
+				assert.Equal(t, int64(0), r.CapsLedger)
+				require.Len(t, r.Rows, 5)
+				assert.Nil(t, r.Rows[0].CapPct)
+				assert.NotNil(t, r.Rows[0].DeltaPct)
+			},
+		},
+		{
+			name: "removed and added rows use null",
+			args: []string{"--baseline", baseWithGone, "--new", newWithAdded, "--rpc-url", rpc.URL},
+			want: exitRegression,
+			check: func(t *testing.T, r Report) {
+				var removed, added *ReportRow
+				for i := range r.Rows {
+					if r.Rows[i].Function == "gone" {
+						removed = &r.Rows[i]
+					}
+					if r.Rows[i].Function == "added" && r.Rows[i].Metric == "CPUInstructions" {
+						added = &r.Rows[i]
+					}
+				}
+				require.NotNil(t, removed)
+				assert.Equal(t, "", removed.Metric)
+				assert.True(t, removed.Removed)
+				assert.Nil(t, removed.Baseline)
+				assert.Nil(t, removed.New)
+				assert.Nil(t, removed.Delta)
+				assert.Nil(t, removed.DeltaPct)
+				assert.Nil(t, removed.CapPct)
+				require.NotNil(t, added)
+				assert.True(t, added.Added)
+				assert.Nil(t, added.Baseline)
+				require.NotNil(t, added.New)
+				assert.Equal(t, int64(1000), *added.New)
+				assert.Nil(t, added.Delta)
+				assert.Nil(t, added.DeltaPct)
+				require.NotNil(t, added.CapPct)
+			},
+		},
+		{
+			name:       "path is a directory",
+			args:       []string{"--baseline", v1, "--new", v2, "--rpc-url", rpc.URL, "--output-report-json", dir},
+			want:       exitError,
+			wantStderr: "Error writing --output-report-json " + dir,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out := filepath.Join(dir, strings.ReplaceAll(tt.name, " ", "_")+".json")
+			args := append(slices.Clone(tt.args), "--output-report-json", out)
+			if tt.name == "path is a directory" {
+				args = tt.args
+			}
+			var stdout, stderr bytes.Buffer
+			got := run(context.Background(), args, strings.NewReader(""), &stdout, &stderr)
+			assert.Equal(t, tt.want, got, "stderr: %s", stderr.String())
+			assert.Contains(t, stderr.String(), tt.wantStderr)
+			assert.True(t, strings.Contains(stdout.String(), "| Function | Metric |"), "stdout: %q", stdout.String())
+			if tt.want == exitError {
+				return
+			}
+			data, err := os.ReadFile(out)
+			require.NoError(t, err)
+			var report Report
+			require.NoError(t, json.Unmarshal(data, &report))
+			tt.check(t, report)
 		})
 	}
 }

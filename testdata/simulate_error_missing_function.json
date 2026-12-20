@@ -1,0 +1,12 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "error": "HostError: Error(WasmVm, MissingValue)",
+    "events": [
+      "AAAAAAAAAAAAAAAAAAAAAgAAAAAAAAADAAAADwAAAAdmbl9jYWxsAAAAAA0AAAAgzXaYtok0Pssy9nmCrLvLeQ6AF/1AfWYJtekzS7Pt6bAAAAAPAAAABG5vcGUAAAAB",
+      "AAAAAAAAAAAAAAABzXaYtok0Pssy9nmCrLvLeQ6AF/1AfWYJtekzS7Pt6bAAAAACAAAAAAAAAAIAAAAPAAAABWVycm9yAAAAAAAAAgAAAAEAAAADAAAAEAAAAAEAAAACAAAADgAAAC90cnlpbmcgdG8gaW52b2tlIG5vbi1leGlzdGVudCBjb250cmFjdCBmdW5jdGlvbgAAAAAPAAAABG5vcGU="
+    ],
+    "latestLedger": 6317237
+  }
+}
