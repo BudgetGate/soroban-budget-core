@@ -62,22 +62,22 @@ func envOrDefault(key, fallback string) string {
 
 // options holds the value of every flag of one run.
 type options struct {
-	baseline, newPath, fixture, rpcURL, outputJSON, outputReportJSON, commitSHA, explorerURL, expectNetwork *string
-	fixtures                                                                                                *stringList
-	configPath, reference                                                                                   *string
-	maxReferenceDeltaPct                                                                                    *float64
-	thresholds                                                                                              *string
-	maxDeltaPct, warnDeltaPct, improvementPct, capWarningPct, staleBaselinePct                              *float64
-	failOnCapWarning, failOnWarning, failOnStaleBaseline, showVersion, verbose, execute, showCaps, ascii    *bool
-	keepGoing, showResults, showStateChanges, failOnRemoved, fullTable, showFootprint, dryRun               *bool
-	executeTimeout, maxDuration, rpcTimeout                                                                 *time.Duration
-	inclusionFee, maxTotalFee                                                                               *int64
-	executeOnly, allowRemoved, only, skip                                                                   *stringList
-	userAgentSuffix                                                                                         *string
-	simConcurrency, rpcRetries, top                                                                         *int
-	sortOrder                                                                                               *string
-	maxIncrease, warnIncrease, minDecrease                                                                  map[string]*int64
-	ttlWarningLedgers                                                                                       *int64
+	baseline, newPath, fixture, rpcURL, outputJSON, outputReportJSON, commitSHA, explorerURL, expectNetwork   *string
+	fixtures                                                                                                  *stringList
+	configPath, reference                                                                                     *string
+	maxReferenceDeltaPct                                                                                      *float64
+	thresholds                                                                                                *string
+	maxDeltaPct, warnDeltaPct, improvementPct, capWarningPct, staleBaselinePct                                *float64
+	failOnCapWarning, failOnWarning, failOnStaleBaseline, showVersion, verbose, execute, showCaps, ascii      *bool
+	keepGoing, showResults, showStateChanges, failOnRemoved, fullTable, showFootprint, dryRun, showEntryTypes *bool
+	executeTimeout, maxDuration, rpcTimeout                                                                   *time.Duration
+	inclusionFee, maxTotalFee                                                                                 *int64
+	executeOnly, allowRemoved, only, skip                                                                     *stringList
+	userAgentSuffix                                                                                           *string
+	simConcurrency, rpcRetries, top                                                                           *int
+	sortOrder                                                                                                 *string
+	maxIncrease, warnIncrease, minDecrease                                                                    map[string]*int64
+	ttlWarningLedgers                                                                                         *int64
 }
 
 // defaultConfigFile is read from the current directory when --config is not given.
@@ -107,6 +107,7 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	o.outputReportJSON = fs.String("output-report-json", "", "Write the diff report as JSON to this file.")
 	o.showResults = fs.Bool("show-results", false, "With --fixture: add a section with the value each call returned. Display only.")
 	o.showStateChanges = fs.Bool("show-state-changes", false, "With --fixture: add a section with the ledger entries each call creates, updates and deletes, with their sizes.")
+	o.showEntryTypes = fs.Bool("show-entry-types", false, "With --fixture: add a section with each call's footprint entries by type (persistent, temporary, instance, code, account, trustline, other). Display only.")
 	o.keepGoing = fs.Bool("keep-going", false, "With --fixture: after a call that cannot be measured, measure the rest and list every failure. Still exits 2, and writes no --output-json.")
 	o.commitSHA = fs.String("commit-sha", "", "Commit of the contract code being measured, recorded in the snapshot (fixture runs).")
 	o.thresholds = fs.String("thresholds", "", "Path to per-function threshold overrides JSON (see SCHEMA.md).")
@@ -403,7 +404,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	if *fixturePath == "" {
 		var orphans []string
 		fs.Visit(func(f *flag.Flag) {
-			if f.Name == "keep-going" || f.Name == "show-results" || f.Name == "show-state-changes" {
+			if f.Name == "keep-going" || f.Name == "show-results" || f.Name == "show-state-changes" || f.Name == "show-entry-types" {
 				orphans = append(orphans, "--"+f.Name)
 			}
 		})
@@ -906,6 +907,9 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	}
 	if *o.showStateChanges {
 		fmt.Fprint(stdout, FormatStateChanges(calls))
+	}
+	if *o.showEntryTypes {
+		fmt.Fprint(stdout, FormatEntryTypes(calls))
 	}
 	execFailed := false
 	if *showFootprint {

@@ -224,9 +224,17 @@ These flags need `--fixture`.
 
 - `--show-results` adds a section with the value each call returned, shortened to 200 characters. A call can simulate successfully and still return an error value early, which makes it look cheap: such a value is marked `⚠️ ERROR RETURNED`, or `⚠️ CONTAINS AN ERROR` when it is inside a vector or map. Core only displays values; it does not check them.
 - `--show-state-changes` adds a section with the ledger entries each call creates, updates and deletes, and the size of each in bytes before and after (at most 50 entries per call). It comes from `stateChanges` in the simulation. A call that declares written entries while the server sends none shows as `not reported`.
+- `--show-entry-types` adds a section that breaks each call's footprint entries down by type. `Read` counts every footprint entry (read-only and read-write), like `ReadEntries`; `Write` counts read-write entries, like `WriteEntries`. Each call ends with a `Total` row that equals its `ReadEntries` and `WriteEntries`, so the numbers always add up. The types are:
+  - `persistent`: contract data in persistent storage, kept until deleted or archived.
+  - `temporary`: contract data in temporary storage, which expires unless its TTL is extended.
+  - `instance`: the contract's instance entry (code reference and instance storage), a persistent contract data key.
+  - `code`: a deployed contract's WASM code entry.
+  - `account`: a Stellar account entry.
+  - `trustline`: an account's trustline entry.
+  - `other`: any other ledger key (offers, data entries, claimable balances, liquidity pools, TTL, config settings, or an unknown key type); an unknown type is counted here and never fails the run.
 - `--keep-going` measures the remaining calls after one that cannot be measured. The report shows the failed ones as `❗ NOT MEASURED`, stderr ends with a list of every failure, and the run still exits `2`. `--output-json` is not written, since a partial snapshot must not become a baseline, and with `--execute` nothing is submitted. When the RPC stops answering altogether, the run stops early without a report.
 
-The two sections change neither the snapshot nor the exit code. From a testnet run on 2026-12-18 (protocol 30) of `testdata/fixture.json`:
+These sections change neither the snapshot nor the exit code. From a testnet run on 2026-12-18 (protocol 30) of `testdata/fixture.json`:
 
 ```markdown
 | Function | Returned |
