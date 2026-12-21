@@ -70,6 +70,10 @@ type rpcConfig struct {
 	RetryBase time.Duration
 	RetryMax  time.Duration
 	Stderr    io.Writer
+	// Verbose, when set (--verbose), gets one line per RPC request: method, host, duration and
+	// the ledger the RPC reported. Never the URL's path or query, the request or response body,
+	// or a key.
+	Verbose *progressWriter
 }
 
 type rpcConfigKey struct{}
@@ -134,12 +138,6 @@ func hideURL(err error) error {
 // requestID is the id of every request core sends; a response must carry it back.
 const requestID = 1
 
-var rpcVerboseWriter io.Writer = io.Discard
-
-func setRPCVerboseWriter(w io.Writer) {
-	rpcVerboseWriter = w
-}
-
 // projectURL is the repository URL sent in the User-Agent, so providers can tell this tool from
 // other scripts and contact the project.
 const projectURL = "https://github.com/BudgetGate/soroban-budget-core"
@@ -183,6 +181,7 @@ func validateUserAgentSuffix(s string) error {
 	}
 	return nil
 }
+
 // httpStatusError is a non-200 response. Retry-After is kept so a 429 can wait as asked.
 type httpStatusError struct {
 	Code          int
@@ -266,6 +265,7 @@ func retryDelay(cfg rpcConfig, attempt int, err error) time.Duration {
 	}
 	return min(d, limit)
 }
+
 // postJSONRPC sends one JSON-RPC request and returns the response body. A non-200 status is an
 // error, and so is a body that does not answer this request (checkEnvelope), so every method
 // core calls gets the same check. Decoding the result, including any JSON-RPC error, is left to
@@ -273,12 +273,15 @@ func retryDelay(cfg rpcConfig, attempt int, err error) time.Duration {
 // failures are retried up to the run's --rpc-retries times (see withRPCConfig); each retry prints
 // one line to stderr.
 func postJSONRPC(ctx context.Context, rpcURL, method string, params interface{}) ([]byte, error) {
-start := time.Now()
 	cfg := rpcConfigFrom(ctx)
 	var body []byte
 	var err error
 	for attempt := 0; ; attempt++ {
+		start := time.Now()
 		body, err = postRaw(ctx, cfg, rpcURL, method, params)
+		if cfg.Verbose != nil {
+			cfg.Verbose.printf("%s\n", verboseRPCLine(method, rpcURL, time.Since(start), body, err))
+		}
 		if err == nil {
 			break
 		}
@@ -293,22 +296,39 @@ start := time.Now()
 			return nil, &unusableRPCError{fmt.Errorf("%s: %w", method, err)}
 		}
 	}
-	duration := time.Since(start)
-	}
 	if err := checkEnvelope(body); err != nil {
 		return nil, &unusableRPCError{fmt.Errorf("%s: unusable response from %s: %w", method, rpcHost(rpcURL), err)}
 	}
-	var ledger int64
-	var env struct {
+	return body, nil
+}
+
+// verboseRPCLine is --verbose's line for one request.
+func verboseRPCLine(method, rpcURL string, took time.Duration, body []byte, err error) string {
+	line := fmt.Sprintf("RPC %s to %s: %s", method, rpcHost(rpcURL), took.Round(time.Millisecond))
+	if err != nil {
+		return line + ", failed"
+	}
+	return line + ", " + reportedLedger(body)
+}
+
+// reportedLedger names the ledger in a response: latestLedger (most methods) or sequence
+// (getLatestLedger). Some methods, such as getNetwork, report none.
+func reportedLedger(body []byte) string {
+	var resp struct {
 		Result struct {
-			LatestLedger int64 `json:"latestLedger"`
+			LatestLedger json.Number `json:"latestLedger"`
+			Sequence     json.Number `json:"sequence"`
 		} `json:"result"`
 	}
-	if json.Unmarshal(body, &env) == nil && env.Result.LatestLedger > 0 {
-		ledger = env.Result.LatestLedger
+	if json.Unmarshal(body, &resp) == nil {
+		if resp.Result.LatestLedger != "" {
+			return "latest ledger " + resp.Result.LatestLedger.String()
+		}
+		if resp.Result.Sequence != "" {
+			return "ledger " + resp.Result.Sequence.String()
+		}
 	}
-	fmt.Fprintf(rpcVerboseWriter, "RPC %s duration=%s ledger=%d\n", method, duration, ledger)
-	return body, nil
+	return "no ledger reported"
 }
 
 // unusableRPCError marks an error where the RPC gave no JSON-RPC answer at all (no connection, an
@@ -376,6 +396,11 @@ func checkEnvelope(body []byte) error {
 // postRaw sends one JSON-RPC request and returns the response body, or an error for a transport
 // problem or a status other than 200.
 func postRaw(ctx context.Context, cfg rpcConfig, rpcURL, method string, params interface{}) ([]byte, error) {
+	if l := rateLimiterFrom(ctx); l != nil {
+		if err := l.wait(ctx); err != nil {
+			return nil, fmt.Errorf("rate limiter stopped waiting for the next request: %w", err)
+		}
+	}
 	payload, err := json.Marshal(JSONRPCRequest{JSONRPC: "2.0", ID: requestID, Method: method, Params: params})
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
@@ -387,8 +412,33 @@ func postRaw(ctx context.Context, cfg rpcConfig, rpcURL, method string, params i
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", userAgent(ctx))
+	customHeaders := rpcHeadersFrom(ctx)
+	for name, values := range customHeaders {
+		if len(values) > 0 {
+			req.Header.Set(name, values[len(values)-1])
+		}
+	}
 
-	resp, err := cfg.httpClient().Do(req)
+	client := cfg.httpClient()
+	if len(customHeaders) > 0 {
+		// Custom headers (which may hold API keys) must not follow a redirect to another host. The
+		// run's client is shared by concurrent requests, so the redirect rule goes on a copy.
+		initialHost := req.URL.Host
+		perRequest := *client
+		perRequest.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			if next.URL.Host != initialHost {
+				for name := range customHeaders {
+					next.Header.Del(name)
+				}
+			}
+			return nil
+		}
+		client = &perRequest
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, &rpcTransportError{fmt.Errorf("rpc post failed: %w", hideURL(err))}
 	}

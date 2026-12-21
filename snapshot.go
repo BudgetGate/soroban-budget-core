@@ -19,7 +19,13 @@ var ErrUnsupportedSchema = errors.New("unsupported snapshot schema_version")
 type FixtureEntry struct {
 	Name      string `json:"name"`
 	FixtureID string `json:"fixture_id"`
-	XDR       string `json:"xdr"`
+	XDR       string `json:"xdr,omitempty"`
+	// Contract, Function, Args and Source describe a call in plain JSON instead of XDR (see
+	// SCHEMA.md). Give either xdr or these fields, never both.
+	Contract string          `json:"contract,omitempty"`
+	Function string          `json:"function,omitempty"`
+	Args     json.RawMessage `json:"args,omitempty"`
+	Source   string          `json:"source,omitempty"`
 	// Execute is "execute" as written: absent or true means the call is submitted with --execute,
 	// false means it is only measured. It stays raw so that a value of another type is reported
 	// with the entry's name (see executeEnabled).
@@ -37,6 +43,21 @@ func (f FixtureEntry) executeEnabled() (bool, error) {
 	default:
 		return false, fmt.Errorf("fixture entry %s: \"execute\" must be true or false, not %s", strconv.Quote(f.Name), truncate(raw, 40))
 	}
+}
+
+// validateFixtureFields checks the fields the fixture format requires: every entry needs a
+// non-empty name, fixture_id and xdr. It matches schema/fixture.schema.json so a malformed fixture
+// is rejected before anything is simulated, with the entry and field named.
+func validateFixtureFields(fixtures []FixtureEntry) error {
+	for i, f := range fixtures {
+		for _, req := range []struct{ field, value string }{{"name", f.Name}, {"fixture_id", f.FixtureID}, {"xdr", f.XDR}} {
+			// A plain-JSON call has no xdr; validateFixtureEntries checks that it has one form only.
+			if req.value == "" && !(req.field == "xdr" && f.isJSONCall()) {
+				return fmt.Errorf("fixture entry %d: %q is required", i, req.field)
+			}
+		}
+	}
+	return nil
 }
 
 // stringList is a flag that can be repeated.
