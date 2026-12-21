@@ -120,7 +120,7 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	o.showStateChanges = fs.Bool("show-state-changes", false, "With --fixture: add a section with the ledger entries each call creates, updates and deletes, with their sizes.")
 	o.showEntryTypes = fs.Bool("show-entry-types", false, "With --fixture: add a section with each call's footprint entries by type (persistent, temporary, instance, code, account, trustline, other). Display only.")
 	o.keepGoing = fs.Bool("keep-going", false, "With --fixture: after a call that cannot be measured, measure the rest and list every failure. Still exits 2, and writes no --output-json.")
-	o.commitSHA = fs.String("commit-sha", "", "Commit of the contract code being measured, recorded in the snapshot (fixture runs).")
+	o.commitSHA = fs.String("commit-sha", "", "Commit of the contract code being measured, recorded in the snapshot (fixture runs). auto: the working directory's Git commit, with -dirty when tracked files have uncommitted changes.")
 	o.thresholds = fs.String("thresholds", "", "Path to per-function threshold overrides JSON (see SCHEMA.md).")
 	o.maxDeltaPct = fs.Float64("max-delta-pct", 10.0, "Regression when a metric rises by more than this percentage.")
 	o.maxReferenceDeltaPct = fs.Float64("max-reference-delta-pct", 0, "With --reference: exit 1 when a metric rose by more than this percentage since the reference. At 0, the section is informational.")
@@ -535,6 +535,15 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	}
 
 	// One HTTP client and one retry setting for the whole run, carried by ctx to every RPC call.
+	// --commit-sha auto is resolved before any network call, so a folder without Git fails fast.
+	if *commitSHA == commitSHAAuto {
+		sha, err := gitCommit(ctx, ".")
+		if err != nil {
+			fmt.Fprintf(stderr, "Error: %v.\n", err)
+			return exitError
+		}
+		*commitSHA = sha
+	}
 	ctx = withRPCConfig(ctx, rpcConfig{Client: &http.Client{Timeout: rpcTimeout}, Retries: rpcRetries, RetryBase: defaultRetryBase, RetryMax: defaultRetryMax, Stderr: stderr, Verbose: verboseOut})
 	// Every RPC request of the run carries the --user-agent-suffix token, if one was given.
 	ctx = withUserAgentSuffix(ctx, userAgentSuffix)
@@ -612,7 +621,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		fmt.Fprintln(progressOut, "No --baseline: comparing against an empty baseline.")
 		baseline = &Snapshot{SchemaVersion: CurrentSchemaVersion}
 	} else {
-		baseline, code = readSnapshot("baseline", *baselinePath, stdin, stderr)
+		baseline, code = readBaseline(ctx, *baselinePath, stdin, stderr)
 		if code != exitOK {
 			return code
 		}

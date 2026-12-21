@@ -65,6 +65,14 @@ Fix: give `0` or more. `0` turns the check off.
 
 Reproduced: `budget-core --new good.json --max-delta-pct -5`.
 
+### `Error: --commit-sha auto needs a Git working tree, and <folder> is not in one; pass the commit with --commit-sha <sha> instead.`
+
+`--commit-sha auto` reads the commit from Git in the working directory, and the directory is not in a repository. Without commits the message ends in `the repository has no commit yet`, and without Git it says Git `was not found on PATH`.
+
+Fix: run core from inside the contract's repository, or pass the commit yourself, for example `--commit-sha "$(git -C path/to/repo rev-parse HEAD)"`.
+
+Reproduced: `budget-core --fixture fixture.json --commit-sha auto` in a folder outside any repository.
+
 ### `--rpc-url must be an absolute http(s) URL.`
 
 The RPC URL has no scheme, or a scheme other than `http` or `https`.
@@ -110,6 +118,22 @@ Fix: check the path. On a project's first run there is no baseline yet: leave ou
 and every function is reported as new.
 
 Reproduced: `budget-core --baseline missing.json --new good.json`.
+
+### `Error: --baseline <url> uses plain http; only https URLs are read, so the baseline cannot be changed on the way.`
+
+A baseline URL must use https.
+
+Fix: use the `https://` address of the same file.
+
+Reproduced: `budget-core --baseline http://example.invalid/baseline.json --new good.json`.
+
+### `Error downloading baseline from <scheme and host>: <reason>`
+
+A baseline given as an `https://` URL could not be downloaded: `HTTP 404` (or another status) when the server does not serve the file, a network error, a timeout (`--rpc-timeout`), a response over 16 MiB, or a redirect to a URL that is not https. Only the scheme and host are shown, since the rest of the URL may hold a token. The run stops; it never compares against an empty baseline instead.
+
+Fix: open the URL in a browser or with `curl -fsSL` to check it serves the snapshot; for a private file, the URL must include whatever the server needs.
+
+Reproduced: `--baseline https://raw.githubusercontent.com/BudgetGate/soroban-budget-core/main/no/such.json` (`HTTP 404`).
 
 ### `Error reading baseline <file>: <JSON error>`
 

@@ -114,6 +114,16 @@ What it reports depends on how the binary was built:
 
 To upgrade, repeat the steps above with the new version in `V` (or `$V`), and check the checksum and attestation again. The new binary replaces the old file; nothing else is stored. To remove core, delete the `budget-core` (or `budget-core.exe`) file. It writes no configuration, cache or other files outside the paths you pass with `--output-json`.
 
+### Reproducible builds
+
+Every release can be rebuilt from its tag bit for bit. `scripts/verify-release.sh <tag>` clones the tag, builds each binary with the Go version in that tag's `go.mod` and the release workflow's command, and compares it with the release's `SHA256SUMS`. It needs Git, Go (any version: the `go` command downloads the one `go.mod` names and checks it against Go's checksum database) and curl:
+
+```bash
+scripts/verify-release.sh v0.2.8
+```
+
+It prints `OK` and the hash for each binary and exits `0` when all six match; v0.2.8 matched on 2026-12-21, rebuilt on Windows. A `MISMATCH` (exit `1`) means the published binary is not what that tag's code and toolchain produce: do not use it, and report it through [GitHub's private vulnerability reporting](SECURITY.md). Exit `2` means the check itself failed, for example no network. CI's `Reproducible builds` workflow runs it on the latest release on every pull request and weekly, and also builds every target twice from two checkouts in different folders and compares the hashes.
+
 ### Use the container image
 
 Releases after v0.2.8 also publish an image for `linux/amd64` and `linux/arm64` at `ghcr.io/budgetgate/soroban-budget-core:<tag>`, tagged with the release's tag only (there is no `latest`). It holds the release's Linux binary on [distroless static](https://github.com/GoogleContainerTools/distroless): CA certificates and a non-root user, no shell. Mount the folder with your files at `/data`, the working folder, and run as your own user so the files core writes belong to you:
@@ -210,7 +220,7 @@ Both outputs are from a run on testnet on 2026-12-21 (protocol 30), shortened to
 
 ## Usage
 
-1. (Optional) Provide a baseline snapshot with `--baseline`. Without it, core compares against an empty baseline and reports every function as new. For the first run, save the result as your baseline:
+1. (Optional) Provide a baseline snapshot with `--baseline`. Without it, core compares against an empty baseline and reports every function as new. For the first run, save the result as your baseline: `--baseline` also takes an `https://` URL, for a baseline kept on a server: core downloads it with `--rpc-timeout`, at most 16 MiB, and exits `2` on any status other than 200, a redirect away from https or a download that fails; it never falls back to an empty baseline. Plain `http://` is refused. Messages show only the URL's scheme and host, since such URLs often carry a token.
    ```bash
    ./budget-core --fixture fixture.json --output-json baseline.json
    ```
@@ -219,7 +229,7 @@ Both outputs are from a run on testnet on 2026-12-21 (protocol 30), shortened to
    ./budget-core scaffold --contract C... --output fixture.json
    ```
 3. Provide a Soroban RPC URL via `--rpc-url`. It must be an absolute `http` or `https` URL; a URL without a scheme exits `2` before any network call. Without the flag, the URL comes from the `SOROBAN_RPC_URL` environment variable when it is set and not empty, and otherwise is `https://soroban-testnet.stellar.org`. Many provider URLs embed an API key; setting the variable keeps it out of shell history and `ps` output. Any Soroban RPC that serves `simulateTransaction`, `getLedgerEntries` and `getNetwork` works. Contract changes have been measured on testnet. On mainnet (2026-10-30, v0.2.3), a read-only call (the native XLM contract's `balance`) measured the same on three public RPC providers (`https://mainnet.sorobanrpc.com`, `https://soroban-rpc.mainnet.stellar.gateway.fm`, `https://rpc.ankr.com/stellar_soroban`): 91,406 CPU instructions, network caps read at protocol 29, `network` recorded as `mainnet`. Simulating is free and changes nothing, but the source account in each fixture entry must exist on that network. Messages on stderr show only the URL's scheme and host, so a key in its path, query or user part is not printed. For an RPC that needs custom HTTP headers, set `SOROBAN_RPC_HEADERS` to `Name: value` pairs separated by semicolons or newlines (for example `Authorization: Bearer token; X-API-Key: key`); it is environment-only, malformed values exit `2` without echoing them, header values are never printed, and headers are not sent after a redirect to another host.
-4. (Optional) With `--output-json`, pass `--commit-sha` to record which commit of your contract was measured. The snapshot also records the network (read from the RPC) and when it was generated.
+4. (Optional) With `--output-json`, pass `--commit-sha` to record which commit of your contract was measured. The snapshot also records the network (read from the RPC) and when it was generated. `--commit-sha auto` records the commit checked out in the working directory, with `-dirty` appended when a tracked file has uncommitted changes (staged or not; untracked files do not count, as for `git describe --dirty`), so the snapshot never claims to be a clean commit it is not. Outside a Git working tree, without commits, or without Git installed, it exits `2` before any network call.
 5. (Optional) Tune the thresholds. Each one is off when set to `0`; negative values are rejected. For per-function limits, pass `--thresholds <file>`; see [Thresholds file](#thresholds-file).
 
 | Flag | Default | Effect |

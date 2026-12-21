@@ -31,7 +31,7 @@ func runDryRun(ctx context.Context, o *options, thresholds Thresholds, executor 
 	if *o.baseline == "" {
 		fmt.Fprintln(stderr, "No --baseline: comparing against an empty baseline.")
 	} else {
-		baseline, code = readSnapshot("baseline", *o.baseline, stdin, stderr)
+		baseline, code = readBaseline(ctx, *o.baseline, stdin, stderr)
 		if code != exitOK {
 			return code
 		}
