@@ -1,0 +1,14 @@
+# Budget Gate Report ({{ .New.Network }})
+
+| Function | Metric | Baseline | New | Status |
+|---|---|---:|---:|---|
+{{- range .Functions }}
+{{- $fn := . }}
+{{- if .Removed }}
+| {{ markdownEscape .Name }} | — | — | — | {{ markdownEscape .Status }} |
+{{- else }}
+{{- range .Metrics }}
+| {{ markdownEscape $fn.Name }} | {{ .Metric }} | {{ .BaselineValue }} | {{ .NewValue }} | {{ markdownEscape .Status }} |
+{{- end }}
+{{- end }}
+{{- end }}

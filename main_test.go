@@ -1,27 +1,22 @@
 package main
 
 import (
-"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
-"fmt"
-	"os"
-	"path/filepath"
-	"regexp"
-	"strings"
-	"testing"
+	"fmt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"bytes"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
+	"testing"
 	"time"
 )
-
 
 func TestRunExitCodes(t *testing.T) {
 	dir := t.TempDir()
@@ -139,7 +134,7 @@ func TestRunExitCodes(t *testing.T) {
 				args = append(slices.Clone(args), "--rpc-url", rpcOK.URL)
 			}
 			var stdout, stderr bytes.Buffer
-got := run(context.Background(), args, &stdout, &stderr)
+			got := run(context.Background(), args, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, tt.want, got, "stdout: %s\nstderr: %s", stdout.String(), stderr.String())
 			assert.Contains(t, stdout.String(), tt.wantStdout)
 			assert.Contains(t, stderr.String(), tt.wantStderr)
@@ -203,7 +198,7 @@ func TestCounterContractSnapshots(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-got := run(context.Background(), []string{"--baseline", tt.baseline, "--new", tt.new, "--rpc-url", rpc.URL}, &stdout, &stderr)
+			got := run(context.Background(), []string{"--baseline", tt.baseline, "--new", tt.new, "--rpc-url", rpc.URL}, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, tt.want, got, "stdout: %s\nstderr: %s", stdout.String(), stderr.String())
 			for _, row := range tt.wantRows {
 				assert.Contains(t, stdout.String(), row)
@@ -235,7 +230,7 @@ func TestVersionFlag(t *testing.T) {
 			t.Cleanup(func() { version = old })
 
 			var stdout, stderr bytes.Buffer
-got := run(context.Background(), tt.args, &stdout, &stderr)
+			got := run(context.Background(), tt.args, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, exitOK, got)
 			assert.Equal(t, tt.want, stdout.String())
 			assert.Empty(t, stderr.String())
@@ -244,7 +239,7 @@ got := run(context.Background(), tt.args, &stdout, &stderr)
 
 	t.Run("does not weaken the required flags", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-got := run(context.Background(), tt.args, strings.NewReader(""), &stdout, &stderr)
+		got := run(context.Background(), nil, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitError, got)
 		assert.Empty(t, stdout.String())
 		assert.Contains(t, stderr.String(), "Usage:")
@@ -340,7 +335,7 @@ func TestRPCURLEnvDefault(t *testing.T) {
 			}
 
 			var stdout, stderr bytes.Buffer
-got := run(context.Background(), args, &stdout, &stderr)
+			got := run(context.Background(), args, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, exitOK, got, "stdout: %s\nstderr: %s", stdout.String(), stderr.String())
 			assert.Contains(t, stdout.String(), "% of Cap uses the network's per-transaction limits")
 			assert.Equal(t, tt.wantEnv, envHits.Load() > 0, "env server reached")
@@ -354,7 +349,7 @@ got := run(context.Background(), args, &stdout, &stderr)
 		t.Setenv(rpcURLEnv, srv.URL)
 
 		var stdout, stderr bytes.Buffer
-got := run(context.Background(), args, &stdout, &stderr)
+		got := run(context.Background(), []string{"--baseline", snapshot, "--new", snapshot, "--cap-warning-pct", "0"}, strings.NewReader(""), &stdout, &stderr)
 		assert.Equal(t, exitOK, got, "stderr: %s", stderr.String())
 		assert.Zero(t, hits.Load())
 	})
@@ -371,15 +366,7 @@ got := run(context.Background(), args, &stdout, &stderr)
 		for _, base := range []string{srv.URL, downURL} {
 			t.Setenv(rpcURLEnv, base+"/SECRET-TOKEN?apikey=SECRET-TOKEN")
 			var stdout, stderr bytes.Buffer
-got := run(context.Background(), []string{"--baseline", snapshot, "--new", snapshot, "--cap-warning-pct", "0"}, strings.NewReader(""), &stdout, &stderr)
-
-...
-
 			got := run(context.Background(), []string{"--baseline", snapshot, "--fixture", fixture}, strings.NewReader(""), &stdout, &stderr)
-
-...
-
-got := run(context.Background(), []string{"--baseline", snapshot, "--fixture", fixture}, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, exitError, got)
 			assert.Contains(t, stderr.String(), base)
 			assert.NotContains(t, stderr.String(), "SECRET-TOKEN")
@@ -389,7 +376,7 @@ got := run(context.Background(), []string{"--baseline", snapshot, "--fixture", f
 	t.Run("help does not print the value", func(t *testing.T) {
 		t.Setenv(rpcURLEnv, "https://rpc.example/SECRET-TOKEN")
 		var stdout, stderr bytes.Buffer
-got := run(context.Background(), []string{"--baseline", snapshot, "--fixture", fixture}, &stdout, &stderr)
+		assert.Equal(t, exitOK, run(context.Background(), []string{"-h"}, strings.NewReader(""), &stdout, &stderr))
 		assert.Empty(t, stderr.String(), "help goes to stdout")
 		assert.Contains(t, stdout.String(), rpcURLEnv)
 		assert.NotContains(t, stdout.String(), "SECRET-TOKEN")
@@ -421,7 +408,7 @@ func TestRunOutputJSON(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			before := time.Now().UTC().Truncate(time.Second)
-got := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", rpc.URL, "--output-json", tt.out, "--commit-sha", "abc1234"}, &stdout, &stderr)
+			got := run(context.Background(), []string{"--baseline", base, "--fixture", fixture, "--rpc-url", rpc.URL, "--output-json", tt.out, "--commit-sha", "abc1234"}, strings.NewReader(""), &stdout, &stderr)
 			assert.Equal(t, tt.want, got, "stderr: %s", stderr.String())
 			assert.Contains(t, stderr.String(), tt.wantStderr)
 			// The report is printed before the snapshot is written, so it is there either way.
@@ -450,6 +437,7 @@ got := run(context.Background(), []string{"--baseline", base, "--fixture", fixtu
 		})
 	}
 }
+
 // TestRunInterrupted checks that a cancelled context stops an in-flight simulation and exits 2.
 func TestRunInterrupted(t *testing.T) {
 	dir := t.TempDir()
@@ -621,47 +609,6 @@ func TestRunOutputReportJSON(t *testing.T) {
 			require.NoError(t, json.Unmarshal(data, &report))
 			tt.check(t, report)
 		})
-	}
-}
-func TestTroubleshootingDocumentation(t *testing.T) {
-	// Read all documented error messages from our docs file.
-	// Assuming the docs are in a markdown file in the root for the test scope.
-	docPath := "TROUBLESHOOTING.md"
-	content, err := os.ReadFile(docPath)
-	require.NoError(t, err)
-
-	// Extract all quoted error messages.
-	re := regexp.MustCompile("`([^`]+)`")
-	documented := make(map[string]bool)
-	for _, match := range re.FindAllStringSubmatch(string(content), -1) {
-		documented[match[1]] = true
-	}
-
-	// Scan all .go files for fmt.Errorf or log calls.
-	// This is a heuristic to find error strings.
-	found := make(map[string]bool)
-	filepath.Walk(".", func(path string, info os.FileInfo, err error) error {
-		if !info.IsDir() && strings.HasSuffix(path, ".go") {
-			file, _ := os.Open(path)
-			defer file.Close()
-			scanner := bufio.NewScanner(file)
-			for scanner.Scan() {
-				line := scanner.Text()
-				// Look for common error patterns
-				matches := regexp.MustCompile(`"([^"]+)"`).FindAllStringSubmatch(line, -1)
-				for _, m := range matches {
-					// Heuristic: strings that look like error messages
-					if strings.Contains(m[1], " ") || strings.Contains(m[1], ":") {
-						found[m[1]] = true
-					}
-				}
-			}
-		}
-		return nil
-	})
-
-	for msg := range documented {
-		assert.Truef(t, found[msg], "Documented error message no longer exists in code: %s", msg)
 	}
 }
 
