@@ -114,6 +114,17 @@ What it reports depends on how the binary was built:
 
 To upgrade, repeat the steps above with the new version in `V` (or `$V`), and check the checksum and attestation again. The new binary replaces the old file; nothing else is stored. To remove core, delete the `budget-core` (or `budget-core.exe`) file. It writes no configuration, cache or other files outside the paths you pass with `--output-json`.
 
+### Use the container image
+
+Releases after v0.2.8 also publish an image for `linux/amd64` and `linux/arm64` at `ghcr.io/budgetgate/soroban-budget-core:<tag>`, tagged with the release's tag only (there is no `latest`). It holds the release's Linux binary on [distroless static](https://github.com/GoogleContainerTools/distroless): CA certificates and a non-root user, no shell. Mount the folder with your files at `/data`, the working folder, and run as your own user so the files core writes belong to you:
+
+```bash
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" ghcr.io/budgetgate/soroban-budget-core:<tag> \
+  --baseline baseline.json --fixture fixture.json --output-json snapshot.json
+```
+
+Each image has a provenance attestation, like the binaries: `gh attestation verify oci://ghcr.io/budgetgate/soroban-budget-core:<tag> -R BudgetGate/soroban-budget-core`.
+
 ### Install with `go install`
 
 ```bash
