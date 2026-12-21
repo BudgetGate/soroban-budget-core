@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/stellar/go-stellar-sdk/network"
@@ -16,7 +17,8 @@ type NetworkCaps struct {
 	ProtocolVersion int
 	Passphrase      string           // network passphrase reported by getNetwork
 	Ledger          int64            // latest ledger when the limits were read
-	Limits          map[string]int64 // by metric name, e.g. "CPUInstructions"
+	Limits          map[string]int64 // per-transaction limits by metric name, e.g. "CPUInstructions"
+	LedgerLimits    map[string]int64 // per-ledger limits by the same metric names
 }
 
 // localNetworkPassphrase is the passphrase of a local stellar/quickstart network, as its README
@@ -75,7 +77,7 @@ func FetchNetworkCaps(ctx context.Context, rpcURL string) (NetworkCaps, error) {
 	if err != nil {
 		return NetworkCaps{}, err
 	}
-	limits, ledger, err := parseCapEntries(body)
+	limits, ledgerLimits, ledger, err := parseCapEntriesAll(body)
 	if err != nil {
 		return NetworkCaps{}, err
 	}
@@ -89,7 +91,7 @@ func FetchNetworkCaps(ctx context.Context, rpcURL string) (NetworkCaps, error) {
 		return NetworkCaps{}, err
 	}
 
-	return NetworkCaps{ProtocolVersion: protocol, Passphrase: passphrase, Ledger: ledger, Limits: limits}, nil
+	return NetworkCaps{ProtocolVersion: protocol, Passphrase: passphrase, Ledger: ledger, Limits: limits, LedgerLimits: ledgerLimits}, nil
 }
 
 // limitMetrics is the fixed order metrics are listed in the report and by --show-caps.
@@ -109,6 +111,18 @@ func formatLimits(limits map[string]int64) string {
 // read_entries counts every footprint entry, so its limit is TxMaxFootprintEntries, not
 // TxMaxDiskReadEntries; read_bytes is disk read bytes, so its limit is TxMaxDiskReadBytes.
 func parseCapEntries(body []byte) (map[string]int64, int64, error) {
+	limits, _, ledger, err := parseCapEntriesAll(body)
+	return limits, ledger, err
+}
+
+// parseCapEntriesAll maps a getLedgerEntries response for capSettings to per-transaction limits,
+// per-ledger limits and the latest ledger.
+//
+// Per-ledger fields from the Go SDK's XDR types (github.com/stellar/go-stellar-sdk/xdr, v0.9.0):
+// ConfigSettingContractComputeV0.LedgerMaxInstructions, and in
+// ConfigSettingContractLedgerCostV0: LedgerMaxDiskReadEntries, LedgerMaxDiskReadBytes,
+// LedgerMaxWriteLedgerEntries and LedgerMaxWriteBytes.
+func parseCapEntriesAll(body []byte) (map[string]int64, map[string]int64, int64, error) {
 	var resp struct {
 		Result struct {
 			Entries []struct {
@@ -119,30 +133,37 @@ func parseCapEntries(body []byte) (map[string]int64, int64, error) {
 		Error *rpcError `json:"error,omitempty"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
-		return nil, 0, fmt.Errorf("getLedgerEntries: failed to decode response: %w", err)
+		return nil, nil, 0, fmt.Errorf("getLedgerEntries: failed to decode response: %w", err)
 	}
 	if resp.Error != nil {
-		return nil, 0, fmt.Errorf("getLedgerEntries: %w", resp.Error)
+		return nil, nil, 0, fmt.Errorf("getLedgerEntries: %w", resp.Error)
 	}
 
 	limits := make(map[string]int64)
+	ledgerLimits := make(map[string]int64)
 	for _, e := range resp.Result.Entries {
 		var data xdr.LedgerEntryData
 		if err := xdr.SafeUnmarshalBase64(e.XDR, &data); err != nil {
-			return nil, 0, fmt.Errorf("getLedgerEntries: failed to decode entry XDR: %w", err)
+			return nil, nil, 0, fmt.Errorf("getLedgerEntries: failed to decode entry XDR: %w", err)
 		}
 		cs, ok := data.GetConfigSetting()
 		if !ok {
-			return nil, 0, fmt.Errorf("getLedgerEntries: entry is %s, not a config setting", data.Type)
+			return nil, nil, 0, fmt.Errorf("getLedgerEntries: entry is %s, not a config setting", data.Type)
 		}
 		switch cs.ConfigSettingId {
 		case xdr.ConfigSettingIdConfigSettingContractComputeV0:
-			limits["CPUInstructions"] = int64(cs.MustContractCompute().TxMaxInstructions)
+			c := cs.MustContractCompute()
+			limits["CPUInstructions"] = int64(c.TxMaxInstructions)
+			ledgerLimits["CPUInstructions"] = int64(c.LedgerMaxInstructions)
 		case xdr.ConfigSettingIdConfigSettingContractLedgerCostV0:
 			c := cs.MustContractLedgerCost()
 			limits["ReadBytes"] = int64(c.TxMaxDiskReadBytes)
 			limits["WriteBytes"] = int64(c.TxMaxWriteBytes)
 			limits["WriteEntries"] = int64(c.TxMaxWriteLedgerEntries)
+			ledgerLimits["ReadBytes"] = int64(c.LedgerMaxDiskReadBytes)
+			ledgerLimits["WriteBytes"] = int64(c.LedgerMaxWriteBytes)
+			ledgerLimits["ReadEntries"] = int64(c.LedgerMaxDiskReadEntries)
+			ledgerLimits["WriteEntries"] = int64(c.LedgerMaxWriteLedgerEntries)
 		case xdr.ConfigSettingIdConfigSettingContractLedgerCostExtV0:
 			limits["ReadEntries"] = int64(cs.MustContractLedgerCostExt().TxMaxFootprintEntries)
 		}
@@ -150,10 +171,98 @@ func parseCapEntries(body []byte) (map[string]int64, int64, error) {
 
 	for _, metric := range limitMetrics {
 		if limits[metric] <= 0 {
-			return nil, 0, fmt.Errorf("getLedgerEntries: no limit for %s in the network's config settings", metric)
+			return nil, nil, 0, fmt.Errorf("getLedgerEntries: no limit for %s in the network's config settings", metric)
 		}
 	}
-	return limits, resp.Result.LatestLedger, nil
+	return limits, ledgerLimits, resp.Result.LatestLedger, nil
+}
+
+// ledgerLimitMetrics is the fixed order metrics are listed in the ledger share section.
+var ledgerLimitMetrics = []string{"CPUInstructions", "ReadBytes", "WriteBytes", "ReadEntries", "WriteEntries"}
+
+// ledgerShare is the tightest per-ledger limit for one function: the metric with the largest
+// share of its ledger limit, and how many such calls fit in a ledger holding nothing else.
+type ledgerShare struct {
+	Function  string
+	Metric    string
+	Value     int64
+	Limit     int64
+	Pct       float64
+	Calls     int64
+	Unlimited bool
+}
+
+// computeLedgerShare returns the tightest ledger limit for each function. ok is false when no
+// per-ledger limit was read for any metric.
+func computeLedgerShare(functions []FunctionCost, limits map[string]int64) ([]ledgerShare, bool) {
+	known := false
+	for _, metric := range ledgerLimitMetrics {
+		if limits[metric] > 0 {
+			known = true
+			break
+		}
+	}
+	if !known {
+		return nil, false
+	}
+	shares := make([]ledgerShare, 0, len(functions))
+	for _, fn := range functions {
+		values := map[string]*int64{
+			"CPUInstructions": &fn.CPUInstructions,
+			"ReadBytes":       &fn.ReadBytes,
+			"WriteBytes":      &fn.WriteBytes,
+			"ReadEntries":     fn.ReadEntries,
+			"WriteEntries":    fn.WriteEntries,
+		}
+		share := ledgerShare{Function: fn.Name}
+		best := -1.0
+		for _, metric := range ledgerLimitMetrics {
+			v := values[metric]
+			limit := limits[metric]
+			if v == nil || limit <= 0 {
+				continue
+			}
+			pct := float64(*v) / float64(limit) * 100.0
+			if pct > best {
+				best = pct
+				share.Metric, share.Value, share.Limit, share.Pct = metric, *v, limit, pct
+				share.Unlimited = *v == 0
+				share.Calls = 0
+				if *v > 0 {
+					share.Calls = limit / *v
+				}
+			}
+		}
+		shares = append(shares, share)
+	}
+	return shares, true
+}
+
+// FormatLedgerShare renders the --show-ledger-share section: each function's tightest per-ledger
+// limit and the theoretical maximum number of such calls in one ledger holding nothing else.
+func FormatLedgerShare(functions []FunctionCost, limits map[string]int64) (string, bool) {
+	shares, ok := computeLedgerShare(functions, limits)
+	if !ok {
+		return "", false
+	}
+	var b strings.Builder
+	b.WriteString("\nLedger share (informational; never changes the exit code):\n")
+	b.WriteString("Theoretical maximum number of calls in one ledger, for a ledger holding nothing else:\n\n")
+	b.WriteString("| Function | Tightest limit | Used | Limit | % of ledger | Calls per ledger |\n")
+	b.WriteString("|----------|----------------|------|-------|-------------|------------------|\n")
+	for _, s := range shares {
+		calls := strconv.FormatInt(s.Calls, 10)
+		if s.Unlimited {
+			calls = "unlimited"
+		}
+		function := escapeCell(s.Function)
+		if s.Metric == "" {
+			b.WriteString("| " + function + " | n/a | n/a | n/a | n/a | n/a |\n")
+			continue
+		}
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %.2f%% | %s |\n", function, s.Metric, formatCount(s.Value), formatCount(s.Limit), s.Pct, calls)
+	}
+	return b.String(), true
 }
 
 // parseNetworkInfo reads protocolVersion and passphrase from a getNetwork response.
