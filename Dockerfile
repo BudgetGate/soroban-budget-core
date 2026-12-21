@@ -1,8 +1,11 @@
-FROM alpine:3.21
-RUN apk add --no-cache ca-certificates
-RUN addgroup -g 1000 budget && adduser -u 1000 -G budget -s /bin/sh -D budget
+# The released Linux binary on distroless static: CA certificates, a non-root user and nothing
+# else, not even a shell. The release workflow builds it from dist/ for linux/amd64 and
+# linux/arm64 (see .github/workflows/release.yml); it does not compile anything.
+# The base is pinned by digest (the multi-platform index of static-debian12:nonroot, 2026-12-21).
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 ARG TARGETARCH
-COPY dist/budget-core-linux-${TARGETARCH:-amd64} /usr/local/bin/budget-core
-RUN chmod +x /usr/local/bin/budget-core
-USER 1000:1000
-ENTRYPOINT ["budget-core"]
+COPY --chmod=0755 dist/budget-core-linux-${TARGETARCH} /usr/local/bin/budget-core
+USER 65532:65532
+# Mount your files here; relative paths in the arguments then work as on the host.
+WORKDIR /data
+ENTRYPOINT ["/usr/local/bin/budget-core"]

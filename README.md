@@ -14,7 +14,7 @@
 
 `soroban-budget-core` is the Go CLI at the heart of Budget Gate. It simulates Soroban contract calls with the RPC method `simulateTransaction`, compares the measured resource cost against a baseline snapshot, and prints a Markdown report.
 
-**Documentation:** [budgetgate.github.io/docs](https://budgetgate.github.io/docs/core/) · [Fixture Cookbook](COOKBOOK.md). This README covers building and running core; the docs site explains how the numbers are measured. Dated evidence and architecture details are in [ARCHITECTURE.md](./ARCHITECTURE.md).
+**Documentation:** [budgetgate.github.io/docs](https://budgetgate.github.io/docs/core/). This README covers building and running core; the docs site explains how the numbers are measured. Dated evidence and architecture details are in [ARCHITECTURE.md](./ARCHITECTURE.md).
 
 > **Status:** early-stage. Not audited and not production-ready. Latest release: [v0.2.5](https://github.com/BudgetGate/soroban-budget-core/releases/tag/v0.2.5) (Linux, macOS and Windows; x86-64 and arm64).
 
@@ -45,7 +45,15 @@ The steps install **v0.2.8**, the latest release. Use v0.2.8 or later: v0.2.6 an
 
 Each release has static binaries for Linux, macOS and Windows on x86-64 and arm64, plus one `SHA256SUMS` file covering them: `budget-core-linux-amd64`, `budget-core-linux-arm64`, `budget-core-darwin-amd64`, `budget-core-darwin-arm64`, `budget-core-windows-amd64.exe`, `budget-core-windows-arm64.exe`.
 
-Linux and macOS (pick your `ASSET`):
+Linux and macOS, with the install script, which does the steps below for your system, also verifies the build attestation when the GitHub CLI is installed, and installs nothing if a check fails. Read it before you run it:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/BudgetGate/soroban-budget-core/main/install.sh
+sh install.sh                 # the latest release, into ~/.local/bin
+sh install.sh --help          # --version, --dir, --skip-attestation
+```
+
+Linux and macOS by hand (pick your `ASSET`):
 
 ```bash
 V=v0.2.8; ASSET=budget-core-linux-amd64
@@ -106,6 +114,17 @@ What it reports depends on how the binary was built:
 
 To upgrade, repeat the steps above with the new version in `V` (or `$V`), and check the checksum and attestation again. The new binary replaces the old file; nothing else is stored. To remove core, delete the `budget-core` (or `budget-core.exe`) file. It writes no configuration, cache or other files outside the paths you pass with `--output-json`.
 
+### Use the container image
+
+Releases after v0.2.8 also publish an image for `linux/amd64` and `linux/arm64` at `ghcr.io/budgetgate/soroban-budget-core:<tag>`, tagged with the release's tag only (there is no `latest`). It holds the release's Linux binary on [distroless static](https://github.com/GoogleContainerTools/distroless): CA certificates and a non-root user, no shell. Mount the folder with your files at `/data`, the working folder, and run as your own user so the files core writes belong to you:
+
+```bash
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" ghcr.io/budgetgate/soroban-budget-core:<tag> \
+  --baseline baseline.json --fixture fixture.json --output-json snapshot.json
+```
+
+Each image has a provenance attestation, like the binaries: `gh attestation verify oci://ghcr.io/budgetgate/soroban-budget-core:<tag> -R BudgetGate/soroban-budget-core`.
+
 ### Install with `go install`
 
 ```bash
@@ -124,16 +143,6 @@ Ensure you have [Go](https://golang.org/dl/) 1.26.12 or later installed (`go.mod
 git clone https://github.com/BudgetGate/soroban-budget-core.git
 cd soroban-budget-core
 go build -o budget-core .
-```
-
-### Use the container image
-
-Pre-built multi-architecture container images (`linux/amd64` and `linux/arm64`) are published to GitHub Container Registry with each release (`ghcr.io/budgetgate/soroban-budget-core`). The image runs as a non-root user and contains the statically compiled binary and CA certificates.
-
-To run core using the container image with your local directory mounted (for example, to compare snapshots or run fixtures stored in your repository):
-
-```bash
-docker run --rm -v "$(pwd):/data" ghcr.io/budgetgate/soroban-budget-core:latest --baseline /data/baseline.json --fixture /data/fixture.json --output-json /data/snapshot.json
 ```
 
 ## Quick Example
@@ -164,6 +173,7 @@ echo '{"schema_version":"2.0","functions":[]}' > empty.json
 | `--warn-delta-pct` | `0` | `⚠️ WARNING` when a metric rises by more than this percentage, below `--max-delta-pct`. `0` turns it off. |
 | `--improvement-pct` | `5` | `📉 IMPROVED` when a metric falls by at least this percentage. `0` turns the percentage check off. |
 | `--max-cpu-increase` | `0` | Regression when CPU instructions rise by more than this many. |
+| `--ceiling-cpu`, `--ceiling-read-bytes`, `--ceiling-write-bytes`, `--ceiling-read-entries`, `--ceiling-write-entries` | `0` | Regression when the new value exceeds this absolute ceiling, regardless of baseline (`0` disables). |
 | `--max-read-bytes-increase` | `0` | Same for read bytes. |
 | `--max-write-bytes-increase` | `0` | Same for write bytes. |
 | `--max-read-entries-increase` | `0` | Same for read entries. |
@@ -572,6 +582,8 @@ With `--fixture`, `--show-footprint` adds a section after the report listing eve
 
 ### Statuses and ASCII mode
 
+Functions are matched with the baseline by name. When a function's `fixture_id` differs from the baseline's (both non-empty), core still compares it, but warns on stderr and adds a note under the table: the fixture's author marked it as another call, so a cost change may come from the call and not from the contract. Only editing `fixture_id` in the fixture changes it; a redeployed contract or other arguments do not. Check that the new call is the intended one, then update the baseline. More than five such functions get one summary line. The exit code does not change. See `SCHEMA.md`.
+
 The status column can be `✅ OK`, `❌ REGRESSION`, `⚠️ WARNING` (a rise above the warning limits but still allowed), `📉 IMPROVED` (a fall of at least `--improvement-pct`, or at least a per-metric `--min-*-decrease`), `⚠️ CAP WARNING`, `🆕 NEW`, `🗑️ REMOVED`, or `➖ NOT REPORTED`. Problems combine with ` & ` on the same row, in that order of severity: an improvement never hides a cap warning, and a regression never hides one either.
 
 When a function improves and none got worse, the report suggests a command that saves the new snapshot over the baseline, so the gain is protected. The hint is text only: core never changes a file here. stderr has a closing line with the number of improved functions, and another with the number of warning rows when there are any.
@@ -621,6 +633,14 @@ budget-core history report history.json --since 2026-01-01
 
 `--output-report-json <path>` writes the diff as versioned JSON (`schema_version` `1.0`) for tools that would otherwise parse the Markdown table. It is a separate contract from the snapshot schema; see [Report Schema (Output)](./SCHEMA.md#report-schema-output). It can be used together with `--output-json`.
 
+`--output-report-csv` (`<path>`) writes the diff as CSV (`function,metric,baseline,new,delta,change_pct,cap_pct,status`) using plain status words (`OK`, `REGRESSION`, `WARNING`, `IMPROVED`, `CAP WARNING`, `NEW`, `REMOVED`, `REMOVED (allowed)`, `REMOVED (failing)`, `NOT REPORTED`, `NOT MEASURED`).
+
+`--output-junit` (`<path>`) writes a JUnit XML report (`<testsuites>` / `<testsuite>` / `<testcase>`) where regressions are `<failure>` elements and unreported metrics are `<skipped>`.
+
+`--output-report-html` (`<path>`) writes a self-contained HTML report with inline CSS (light and dark mode) and escaped values.
+
+`--layout` (`full|compact`, default `full`) switches between one row per metric (`full`) and one row per function (`compact`).
+
 ## Reference Tables
 
 ### Flags Reference
@@ -629,12 +649,16 @@ budget-core history report history.json --since 2026-01-01
 |------|---------|--------|
 | `--max-delta-pct` | `10` | Regression when a metric rises by more than this percentage. |
 | `--max-cpu-increase` | `0` | Regression when CPU instructions rise by more than this many. |
+| `--ceiling-cpu`, `--ceiling-read-bytes`, `--ceiling-write-bytes`, `--ceiling-read-entries`, `--ceiling-write-entries` | `0` | Regression when the new value exceeds this absolute ceiling, regardless of baseline (`0` disables). |
 | `--max-read-bytes-increase` | `0` | Same for read bytes. |
 | `--max-write-bytes-increase` | `0` | Same for write bytes. |
 | `--max-read-entries-increase` | `0` | Same for read entries. |
 | `--max-write-entries-increase` | `0` | Same for write entries. |
 | `--cap-warning-pct` | `80` | `⚠️ CAP WARNING` when a metric is above this percentage of the network's per-transaction cap. |
 | `--fail-on-cap-warning` | off | Exit `1` when any metric has a cap warning. Without it, a warning never fails the run. Needs `--cap-warning-pct` above `0`. |
+| `--budget` | none | Path to a per-function absolute budget JSON file (`SCHEMA.md`). |
+| `--format` | `markdown` | Report output format: `markdown` or `text` (aligned terminal table). |
+| `--template` | none | Path to a Go `text/template` file for custom report rendering (use `markdownEscape` for Markdown cells). |
 
 ### Exit Codes Reference
 
@@ -643,6 +667,8 @@ budget-core history report history.json --since 2026-01-01
 | `0` | No regression. Also `-h`. |
 | `1` | At least one metric regressed, a warning with `--fail-on-warning`, a cap warning with `--fail-on-cap-warning`, a function removed with `--fail-on-removed` (unless allowed), or a call failed on the network with `--execute`. |
 | `2` | The run could not compare: bad or missing flags (including both `--new` and `--fixture`, a `--rpc-url` without an `http`/`https` scheme, `--inclusion-fee` outside 100 to 4294967295, `--inclusion-fee` and `--max-total-fee` without `--execute`, or an `--only`/`--skip` pattern that matches nothing, is malformed, or leaves no calls), an RPC response that does not answer the request, unreadable or invalid files, an unsupported `schema_version`, a fixture or `--new` snapshot that repeats a function name, an RPC failure, a call whose simulation would restore archived contract state (its cost would not be the call's own), a `--output-json` or `--output-report-json` file that could not be written, an interrupted run (Ctrl-C), or, with `--execute`, a missing or invalid key, a fixture transaction from another account, the public network, or a call that could not be submitted or was not applied in time. |
+
+Every message behind exit code `2` that a normal run can print, with its cause and fix, is in [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
 stdout carries only the Markdown report, so it can be redirected or posted as-is, except with `--output-json -` where stdout carries the snapshot JSON and the report goes to stderr. Usage, progress and error messages go to stderr; on an error, stdout is empty, except when only writing `--output-json` or `--output-report-json` failed: the report is printed first, then the run exits `2`, and except with `--keep-going`, which reports the calls that worked.
 

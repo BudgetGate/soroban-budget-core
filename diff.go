@@ -18,6 +18,7 @@ type Thresholds struct {
 	MaxIncrease    map[string]int64             // per metric name: regression when it rises by more than this
 	WarnIncrease   map[string]int64             // per metric name: warning when it rises by more than this
 	MinDecrease    map[string]int64             // per metric name: improved when it falls by at least this
+	Ceilings       map[string]int64             // per metric name: regression when the new value exceeds this
 	NetworkCaps    map[string]int64             // per metric name: the network's per-transaction limit; nil when not read
 	Overrides      map[string]FunctionOverrides // per function: values that replace the global ones
 }
@@ -37,8 +38,10 @@ type DiffResult struct {
 	Improved       bool    // a fall of at least the improvement limit
 	BrokenPct      bool    // the percentage limit (MaxDeltaPct) was exceeded
 	BrokenAbsolute bool    // the metric's absolute increase limit (MaxIncrease) was exceeded
+	BrokenCeiling  bool    // the metric's absolute ceiling (Ceilings) was exceeded
 	PctLimit       float64 // the percentage limit in force for this run
 	AbsLimit       int64   // the absolute increase limit in force for this metric (0 = off)
+	CeilingLimit   int64   // the absolute ceiling in force for this metric (0 = off)
 	CapLimit       int64   // the network limit for this metric, when known
 	CapWarning     bool
 	Unavailable    bool // metric missing from the baseline or the new snapshot
@@ -51,6 +54,15 @@ type DiffResult struct {
 	// uses them; the exit code is decided in run.
 	RemovalAllowed bool
 	RemovalFailed  bool
+	// Budget file (#121).
+	HasBudget     bool
+	BudgetCeiling int64
+	BrokenBudget  bool
+	// Rename detection by unique fixture_id (#117).
+	RenamedFrom string
+	RenamedTo   string
+	// On a result with RenamedFrom: the old function's value of this metric (set false when unknown).
+	RenamedBaseline metricVal
 }
 
 func CompareSnapshots(baseline, newSnapshot *Snapshot, thresholds Thresholds) []DiffResult {
@@ -85,7 +97,67 @@ func CompareSnapshots(baseline, newSnapshot *Snapshot, thresholds Thresholds) []
 		}
 	}
 
+	annotateRenames(baseline, newSnapshot, results)
 	return results
+}
+
+// annotateRenames matches removed and added functions that share a non-empty fixture_id
+// occurring once in each snapshot (#117). Informational only.
+func annotateRenames(baseline, newSnapshot *Snapshot, results []DiffResult) {
+	baseByFixture := make(map[string][]FunctionCost)
+	for _, fn := range baseline.Functions {
+		if fn.FixtureID != "" {
+			baseByFixture[fn.FixtureID] = append(baseByFixture[fn.FixtureID], fn)
+		}
+	}
+	newByFixture := make(map[string][]FunctionCost)
+	for _, fn := range newSnapshot.Functions {
+		if fn.FixtureID != "" {
+			newByFixture[fn.FixtureID] = append(newByFixture[fn.FixtureID], fn)
+		}
+	}
+	newNames := make(map[string]bool, len(newSnapshot.Functions))
+	for _, fn := range newSnapshot.Functions {
+		newNames[fn.Name] = true
+	}
+	baseNames := make(map[string]bool, len(baseline.Functions))
+	for _, fn := range baseline.Functions {
+		baseNames[fn.Name] = true
+	}
+
+	oldByName := make(map[string]FunctionCost, len(baseline.Functions))
+	for _, fn := range baseline.Functions {
+		oldByName[fn.Name] = fn
+	}
+	oldToNew := make(map[string]string)
+	newToOld := make(map[string]string)
+	for fid, newList := range newByFixture {
+		baseList := baseByFixture[fid]
+		if len(newList) != 1 || len(baseList) != 1 {
+			continue
+		}
+		oldFn := baseList[0]
+		newFn := newList[0]
+		if oldFn.Name != newFn.Name && !newNames[oldFn.Name] && !baseNames[newFn.Name] {
+			oldToNew[oldFn.Name] = newFn.Name
+			newToOld[newFn.Name] = oldFn.Name
+		}
+	}
+	if len(oldToNew) == 0 {
+		return
+	}
+	for i := range results {
+		if results[i].Removed {
+			if to, ok := oldToNew[results[i].FunctionName]; ok {
+				results[i].RenamedTo = to
+			}
+		} else if results[i].Added {
+			if from, ok := newToOld[results[i].FunctionName]; ok {
+				results[i].RenamedFrom = from
+				results[i].RenamedBaseline = metricOf(oldByName[from], results[i].Metric)
+			}
+		}
+	}
 }
 
 // addedFunction reports a function that has no baseline: its values and cap usage, never a
@@ -110,12 +182,17 @@ func addedFunction(fn FunctionCost, thresholds Thresholds) []DiffResult {
 			continue
 		}
 		capPct, hasCap, capWarning := capUsage(v.metric, *v.value, effective)
+		ceilingLimit := effective.Ceilings[v.metric]
+		brokenCeiling := ceilingLimit > 0 && *v.value > ceilingLimit
 		results = append(results, DiffResult{
 			FunctionName:   fn.Name,
 			Metric:         v.metric,
 			NewValue:       *v.value,
 			AbsoluteCapPct: capPct,
 			HasCap:         hasCap,
+			Regression:     brokenCeiling,
+			BrokenCeiling:  brokenCeiling,
+			CeilingLimit:   ceilingLimit,
 			CapLimit:       thresholds.NetworkCaps[v.metric],
 			CapWarning:     capWarning,
 			Added:          true,
@@ -150,7 +227,9 @@ func compareMetric(funcName, metric string, baseVal, newVal int64, thresholds Th
 	brokenPct := effective.MaxDeltaPct > 0 && deltaPct > effective.MaxDeltaPct
 	absLimit := effective.MaxIncrease[metric]
 	brokenAbsolute := absLimit > 0 && delta > absLimit
-	regression := brokenPct || brokenAbsolute
+	ceilingLimit := effective.Ceilings[metric]
+	brokenCeiling := ceilingLimit > 0 && newVal > ceilingLimit
+	regression := brokenPct || brokenAbsolute || brokenCeiling
 
 	warning := false
 	if !regression && delta > 0 {
@@ -189,8 +268,10 @@ func compareMetric(funcName, metric string, baseVal, newVal int64, thresholds Th
 		Improved:       improved,
 		BrokenPct:      brokenPct,
 		BrokenAbsolute: brokenAbsolute,
+		BrokenCeiling:  brokenCeiling,
 		PctLimit:       effective.MaxDeltaPct,
 		AbsLimit:       absLimit,
+		CeilingLimit:   ceilingLimit,
 		CapLimit:       thresholds.NetworkCaps[metric],
 		CapWarning:     capWarning,
 		Override:       overridden,
@@ -292,6 +373,15 @@ var metricLimitFlag = map[string]string{
 	"WriteEntries":    "--max-write-entries-increase",
 }
 
+// metricCeilingFlag maps each metric to the flag that sets its absolute ceiling.
+var metricCeilingFlag = map[string]string{
+	"CPUInstructions": "--ceiling-cpu",
+	"ReadBytes":       "--ceiling-read-bytes",
+	"WriteBytes":      "--ceiling-write-bytes",
+	"ReadEntries":     "--ceiling-read-entries",
+	"WriteEntries":    "--ceiling-write-entries",
+}
+
 // formatCount renders an integer with thousands separators, for example 157432 as 157,432.
 func formatCount(n int64) string {
 	sign := ""
@@ -323,6 +413,13 @@ func regressionReasons(res DiffResult) []string {
 	if res.BrokenAbsolute {
 		flag := metricLimitFlag[res.Metric]
 		reasons = append(reasons, fmt.Sprintf("+%s > %s (%s)", formatCount(res.Delta), formatCount(res.AbsLimit), flag))
+	}
+	if res.BrokenBudget {
+		reasons = append(reasons, fmt.Sprintf("%s > %s (--budget)", formatCount(res.NewValue), formatCount(res.BudgetCeiling)))
+	}
+	if res.BrokenCeiling {
+		flag := metricCeilingFlag[res.Metric]
+		reasons = append(reasons, fmt.Sprintf("%s > %s (%s)", formatCount(res.NewValue), formatCount(res.CeilingLimit), flag))
 	}
 	return reasons
 }
@@ -371,6 +468,11 @@ func FormatLimits(thresholds Thresholds, failOnCapWarning bool) string {
 			fmt.Fprintf(&b, ", %s %s", metricLimitFlag[metric], formatCount(limit))
 		} else {
 			fmt.Fprintf(&b, ", %s off", metricLimitFlag[metric])
+		}
+	}
+	for _, metric := range []string{"CPUInstructions", "ReadBytes", "WriteBytes", "ReadEntries", "WriteEntries"} {
+		if limit := thresholds.Ceilings[metric]; limit > 0 {
+			fmt.Fprintf(&b, ", %s %s", metricCeilingFlag[metric], formatCount(limit))
 		}
 	}
 	if thresholds.CapWarningPct > 0 {
@@ -463,17 +565,27 @@ func diffStatusParts(res DiffResult) []statusPart {
 	case res.Unavailable:
 		return []statusPart{statusNotReported}
 	case res.Added:
-		if res.CapWarning {
-			return []statusPart{statusNew, statusCapWarning}
+		var parts []statusPart
+		if res.Regression {
+			parts = append(parts, statusNew, statusRegression)
+		} else {
+			parts = append(parts, statusNew)
 		}
-		return []statusPart{statusNew}
+		if res.CapWarning {
+			parts = append(parts, statusCapWarning)
+		}
+		return parts
 	}
 	return rowStatus(res)
 }
 
 // diffStatus returns the Status cell of a result.
 func diffStatus(res DiffResult, ascii bool) string {
-	return joinStatus(ascii, diffStatusParts(res)...)
+	s := joinStatus(ascii, diffStatusParts(res)...)
+	if res.BrokenBudget {
+		s += fmt.Sprintf(" (over budget: %s)", formatCount(res.BudgetCeiling))
+	}
+	return s
 }
 
 // unchanged reports whether a row needs no attention: it is folded away in the report.
@@ -714,6 +826,118 @@ func FormatDiffs(results []DiffResult) string {
 	return formatDiffs(results, false, false)
 }
 
+// formatCompactDiffs renders one row per function in first-seen order with each metric's new value
+// and change, plus the worst status across all metrics of that function.
+func formatCompactDiffs(results []DiffResult, ascii bool) string {
+	var order []string
+	byFunc := make(map[string][]DiffResult)
+	for _, res := range results {
+		if _, seen := byFunc[res.FunctionName]; !seen {
+			order = append(order, res.FunctionName)
+		}
+		byFunc[res.FunctionName] = append(byFunc[res.FunctionName], res)
+	}
+
+	header := []string{"Function", "CPU", "Read Bytes", "Write Bytes", "Read Entries", "Write Entries", "Status"}
+	const separator = "|----------|-----|------------|-------------|--------------|---------------|--------|\n"
+	metrics := []string{"CPUInstructions", "ReadBytes", "WriteBytes", "ReadEntries", "WriteEntries"}
+	dash := statusDash.render(ascii)
+
+	rows := make([][]string, 0, len(order))
+	for _, fn := range order {
+		group := byFunc[fn]
+		fnCell := "`" + tableCell(fn, ascii) + "`"
+
+		if len(group) == 1 && (group[0].Removed || group[0].Failed) {
+			rows = append(rows, []string{fnCell, dash, dash, dash, dash, dash, diffStatus(group[0], ascii)})
+			continue
+		}
+
+		byMetric := make(map[string]DiffResult, len(group))
+		for _, r := range group {
+			byMetric[r.Metric] = r
+		}
+
+		cells := make([]string, len(metrics))
+		for i, m := range metrics {
+			r, ok := byMetric[m]
+			if !ok || r.Unavailable {
+				cells[i] = dash
+				continue
+			}
+			val := formatCount(r.NewValue)
+			switch {
+			case r.Added:
+				cells[i] = val
+			case r.RiseFromZero:
+				cells[i] = val + " (from 0)"
+			default:
+				cells[i] = fmt.Sprintf("%s (%+.1f%%)", val, r.DeltaPct)
+			}
+		}
+
+		status := compactGroupStatus(group, ascii)
+		rows = append(rows, []string{fnCell, cells[0], cells[1], cells[2], cells[3], cells[4], status})
+	}
+
+	var b strings.Builder
+	renderTable(&b, header, rows, separator, ascii)
+	return b.String()
+}
+
+func compactGroupStatus(group []DiffResult, ascii bool) string {
+	var hasReg, hasWarn, hasCapWarn, hasAdded, hasImproved, hasAvailable, hasOverride bool
+	for _, r := range group {
+		if r.Override {
+			hasOverride = true
+		}
+		if r.Unavailable {
+			continue
+		}
+		hasAvailable = true
+		if r.Regression {
+			hasReg = true
+		}
+		if r.Warning {
+			hasWarn = true
+		}
+		if r.CapWarning {
+			hasCapWarn = true
+		}
+		if r.Added {
+			hasAdded = true
+		}
+		if r.Improved {
+			hasImproved = true
+		}
+	}
+
+	var parts []statusPart
+	switch {
+	case hasReg:
+		parts = append(parts, statusRegression)
+	case hasWarn:
+		parts = append(parts, statusWarning)
+	case hasAdded:
+		parts = append(parts, statusNew)
+	case hasImproved:
+		parts = append(parts, statusImproved)
+	case !hasAvailable:
+		parts = append(parts, statusNotReported)
+	}
+	if hasCapWarn {
+		parts = append(parts, statusCapWarning)
+	}
+	if len(parts) == 0 {
+		parts = append(parts, statusOK)
+	}
+	s := joinStatus(ascii, parts...)
+	if hasOverride {
+		s += " " + overrideMark.render(ascii)
+	}
+	return s
+}
+
 // FormatDiffsFull renders the same summary and values as FormatDiffs, with every row in one
 // table, for places that do not render <details>.
 func FormatDiffsFull(results []DiffResult) string {
@@ -763,5 +987,130 @@ func formatDiffs(results []DiffResult, full, ascii bool) string {
 	if slices.ContainsFunc(results, func(r DiffResult) bool { return r.Override }) {
 		fmt.Fprintf(&markdown, "\n%s Judged with per-function thresholds from --thresholds.\n", overrideMark.render(ascii))
 	}
+	writeRenameNotes(&markdown, results, ascii)
 	return markdown.String()
+}
+
+// writeRenameNotes lists each likely rename with the old and new value of every metric side
+// by side, since the table shows the two names as one removed and one new function.
+func writeRenameNotes(b *strings.Builder, results []DiffResult, ascii bool) {
+	var order []string
+	values := make(map[string][]string)
+	from := make(map[string]string)
+	for _, r := range results {
+		if r.RenamedFrom == "" {
+			continue
+		}
+		if _, ok := from[r.FunctionName]; !ok {
+			order = append(order, r.FunctionName)
+			from[r.FunctionName] = r.RenamedFrom
+		}
+		old, now := "not reported", "not reported"
+		if r.RenamedBaseline.set {
+			old = formatCount(r.RenamedBaseline.v)
+		}
+		if !r.Unavailable {
+			now = formatCount(r.NewValue)
+		}
+		values[r.FunctionName] = append(values[r.FunctionName], fmt.Sprintf("%s %s -> %s", r.Metric, old, now))
+	}
+	if len(order) == 0 {
+		return
+	}
+	b.WriteString("\n### Possible renames (matched by fixture_id)\n\n")
+	b.WriteString("Not compared: the exit code treats them as one removed and one new function.\n\n")
+	for _, name := range order {
+		fmt.Fprintf(b, "- `%s` -> `%s`: %s\n", tableCell(from[name], ascii), tableCell(name, ascii), strings.Join(values[name], ", "))
+	}
+}
+
+// displayWidth returns terminal display width, accounting for wide/emoji runes.
+func displayWidth(s string) int {
+	w := 0
+	for _, r := range s {
+		if r == '\ufe0f' || r == '\ufe0e' {
+			continue
+		}
+		if (r >= 0x1100 && r <= 0x115f) ||
+			(r >= 0x2e80 && r <= 0xa4cf) ||
+			(r >= 0xac00 && r <= 0xd7a3) ||
+			(r >= 0xf900 && r <= 0xfaff) ||
+			(r >= 0xfe10 && r <= 0xfe6f) ||
+			(r >= 0xff00 && r <= 0xff60) ||
+			(r >= 0x1f300 && r <= 0x1faff) ||
+			r == '⚠' || r == '✅' || r == '❌' || r == '➖' {
+			w += 2
+		} else {
+			w += 1
+		}
+	}
+	return w
+}
+
+// FormatTextDiffs renders an aligned plain-text terminal table with grouped numbers (#107).
+func FormatTextDiffs(results []DiffResult) string {
+	headers := []string{"Function", "Metric", "Baseline", "New", "Delta", "% Change", "% of Cap", "Status"}
+	rightAlign := []bool{false, false, true, true, true, true, true, false}
+	rows := make([][]string, 0, len(results))
+	for _, res := range results {
+		name := res.FunctionName
+		if res.Override {
+			name += "†"
+		}
+		status := diffStatus(res, false)
+		switch {
+		case res.Removed, res.Failed:
+			rows = append(rows, []string{name, "—", "n/a", "n/a", "n/a", "n/a", "n/a", status})
+		case res.Unavailable:
+			rows = append(rows, []string{name, res.Metric, "n/a", "n/a", "n/a", "n/a", "n/a", status})
+		case res.Added:
+			rows = append(rows, []string{name, res.Metric, "n/a", formatCount(res.NewValue), "n/a", "n/a", formatCapPct(res), status})
+		default:
+			rows = append(rows, []string{
+				name, res.Metric, formatCount(res.BaselineValue), formatCount(res.NewValue),
+				formatCount(res.Delta), formatChangePct(res), formatCapPct(res), status,
+			})
+		}
+	}
+
+	widths := make([]int, len(headers))
+	for i, h := range headers {
+		widths[i] = displayWidth(h)
+	}
+	for _, row := range rows {
+		for i, cell := range row {
+			if w := displayWidth(cell); w > widths[i] {
+				widths[i] = w
+			}
+		}
+	}
+
+	var b strings.Builder
+	b.WriteString(summarizeDiffs(results, false))
+	b.WriteString("\n\n")
+	writeLine := func(cells []string) {
+		for i, cell := range cells {
+			if i > 0 {
+				b.WriteString("  ")
+			}
+			pad := widths[i] - displayWidth(cell)
+			if rightAlign[i] {
+				b.WriteString(strings.Repeat(" ", pad) + cell)
+			} else {
+				b.WriteString(cell + strings.Repeat(" ", pad))
+			}
+		}
+		b.WriteString("\n")
+	}
+	writeLine(headers)
+	seps := make([]string, len(headers))
+	for i, w := range widths {
+		seps[i] = strings.Repeat("-", w)
+	}
+	writeLine(seps)
+	for _, row := range rows {
+		writeLine(row)
+	}
+	writeRenameNotes(&b, results, false)
+	return b.String()
 }

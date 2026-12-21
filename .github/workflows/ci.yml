@@ -97,3 +97,26 @@ jobs:
 
     - name: Test
       run: go test -v ./...
+
+  # Every shell script in the repository, with a pinned ShellCheck release whose download is
+  # checked against its SHA-256. To update: download the new tarball, hash it, change both values.
+  shell-scripts:
+    runs-on: ubuntu-latest
+    env:
+      SHELLCHECK_VERSION: v0.12.0
+      SHELLCHECK_SHA256: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Install ShellCheck
+      run: |
+        tarball="shellcheck-$SHELLCHECK_VERSION.linux.x86_64.tar.xz"
+        curl -fsSLO "https://github.com/koalaman/shellcheck/releases/download/$SHELLCHECK_VERSION/$tarball"
+        echo "$SHELLCHECK_SHA256  $tarball" | sha256sum -c -
+        tar -xJf "$tarball"
+        echo "$PWD/shellcheck-$SHELLCHECK_VERSION" >> "$GITHUB_PATH"
+
+    - name: ShellCheck
+      run: |
+        shellcheck --version
+        git ls-files -z '*.sh' | xargs -0 shellcheck
