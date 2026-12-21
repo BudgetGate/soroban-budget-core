@@ -49,7 +49,7 @@ Cap warnings:
 - new \| \[x\] &lt;y&gt; \`z\` &amp; ReadEntries: 6 of 400 (1.50%), 394 left before the network limit (--cap-warning-pct 0.01%)
 - new \| \[x\] &lt;y&gt; \`z\` &amp; WriteEntries: 4 of 200 (2.00%), 196 left before the network limit (--cap-warning-pct 0.01%)
 
-% of Cap uses the network's per-transaction limits at protocol 29, ledger 5406471.
+% of Cap uses the network's per-transaction limits at protocol 29, ledger 6372492.
 Limits: CPUInstructions 400000000, ReadBytes 200000, WriteBytes 132096, ReadEntries 400, WriteEntries 200.
 
 Limits in force: --max-delta-pct 10%, --max-cpu-increase off, --max-read-bytes-increase off, --max-write-bytes-increase 100, --max-read-entries-increase off, --max-write-entries-increase off, --cap-warning-pct 0.01%, --fail-on-cap-warning off.

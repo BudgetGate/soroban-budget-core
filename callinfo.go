@@ -24,6 +24,11 @@ type measuredCall struct {
 	Sim  *SimulateTransactionResponse
 	// Footprint is the ledger keys the call touches, for the TTL check.
 	Footprint Footprint
+	// TxSize is the signed-envelope size the network checks, when TxSizeKnown; EventsSize is the
+	// combined size of successful contract events and the return value (#126, #127).
+	TxSize      int64
+	TxSizeKnown bool
+	EventsSize  int64
 }
 
 // stateChange is one ledger entry a simulated call would change. Before is null for a created

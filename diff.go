@@ -16,6 +16,7 @@ type Thresholds struct {
 	ImprovementPct float64                      // improved when a metric falls by at least this percentage
 	CapWarningPct  float64                      // warning when a metric exceeds this percentage of its cap
 	MaxIncrease    map[string]int64             // per metric name: regression when it rises by more than this
+	MinIncrease    map[string]int64             // per metric name: percentage rise at or below this is not a regression
 	WarnIncrease   map[string]int64             // per metric name: warning when it rises by more than this
 	MinDecrease    map[string]int64             // per metric name: improved when it falls by at least this
 	Ceilings       map[string]int64             // per metric name: regression when the new value exceeds this
@@ -39,7 +40,9 @@ type DiffResult struct {
 	BrokenPct      bool    // the percentage limit (MaxDeltaPct) was exceeded
 	BrokenAbsolute bool    // the metric's absolute increase limit (MaxIncrease) was exceeded
 	BrokenCeiling  bool    // the metric's absolute ceiling (Ceilings) was exceeded
+	PctExcused     bool    // the rise was above MaxDeltaPct but at or below the metric's floor (MinIncrease)
 	PctLimit       float64 // the percentage limit in force for this run
+	FloorLimit     int64   // the noise floor in force for this metric (0 = off)
 	AbsLimit       int64   // the absolute increase limit in force for this metric (0 = off)
 	CeilingLimit   int64   // the absolute ceiling in force for this metric (0 = off)
 	CapLimit       int64   // the network limit for this metric, when known
@@ -225,6 +228,13 @@ func compareMetric(funcName, metric string, baseVal, newVal int64, thresholds Th
 	}
 
 	brokenPct := effective.MaxDeltaPct > 0 && deltaPct > effective.MaxDeltaPct
+	floorLimit := effective.MinIncrease[metric]
+	excused := false
+	if brokenPct && floorLimit > 0 && delta <= floorLimit {
+		// A rise at or below the floor is too small to judge by percentage. The absolute limit
+		// still applies below.
+		brokenPct, excused = false, true
+	}
 	absLimit := effective.MaxIncrease[metric]
 	brokenAbsolute := absLimit > 0 && delta > absLimit
 	ceilingLimit := effective.Ceilings[metric]
@@ -269,7 +279,9 @@ func compareMetric(funcName, metric string, baseVal, newVal int64, thresholds Th
 		BrokenPct:      brokenPct,
 		BrokenAbsolute: brokenAbsolute,
 		BrokenCeiling:  brokenCeiling,
+		PctExcused:     excused,
 		PctLimit:       effective.MaxDeltaPct,
+		FloorLimit:     floorLimit,
 		AbsLimit:       absLimit,
 		CeilingLimit:   ceilingLimit,
 		CapLimit:       thresholds.NetworkCaps[metric],
@@ -373,6 +385,15 @@ var metricLimitFlag = map[string]string{
 	"WriteEntries":    "--max-write-entries-increase",
 }
 
+// metricFloorFlag maps each metric to the flag that sets its percentage noise floor.
+var metricFloorFlag = map[string]string{
+	"CPUInstructions": "--min-cpu-increase",
+	"ReadBytes":       "--min-read-bytes-increase",
+	"WriteBytes":      "--min-write-bytes-increase",
+	"ReadEntries":     "--min-read-entries-increase",
+	"WriteEntries":    "--min-write-entries-increase",
+}
+
 // metricCeilingFlag maps each metric to the flag that sets its absolute ceiling.
 var metricCeilingFlag = map[string]string{
 	"CPUInstructions": "--ceiling-cpu",
@@ -425,15 +446,24 @@ func regressionReasons(res DiffResult) []string {
 }
 
 // FormatReasons renders the lines under the table that explain every regression and every cap
-// warning, naming the limit that was broken or is close. It returns "" when there is nothing to say.
+// warning, naming the limit that was broken or is close. Rows whose percentage rise was excused by
+// a noise floor are listed too, so nobody thinks the check was skipped. It returns "" when there
+// is nothing to say.
 func FormatReasons(results []DiffResult, thresholds Thresholds) string {
-	var regressions, warnings strings.Builder
+	var regressions, excused, warnings strings.Builder
 	for _, res := range results {
 		reasons := regressionReasons(res)
 		if len(reasons) == 0 {
 			continue
 		}
 		fmt.Fprintf(&regressions, "- %s %s: %s\n", escapeCell(res.FunctionName), res.Metric, strings.Join(reasons, "; "))
+	}
+	for _, res := range results {
+		if !res.PctExcused {
+			continue
+		}
+		fmt.Fprintf(&excused, "- %s %s: +%s is at or below the floor %s (%s); the percentage limit was not applied\n",
+			escapeCell(res.FunctionName), res.Metric, formatCount(res.Delta), formatCount(res.FloorLimit), metricFloorFlag[res.Metric])
 	}
 	for _, res := range results {
 		if !res.CapWarning {
@@ -452,6 +482,10 @@ func FormatReasons(results []DiffResult, thresholds Thresholds) string {
 		b.WriteString("\nRegression reasons:\n")
 		b.WriteString(regressions.String())
 	}
+	if excused.Len() > 0 {
+		b.WriteString("\nSmall rises excused by floors:\n")
+		b.WriteString(excused.String())
+	}
 	if warnings.Len() > 0 {
 		b.WriteString("\nCap warnings:\n")
 		b.WriteString(warnings.String())
@@ -468,6 +502,9 @@ func FormatLimits(thresholds Thresholds, failOnCapWarning bool) string {
 			fmt.Fprintf(&b, ", %s %s", metricLimitFlag[metric], formatCount(limit))
 		} else {
 			fmt.Fprintf(&b, ", %s off", metricLimitFlag[metric])
+		}
+		if floor := thresholds.MinIncrease[metric]; floor > 0 {
+			fmt.Fprintf(&b, ", %s %s", metricFloorFlag[metric], formatCount(floor))
 		}
 	}
 	for _, metric := range []string{"CPUInstructions", "ReadBytes", "WriteBytes", "ReadEntries", "WriteEntries"} {
@@ -501,6 +538,7 @@ func (p statusPart) render(ascii bool) string {
 
 var (
 	statusOK             = statusPart{"✅ OK", "OK"}
+	statusExcused        = statusPart{"✅ OK (within floor)", "OK (within floor)"}
 	statusRegression     = statusPart{"❌ REGRESSION", "REGRESSION"}
 	statusWarning        = statusPart{"⚠️ WARNING", "WARNING"}
 	statusImproved       = statusPart{"📉 IMPROVED", "IMPROVED"}
@@ -539,6 +577,8 @@ func rowStatus(res DiffResult) []statusPart {
 		parts = append(parts, statusWarning)
 	case res.Improved:
 		parts = append(parts, statusImproved)
+	case res.PctExcused:
+		parts = append(parts, statusExcused)
 	}
 	if res.CapWarning {
 		parts = append(parts, statusCapWarning)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/stellar/go-stellar-sdk/network"
@@ -48,11 +49,20 @@ func normalizeNetworkName(name string) string {
 	return name
 }
 
+// Metrics for the two limits that are not snapshot cost metrics: the transaction size (#126) and
+// the combined size of contract events and the return value (#127).
+const (
+	metricTxSize     = "TxSizeBytes"
+	metricEventsSize = "EventsSizeBytes"
+)
+
 // capSettings are the config settings that hold the per-transaction limits core compares against.
 func capSettings() []xdr.ConfigSettingId {
 	return []xdr.ConfigSettingId{
 		xdr.ConfigSettingIdConfigSettingContractComputeV0,
 		xdr.ConfigSettingIdConfigSettingContractLedgerCostV0,
+		xdr.ConfigSettingIdConfigSettingContractEventsV0,
+		xdr.ConfigSettingIdConfigSettingContractBandwidthV0,
 		xdr.ConfigSettingIdConfigSettingContractLedgerCostExtV0,
 	}
 }
@@ -143,12 +153,16 @@ func parseCapEntries(body []byte) (map[string]int64, int64, error) {
 			limits["ReadBytes"] = int64(c.TxMaxDiskReadBytes)
 			limits["WriteBytes"] = int64(c.TxMaxWriteBytes)
 			limits["WriteEntries"] = int64(c.TxMaxWriteLedgerEntries)
+		case xdr.ConfigSettingIdConfigSettingContractEventsV0:
+			limits[metricEventsSize] = int64(cs.MustContractEvents().TxMaxContractEventsSizeBytes)
+		case xdr.ConfigSettingIdConfigSettingContractBandwidthV0:
+			limits[metricTxSize] = int64(cs.MustContractBandwidth().TxMaxSizeBytes)
 		case xdr.ConfigSettingIdConfigSettingContractLedgerCostExtV0:
 			limits["ReadEntries"] = int64(cs.MustContractLedgerCostExt().TxMaxFootprintEntries)
 		}
 	}
 
-	for _, metric := range limitMetrics {
+	for _, metric := range append(slices.Clone(limitMetrics), metricTxSize, metricEventsSize) {
 		if limits[metric] <= 0 {
 			return nil, 0, fmt.Errorf("getLedgerEntries: no limit for %s in the network's config settings", metric)
 		}

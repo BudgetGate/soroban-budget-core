@@ -366,7 +366,7 @@ func ttlRunRPC(t *testing.T, actual, latest, liveUntil int64) *httptest.Server {
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		switch req.Method {
 		case "getLedgerEntries":
-			if len(req.Params.Keys) == 3 {
+			if len(req.Params.Keys) == 5 {
 				w.Write(capturedFile(t, "getledgerentries_config.json"))
 				return
 			}
@@ -448,7 +448,7 @@ func TestRun_TTLWarning(t *testing.T) {
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 			switch req.Method {
 			case "getLedgerEntries":
-				if len(req.Params.Keys) == 3 {
+				if len(req.Params.Keys) == 5 {
 					w.Write(capturedFile(t, "getledgerentries_config.json"))
 					return
 				}
