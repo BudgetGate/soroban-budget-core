@@ -496,8 +496,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	outputJSON, outputReportJSON, expectNetwork, thresholdsPath := o.outputJSON, o.outputReportJSON, o.expectNetwork, o.thresholds
 	capWarningPct, staleBaselinePct := o.capWarningPct, o.staleBaselinePct
 	failOnCapWarning, failOnWarning, failOnStaleBaseline, showVersion, execute, showCaps := o.failOnCapWarning, o.failOnWarning, o.failOnStaleBaseline, o.showVersion, o.execute, o.showCaps
-	failOnRemoved, fullTable := o.failOnRemoved, o.fullTable
-	showFootprint := o.showFootprint
+	failOnRemoved := o.failOnRemoved
 	// --ascii wins over BUDGET_GATE_ASCII; the flag is checked with Visit so an explicit
 	// --ascii=false turns the environment setting off.
 	asciiFlagSet := false
@@ -517,7 +516,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	inclusionFee, maxTotalFee, verbose, executeOnly := o.inclusionFee, o.maxTotalFee, o.verbose, *o.executeOnly
 	rpcRPS := *o.rpcRPS
 	fallbackRPCs := append([]string(nil), (*o.fallbackRPCURLs)...)
-	rpcTimeout, rpcRetries, sortOrder, top := *o.rpcTimeout, *o.rpcRetries, *o.sortOrder, *o.top
+	rpcTimeout, rpcRetries := *o.rpcTimeout, *o.rpcRetries
 	allowRemoved := *o.allowRemoved
 	userAgentSuffix := *o.userAgentSuffix
 	only, skip := *o.only, *o.skip
@@ -918,6 +917,125 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		}
 	}
 
+	rep := printReport(reportInput{
+		o: o, ascii: ascii, baseline: baseline, newSnapshot: newSnapshot, reference: reference,
+		results: results, refResults: refResults, thresholds: thresholds, caps: caps, server: server,
+		calls: calls, fixtures: fixtures, totalFixtures: totalFixtures, fixtureFiles: fixtureFiles,
+		executor: executor, execResults: execResults, header: header, networkNote: networkNote, refNote: refNote,
+		reportNotes: reportNotes, reportOut: reportOut, stdout: stdout, stderr: stderr,
+	})
+	if rep.code != exitOK {
+		return rep.code
+	}
+	ordered, staleFuncs, warnCount, execFailed := rep.ordered, rep.staleFuncs, rep.warnCount, rep.execFailed
+
+	// Before anything is written: a partial snapshot must never become a baseline.
+	if len(failures) > 0 {
+		writeFailureSummary(stderr, failures, len(failures)+len(calls), 0)
+		noteSnapshotSkipped(stderr, *outputJSON)
+		return exitError
+	}
+
+	// A snapshot that was asked for but not written fails the run, even after a regression: a
+	// caller that saves it as the next baseline must not continue with a missing or stale file.
+	// The report above still shows any regression.
+	if *outputJSON != "" {
+		if outputToStdout {
+			data, err := json.MarshalIndent(newSnapshot, "", "  ")
+			if err == nil {
+				_, err = stdout.Write(append(data, '\n'))
+			}
+			if err != nil {
+				fmt.Fprintf(stderr, "Error writing --output-json to standard output: %v\n", err)
+				return exitError
+			}
+		} else if err := writeSnapshot(*outputJSON, newSnapshot); err != nil {
+			fmt.Fprintf(stderr, "Error writing --output-json: %v\n", err)
+			return exitError
+		}
+	}
+	if *outputReportJSON != "" {
+		report := buildReport(newSnapshot, caps, results, time.Now().UTC())
+		if err := writeReportJSON(*outputReportJSON, report); err != nil {
+			fmt.Fprintf(stderr, "Error writing --output-report-json %s: %v\n", *outputReportJSON, err)
+			return exitError
+		}
+	}
+	if *o.outputReportCSV != "" {
+		if err := writeReportCSV(*o.outputReportCSV, ordered); err != nil {
+			fmt.Fprintf(stderr, "Error writing --output-report-csv %s: %v\n", *o.outputReportCSV, err)
+			return exitError
+		}
+	}
+	if *o.outputJUnit != "" {
+		if err := writeReportJUnit(*o.outputJUnit, ordered); err != nil {
+			fmt.Fprintf(stderr, "Error writing --output-junit %s: %v\n", *o.outputJUnit, err)
+			return exitError
+		}
+	}
+	if *o.outputReportHTML != "" {
+		capsFooter := ""
+		if caps.Limits != nil {
+			capsFooter = fmt.Sprintf("%% of Cap uses the network's per-transaction limits at protocol %d, ledger %d.", caps.ProtocolVersion, caps.Ledger)
+		}
+		if err := writeReportHTML(*o.outputReportHTML, newSnapshot, ordered, thresholds, *failOnCapWarning, capsFooter); err != nil {
+			fmt.Fprintf(stderr, "Error writing --output-report-html %s: %v\n", *o.outputReportHTML, err)
+			return exitError
+		}
+	}
+
+	return exitDecision(stderr, verdict{
+		execFailed: execFailed, execResults: execResults, results: results, refResults: refResults,
+		staleFuncs: staleFuncs, warnCount: warnCount,
+		failOnCapWarning: *failOnCapWarning, failOnStaleBaseline: *failOnStaleBaseline, failOnWarning: *failOnWarning,
+		capWarningPct: thresholds.CapWarningPct, staleBaselinePct: *staleBaselinePct, maxReferenceDeltaPct: *o.maxReferenceDeltaPct,
+	})
+}
+
+// reportInput is everything the report shows.
+type reportInput struct {
+	o                                *options
+	ascii                            bool
+	baseline, newSnapshot, reference *Snapshot
+	results, refResults              []DiffResult
+	thresholds                       Thresholds
+	caps                             NetworkCaps
+	server                           *runServer
+	calls                            []measuredCall
+	fixtures                         []FixtureEntry
+	totalFixtures                    int
+	fixtureFiles                     []string
+	executor                         *Executor
+	execResults                      []ExecResult
+	header, networkNote, refNote     string
+	reportNotes                      []string
+	reportOut, stdout, stderr        io.Writer
+}
+
+// reportSummary is what the exit decision needs from the report. code is exitOK unless the
+// report could not be written.
+type reportSummary struct {
+	ordered    []DiffResult
+	staleFuncs []string
+	warnCount  int
+	execFailed bool
+	code       int
+}
+
+// printReport writes the report: the table in the chosen format, the notes, reasons and limits,
+// and the optional sections, with the improvement and warning counts on stderr. It decides
+// nothing about the exit code beyond a template that cannot be rendered.
+func printReport(in reportInput) reportSummary {
+	o, ascii, baseline, newSnapshot, reference := in.o, in.ascii, in.baseline, in.newSnapshot, in.reference
+	results, refResults, thresholds, caps, server := in.results, in.refResults, in.thresholds, in.caps, in.server
+	calls, fixtures, totalFixtures, fixtureFiles := in.calls, in.fixtures, in.totalFixtures, in.fixtureFiles
+	executor, execResults, header, networkNote, refNote, reportNotes := in.executor, in.execResults, in.header, in.networkNote, in.refNote, in.reportNotes
+	reportOut, stdout, stderr := in.reportOut, in.stdout, in.stderr
+	baselinePath, newPath, fullTable, showFootprint := in.o.baseline, in.o.newPath, in.o.fullTable, in.o.showFootprint
+	failOnCapWarning, staleBaselinePct := in.o.failOnCapWarning, in.o.staleBaselinePct
+	sortOrder, top := *in.o.sortOrder, *in.o.top
+	hasFilter := len(*in.o.only) > 0 || len(*in.o.skip) > 0
+
 	// --sort and --top change what the report shows; the exit code still uses every result.
 	ordered := sortResults(results, sortOrder)
 	shown, total, omitted := limitResults(ordered, top)
@@ -926,7 +1044,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		rendered, err := renderReportTemplate(*o.templatePath, tmplReport)
 		if err != nil {
 			fmt.Fprintf(stderr, "Error rendering template: %v\n", err)
-			return exitError
+			return reportSummary{code: exitError}
 		}
 		fmt.Fprint(reportOut, rendered)
 	} else if *o.format == "text" {
@@ -1017,68 +1135,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		fmt.Fprintf(stderr, "Warning: %d metric(s) rose above the warning limit.\n", warnCount)
 	}
 	fmt.Fprint(reportOut, FormatLimits(thresholds, *failOnCapWarning))
-
-	// Before anything is written: a partial snapshot must never become a baseline.
-	if len(failures) > 0 {
-		writeFailureSummary(stderr, failures, len(failures)+len(calls), 0)
-		noteSnapshotSkipped(stderr, *outputJSON)
-		return exitError
-	}
-
-	// A snapshot that was asked for but not written fails the run, even after a regression: a
-	// caller that saves it as the next baseline must not continue with a missing or stale file.
-	// The report above still shows any regression.
-	if *outputJSON != "" {
-		if outputToStdout {
-			data, err := json.MarshalIndent(newSnapshot, "", "  ")
-			if err == nil {
-				_, err = stdout.Write(append(data, '\n'))
-			}
-			if err != nil {
-				fmt.Fprintf(stderr, "Error writing --output-json to standard output: %v\n", err)
-				return exitError
-			}
-		} else if err := writeSnapshot(*outputJSON, newSnapshot); err != nil {
-			fmt.Fprintf(stderr, "Error writing --output-json: %v\n", err)
-			return exitError
-		}
-	}
-	if *outputReportJSON != "" {
-		report := buildReport(newSnapshot, caps, results, time.Now().UTC())
-		if err := writeReportJSON(*outputReportJSON, report); err != nil {
-			fmt.Fprintf(stderr, "Error writing --output-report-json %s: %v\n", *outputReportJSON, err)
-			return exitError
-		}
-	}
-	if *o.outputReportCSV != "" {
-		if err := writeReportCSV(*o.outputReportCSV, ordered); err != nil {
-			fmt.Fprintf(stderr, "Error writing --output-report-csv %s: %v\n", *o.outputReportCSV, err)
-			return exitError
-		}
-	}
-	if *o.outputJUnit != "" {
-		if err := writeReportJUnit(*o.outputJUnit, ordered); err != nil {
-			fmt.Fprintf(stderr, "Error writing --output-junit %s: %v\n", *o.outputJUnit, err)
-			return exitError
-		}
-	}
-	if *o.outputReportHTML != "" {
-		capsFooter := ""
-		if caps.Limits != nil {
-			capsFooter = fmt.Sprintf("%% of Cap uses the network's per-transaction limits at protocol %d, ledger %d.", caps.ProtocolVersion, caps.Ledger)
-		}
-		if err := writeReportHTML(*o.outputReportHTML, newSnapshot, ordered, thresholds, *failOnCapWarning, capsFooter); err != nil {
-			fmt.Fprintf(stderr, "Error writing --output-report-html %s: %v\n", *o.outputReportHTML, err)
-			return exitError
-		}
-	}
-
-	return exitDecision(stderr, verdict{
-		execFailed: execFailed, execResults: execResults, results: results, refResults: refResults,
-		staleFuncs: staleFuncs, warnCount: warnCount,
-		failOnCapWarning: *failOnCapWarning, failOnStaleBaseline: *failOnStaleBaseline, failOnWarning: *failOnWarning,
-		capWarningPct: thresholds.CapWarningPct, staleBaselinePct: *staleBaselinePct, maxReferenceDeltaPct: *o.maxReferenceDeltaPct,
-	})
+	return reportSummary{ordered: ordered, staleFuncs: staleFuncs, warnCount: warnCount, execFailed: execFailed, code: exitOK}
 }
 
 // fixtureRun is what measuring a fixture returns: the new snapshot, each measured call and
