@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "error": "HostError: Error(Value, UnexpectedType)",
+    "events": [
+      "AAAAAAAAAAAAAAAAAAAAAgAAAAAAAAADAAAADwAAAAdmbl9jYWxsAAAAAA0AAAAg15KLcsJwPM/q9+uf9O9NUEpVqLl5/JtFDqLIQrTRzmEAAAAPAAAACHRyYW5zZmVyAAAAEAAAAAEAAAADAAAAEgAAAAAAAAAAdpucYtIx+22z5MgjiSj5QRZC/9BU9bEBDGga/XtImX4AAAASAAAAAAAAAADuzqd320AoZQYwtUUzmzi+VaLo5o3YK67P0B43tvDRjAAAAAMAAAAF"
+    ],
+    "latestLedger": 6317237
+  }
+}

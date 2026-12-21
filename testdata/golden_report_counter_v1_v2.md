@@ -1,10 +1,24 @@
+**Baseline:** commit not recorded, network testnet, measured 2026-10-27T14:07:42Z (1 function)
+**New snapshot:** commit not recorded, network testnet, measured 2026-10-27T14:07:44Z (1 function)
+**Core:** dev · protocol 29
+
+**1 regressed** (1 function)
+
 | Function | Metric | Baseline | New | Delta | % Change | % of Cap | Status |
 |----------|--------|----------|-----|-------|----------|----------|--------|
 | bump | CPUInstructions | 291573 | 449005 | 157432 | 53.99% | 0.11% | ❌ REGRESSION |
-| bump | ReadBytes | 0 | 0 | 0 | 0.00% | 0.00% | ✅ OK |
 | bump | WriteBytes | 80 | 380 | 300 | 375.00% | 0.29% | ❌ REGRESSION |
 | bump | ReadEntries | 3 | 6 | 3 | 100.00% | 1.50% | ❌ REGRESSION |
 | bump | WriteEntries | 1 | 4 | 3 | 300.00% | 2.00% | ❌ REGRESSION |
+
+<details>
+<summary>Unchanged (1 row)</summary>
+
+| Function | Metric | Baseline | New | Delta | % Change | % of Cap | Status |
+|----------|--------|----------|-----|-------|----------|----------|--------|
+| bump | ReadBytes | 0 | 0 | 0 | 0.00% | 0.00% | ✅ OK |
+
+</details>
 
 Regression reasons:
 - bump CPUInstructions: +53.99% > 10% (--max-delta-pct)

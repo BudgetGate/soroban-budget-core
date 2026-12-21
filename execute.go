@@ -59,6 +59,8 @@ type Executor struct {
 	RPCURL     string
 	Passphrase string
 	Key        *keypair.Full
+	// AuthKeys sign the authorization entries of other accounts, by address (see authsign.go).
+	AuthKeys map[string]*keypair.Full
 	// PollInterval is the wait between getTransaction calls; Timeout bounds the wait for one
 	// transaction to be applied. Testnet closes a ledger about every 5 seconds.
 	PollInterval time.Duration
@@ -114,6 +116,11 @@ type ExecResult struct {
 	MaxFee     int64
 	FeeCharged int64
 	FeeKnown   bool
+	// What the network reported for the executed call, nil when it reported nothing, and the CPU
+	// measured by simulation, set by the caller. For display only.
+	ExecutedCPU    *int64
+	ExecutedMemory *int64
+	SimulatedCPU   int64
 }
 
 // Failed reports whether the call was submitted and failed.
@@ -174,10 +181,6 @@ func (e Executor) Execute(ctx context.Context, f FixtureEntry) (ExecResult, erro
 		return res, fmt.Errorf("simulating before execution: %w", err)
 	}
 
-	var txData xdr.SorobanTransactionData
-	if err := xdr.SafeUnmarshalBase64(sim.Result.TransactionData, &txData); err != nil {
-		return res, fmt.Errorf("failed to decode transactionData XDR: %w", err)
-	}
 	if len(sim.Result.Results) != 1 {
 		return res, fmt.Errorf("simulation returned %d results, expected 1", len(sim.Result.Results))
 	}
@@ -186,12 +189,32 @@ func (e Executor) Execute(ctx context.Context, f FixtureEntry) (ExecResult, erro
 		if err := xdr.SafeUnmarshalBase64(a, &entry); err != nil {
 			return res, fmt.Errorf("failed to decode an auth entry: %w", err)
 		}
-		// Only the source account's authorization is covered by the transaction signature.
-		if entry.Credentials.Type != xdr.SorobanCredentialsTypeSorobanCredentialsSourceAccount {
-			res.NotRun = "needs a signature from " + authAddress(entry)
-			return res, nil
-		}
 		invoke.Auth = append(invoke.Auth, entry)
+	}
+	// Only the source account's authorization is covered by the transaction signature.
+	signedAuth, missing, err := e.signAuth(invoke.Auth, sim.Result.LatestLedger)
+	if err != nil {
+		return res, err
+	}
+	if len(missing) > 0 {
+		res.NotRun = "needs a signature from " + strings.Join(missing, ", ")
+		return res, nil
+	}
+	if signedAuth > 0 {
+		// The first simulation only recorded what must be signed. Verifying the signatures costs
+		// resources too, so the ones to submit come from a simulation of the signed entries.
+		draft, err := xdr.MarshalBase64(xdr.TransactionEnvelope{Type: xdr.EnvelopeTypeEnvelopeTypeTx, V1: &xdr.TransactionV1Envelope{Tx: tx}})
+		if err != nil {
+			return res, fmt.Errorf("failed to encode the transaction: %w", err)
+		}
+		if sim, err = SimulateTransaction(ctx, e.RPCURL, draft); err != nil {
+			return res, fmt.Errorf("simulating with the signed authorization: %w", err)
+		}
+	}
+
+	var txData xdr.SorobanTransactionData
+	if err := xdr.SafeUnmarshalBase64(sim.Result.TransactionData, &txData); err != nil {
+		return res, fmt.Errorf("failed to decode transactionData XDR: %w", err)
 	}
 
 	resourceFee, err := strconv.ParseInt(sim.Result.MinResourceFee, 10, 64)
@@ -248,6 +271,8 @@ func (e Executor) Execute(ctx context.Context, f FixtureEntry) (ExecResult, erro
 		return res, err
 	}
 	res.Status = got.Status
+	res.ExecutedCPU = coreMetric(got.DiagnosticEventsXDR, metricCPU)
+	res.ExecutedMemory = coreMetric(got.DiagnosticEventsXDR, metricMemory)
 	var result xdr.TransactionResult
 	if xdr.SafeUnmarshalBase64(got.ResultXDR, &result) == nil {
 		res.FeeCharged, res.FeeKnown = int64(result.FeeCharged), true
@@ -313,8 +338,13 @@ func accountState(ctx context.Context, rpcURL string, account xdr.AccountId) (in
 func (e Executor) send(ctx context.Context, signed string, balance, maxFee, resourceFee int64) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, e.Timeout)
 	defer cancel()
+	// --rpc-retries never retries sendTransaction: a lost response does not mean the transaction
+	// was not accepted, and submitting it twice changes ledger state again.
+	noRetry := rpcConfigFrom(ctx)
+	noRetry.Retries = 0
+	sendCtx := withRPCConfig(ctx, noRetry)
 	for {
-		body, err := postJSONRPC(ctx, e.RPCURL, "sendTransaction", map[string]interface{}{"transaction": signed})
+		body, err := postJSONRPC(sendCtx, e.RPCURL, "sendTransaction", map[string]interface{}{"transaction": signed})
 		if err != nil {
 			return "", err
 		}
@@ -483,8 +513,12 @@ func hostError(events []string) string {
 
 // authAddress names the address an auth entry needs a signature from.
 func authAddress(entry xdr.SorobanAuthorizationEntry) string {
-	if entry.Credentials.Address != nil {
-		if s, err := entry.Credentials.Address.Address.String(); err == nil {
+	cred := addressCredentials(&entry)
+	if d := entry.Credentials.AddressWithDelegates; d != nil {
+		cred = &d.AddressCredentials
+	}
+	if cred != nil {
+		if s, err := cred.Address.String(); err == nil {
 			return s
 		}
 	}
@@ -511,29 +545,122 @@ func loadSecretKey(getenv func(string) string) (*keypair.Full, error) {
 // explorer, when not empty, replaces the built-in choice. Read as plain text, the link is the
 // short hash in brackets followed by its address. Every submitted call's full hash is also on stderr.
 func FormatExecutions(network, explorer string, results []ExecResult) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "\nExecuted on %s after measuring, in fixture order:\n\n", escapeCell(network))
-	b.WriteString("| Function | Execution |\n")
-	b.WriteString("|----------|-----------|\n")
-	failed := false
-	for _, r := range results {
-		// Transaction hashes are hex from the RPC; the host's message and addresses are escaped.
-		var cell string
-		switch {
-		case r.Ran:
-			cell = fmt.Sprintf("✅ RAN: %s (tx %s)%s", escapeCell(truncate(cmp.Or(r.Status, "SUCCESS"), 40)), txRef(network, explorer, r.TxHash), feeText(r))
-		case r.Failed():
-			failed = true
-			cell = fmt.Sprintf("❌ FAILED: %s (tx %s)%s", escapeCell(truncate(r.Failure, 300)), txRef(network, explorer, r.TxHash), feeText(r))
-		default:
-			cell = "➖ NOT RUN: " + escapeCell(r.NotRun)
-		}
-		fmt.Fprintf(&b, "| %s | %s |\n", escapeCell(r.Name), cell)
+	return formatExecutions(network, explorer, results, false, false)
+}
+
+// FormatExecutionsFull renders the execution table without folding passed calls away.
+func FormatExecutionsFull(network, explorer string, results []ExecResult) string {
+	return formatExecutions(network, explorer, results, true, false)
+}
+
+// FormatExecutionsMode renders the execution table. With ascii true it uses the plain status
+// words, ASCII-only text and padded columns, with every call in one table (see FormatDiffsMode).
+func FormatExecutionsMode(network, explorer string, results []ExecResult, ascii bool) string {
+	return formatExecutions(network, explorer, results, ascii, ascii)
+}
+
+func executionCell(network, explorer string, r ExecResult, ascii bool) string {
+	// Transaction hashes are hex from the RPC; the host's message and addresses are escaped.
+	var cell string
+	switch {
+	case r.Ran:
+		cell = fmt.Sprintf("%s: %s (tx %s)%s", statusRan.render(ascii), escapeCell(truncateFor(cmp.Or(r.Status, "SUCCESS"), 40, ascii)), txRef(network, explorer, r.TxHash), feeText(r))
+	case r.Failed():
+		cell = fmt.Sprintf("%s: %s (tx %s)%s", statusFailed.render(ascii), escapeCell(truncateFor(r.Failure, 300, ascii)), txRef(network, explorer, r.TxHash), feeText(r))
+	default:
+		cell = statusNotRun.render(ascii) + ": " + escapeCell(r.NotRun)
 	}
-	if failed {
+	if ascii {
+		cell = asciiEscape(cell)
+	}
+	return cell
+}
+
+func writeExecutionRows(b *strings.Builder, network, explorer string, results []ExecResult, ascii bool) {
+	rows := make([][]string, 0, len(results))
+	for _, r := range results {
+		cpu, diff, memory := executedCells(r)
+		if ascii {
+			cpu, diff, memory = asciiEscape(cpu), asciiEscape(diff), asciiEscape(memory)
+		}
+		rows = append(rows, []string{tableCell(r.Name, ascii), executionCell(network, explorer, r, ascii), cpu, diff, memory})
+	}
+	renderTable(b, []string{"Function", "Execution", "Executed CPU", "vs Simulated CPU", "Memory (bytes)"}, rows,
+		"|----------|-----------|--------------|------------------|----------------|\n", ascii)
+}
+
+// formatExecutions renders the execution results with a summary line, failed calls first, calls
+// that did not run next, and passed calls folded into a <details> block unless full is set.
+func formatExecutions(network, explorer string, results []ExecResult, full, ascii bool) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "\nExecuted on %s after measuring, in the report order:\n\n", tableCell(network, ascii))
+
+	var failed, notRun, ran []ExecResult
+	for _, r := range results {
+		switch {
+		case r.Failed():
+			failed = append(failed, r)
+		case r.Ran:
+			ran = append(ran, r)
+		default:
+			notRun = append(notRun, r)
+		}
+	}
+	var parts []string
+	if len(failed) > 0 {
+		parts = append(parts, fmt.Sprintf("%d failed", len(failed)))
+	}
+	if len(notRun) > 0 {
+		parts = append(parts, fmt.Sprintf("%d not run", len(notRun)))
+	}
+	if len(ran) > 0 {
+		parts = append(parts, fmt.Sprintf("%d ran", len(ran)))
+	}
+	if len(failed) == 0 && len(notRun) == 0 {
+		parts = append([]string{"No failures"}, parts...)
+	}
+	calls := "calls"
+	if len(results) == 1 {
+		calls = "call"
+	}
+	fmt.Fprintf(&b, "**%s** (%d %s)\n\n", strings.Join(parts, summarySeparator.render(ascii)), len(results), calls)
+
+	attention := append(append([]ExecResult{}, failed...), notRun...)
+	if full {
+		all := append(attention, ran...)
+		writeExecutionRows(&b, network, explorer, all, ascii)
+	} else {
+		if len(attention) > 0 {
+			writeExecutionRows(&b, network, explorer, attention, ascii)
+		}
+		if len(ran) > 0 {
+			if len(attention) > 0 {
+				b.WriteString("\n")
+			}
+			rows := "calls"
+			if len(ran) == 1 {
+				rows = "call"
+			}
+			fmt.Fprintf(&b, "<details>\n<summary>Ran (%d %s)</summary>\n\n", len(ran), rows)
+			writeExecutionRows(&b, network, explorer, ran, ascii)
+			b.WriteString("\n</details>\n")
+		}
+	}
+	if len(failed) > 0 {
 		b.WriteString("\nA call that simulates but fails when it runs usually has a footprint or resource estimate that is wrong for the ledger state it runs on.\n")
 	}
 	return b.String()
+}
+
+// truncateFor is truncate with a plain "..." suffix in ASCII mode instead of the ellipsis rune.
+func truncateFor(s string, maxRunes int, ascii bool) string {
+	if r := []rune(s); len(r) > maxRunes {
+		if ascii {
+			return string(r[:maxRunes]) + "..."
+		}
+		return string(r[:maxRunes]) + "…"
+	}
+	return s
 }
 
 // feeText states the fee the network charged next to the highest fee offered, in whole stroops.

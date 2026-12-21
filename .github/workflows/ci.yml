@@ -68,6 +68,7 @@ jobs:
       run: |
         python3 .github/scripts/test_check_coverage.py
         python3 .github/scripts/test_check_readme_version.py
+        python3 .github/scripts/test_check_counter_relations.py
 
     - name: ShellCheck
       uses: ludeeus/action-shellcheck@v2

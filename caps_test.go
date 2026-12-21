@@ -94,7 +94,8 @@ func TestNetworkName(t *testing.T) {
 		{"Test SDF Network ; September 2015", "testnet"},
 		{"Public Global Stellar Network ; September 2015", "mainnet"},
 		{"Test SDF Future Network ; October 2022", "futurenet"},
-		{"Standalone Network ; February 2017", "Standalone Network ; February 2017"}, // unknown: kept as-is
+		{"Standalone Network ; February 2017", "local"},
+		{"Some Private Network", "Some Private Network"}, // unknown: kept as-is
 	}
 	for _, tt := range tests {
 		t.Run(tt.want, func(t *testing.T) {
@@ -139,4 +140,16 @@ func TestPctOfNetworkCap(t *testing.T) {
 			assert.InDelta(t, tt.want, pctOfNetworkCap(tt.fn, tt.caps), 1e-9)
 		})
 	}
+}
+
+func FuzzParseCapEntries(f *testing.F) {
+	f.Fuzz(func(t *testing.T, data []byte) {
+		_, _, _ = parseCapEntries(data)
+	})
+}
+
+func FuzzParseNetworkInfo(f *testing.F) {
+	f.Fuzz(func(t *testing.T, data []byte) {
+		_, _, _ = parseNetworkInfo(data)
+	})
 }
