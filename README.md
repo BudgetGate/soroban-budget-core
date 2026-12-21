@@ -21,8 +21,8 @@
 ## Table of Contents
 
 - [What it is](#what-it-is)
-- [Quick Example](#quick-example)
-- [Installation](#installation)
+- [Installation](#-installation)
+- [Quick start](#quick-start-measure-your-own-contract)
 - [Usage](#usage)
 - [Reference Tables](#reference-tables)
 - [Contributing](#contributing)
@@ -45,7 +45,15 @@ The steps install **v0.2.8**, the latest release. Use v0.2.8 or later: v0.2.6 an
 
 Each release has static binaries for Linux, macOS and Windows on x86-64 and arm64, plus one `SHA256SUMS` file covering them: `budget-core-linux-amd64`, `budget-core-linux-arm64`, `budget-core-darwin-amd64`, `budget-core-darwin-arm64`, `budget-core-windows-amd64.exe`, `budget-core-windows-arm64.exe`.
 
-Linux and macOS (pick your `ASSET`):
+Linux and macOS, with the install script, which does the steps below for your system, also verifies the build attestation when the GitHub CLI is installed, and installs nothing if a check fails. Read it before you run it:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/BudgetGate/soroban-budget-core/main/install.sh
+sh install.sh                 # the latest release, into ~/.local/bin
+sh install.sh --help          # --version, --dir, --skip-attestation
+```
+
+Linux and macOS by hand (pick your `ASSET`):
 
 ```bash
 V=v0.2.8; ASSET=budget-core-linux-amd64
@@ -106,6 +114,17 @@ What it reports depends on how the binary was built:
 
 To upgrade, repeat the steps above with the new version in `V` (or `$V`), and check the checksum and attestation again. The new binary replaces the old file; nothing else is stored. To remove core, delete the `budget-core` (or `budget-core.exe`) file. It writes no configuration, cache or other files outside the paths you pass with `--output-json`.
 
+### Use the container image
+
+Releases after v0.2.8 also publish an image for `linux/amd64` and `linux/arm64` at `ghcr.io/budgetgate/soroban-budget-core:<tag>`, tagged with the release's tag only (there is no `latest`). It holds the release's Linux binary on [distroless static](https://github.com/GoogleContainerTools/distroless): CA certificates and a non-root user, no shell. Mount the folder with your files at `/data`, the working folder, and run as your own user so the files core writes belong to you:
+
+```bash
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" ghcr.io/budgetgate/soroban-budget-core:<tag> \
+  --baseline baseline.json --fixture fixture.json --output-json snapshot.json
+```
+
+Each image has a provenance attestation, like the binaries: `gh attestation verify oci://ghcr.io/budgetgate/soroban-budget-core:<tag> -R BudgetGate/soroban-budget-core`.
+
 ### Install with `go install`
 
 ```bash
@@ -126,12 +145,68 @@ cd soroban-budget-core
 go build -o budget-core .
 ```
 
-## Quick Example
+## Quick start: measure your own contract
+
+You need a contract deployed on testnet, a funded testnet account and `budget-core` (above). With the [Stellar CLI](https://github.com/stellar/stellar-cli), `stellar keys generate me --network testnet --fund` creates the account, and `stellar keys address me` prints its address. Below, replace `<CONTRACT_ID>` with your contract's address (`C...`) and `<ACCOUNT>` with the account's (`G...`).
+
+**1. Write a fixture**, the calls to measure. `scaffold` reads the contract's interface and writes one call per public function:
 
 ```bash
-echo '{"schema_version":"2.0","functions":[]}' > empty.json
-./budget-core --baseline empty.json --fixture testdata/fixture.json --rpc-url https://soroban-testnet.stellar.org --output-json baseline.json
+./budget-core scaffold --contract <CONTRACT_ID> --output fixture.json
 ```
+
+In `fixture.json`, set `"source"` to `<ACCOUNT>` and replace every `REPLACE:` argument with a typed value (see [Plain-JSON fixture calls](#plain-json-fixture-calls-and-scaffold)). For the counter contract in `testdata/counter`, which has one function without arguments, the result is:
+
+```json
+[
+  {
+    "name": "bump",
+    "fixture_id": "scaffold_bump",
+    "contract": "CAOVKYC3LTY7GVYBVPR4F5VLNQPRM3Y3ZCTGYGCN6EVYDOC7A6AKO4JQ",
+    "function": "bump",
+    "source": "GAWVWYFBIVDITVMZWH3FTFWCHZS35STVXBYIUUDPN4SXZ5WTIVZRO3G6",
+    "args": []
+  }
+]
+```
+
+**2. Measure it and save the result as your baseline.** On a first run every function is new, and the exit code is `0`:
+
+```bash
+./budget-core --fixture fixture.json --output-json baseline.json
+```
+
+```
+| Function | Metric | Baseline | New | Delta | % Change | % of Cap | Status |
+|----------|--------|----------|-----|-------|----------|----------|--------|
+| bump | CPUInstructions | n/a | 291573 | n/a | n/a | 0.07% | 🆕 NEW |
+| bump | ReadBytes | n/a | 0 | n/a | n/a | 0.00% | 🆕 NEW |
+| bump | WriteBytes | n/a | 80 | n/a | n/a | 0.06% | 🆕 NEW |
+| bump | ReadEntries | n/a | 3 | n/a | n/a | 0.75% | 🆕 NEW |
+| bump | WriteEntries | n/a | 1 | n/a | n/a | 0.50% | 🆕 NEW |
+```
+
+**3. Change the contract and compare.** Build and deploy the changed contract, point the fixture at the new address, and compare with the baseline:
+
+```bash
+stellar contract build
+stellar contract deploy --wasm target/wasm32v1-none/release/<crate>.wasm --source me --network testnet   # prints the new address
+sed -i 's/<CONTRACT_ID>/<NEW_CONTRACT_ID>/' fixture.json   # macOS: sed -i ''
+./budget-core --baseline baseline.json --fixture fixture.json
+```
+
+Here the change was the counter's `lib_v2.rs`: three more persistent writes and three `sha256` calls per `bump`. The rise is above the default `--max-delta-pct 10`, so the run exits `1`:
+
+```
+| Function | Metric | Baseline | New | Delta | % Change | % of Cap | Status |
+|----------|--------|----------|-----|-------|----------|----------|--------|
+| bump | CPUInstructions | 291573 | 449005 | 157432 | 53.99% | 0.11% | ❌ REGRESSION |
+| bump | WriteBytes | 80 | 380 | 300 | 375.00% | 0.29% | ❌ REGRESSION |
+| bump | ReadEntries | 3 | 6 | 3 | 100.00% | 1.50% | ❌ REGRESSION |
+| bump | WriteEntries | 1 | 4 | 3 | 300.00% | 2.00% | ❌ REGRESSION |
+```
+
+Both outputs are from a run on testnet on 2026-12-21 (protocol 30), shortened to the table; the full report also has a header, the unchanged rows, the reasons and the limits in force. Next: [Usage](#usage) for every input, [Exit codes](#exit-codes-reference), the thresholds in the table under Usage, and the [GitHub Action](https://budgetgate.github.io/docs/) to run this on every pull request.
 
 ## Usage
 
@@ -139,31 +214,111 @@ echo '{"schema_version":"2.0","functions":[]}' > empty.json
    ```bash
    ./budget-core --fixture fixture.json --output-json baseline.json
    ```
-2. Provide a [fixture](./SCHEMA.md#fixture-schema-input) of contract calls to simulate with `--fixture`, or an existing snapshot with `--new`. Give only one of `--new` or `--fixture`; giving both exits `2`.
-3. Provide a Soroban RPC URL via `--rpc-url`. It must be an absolute `http` or `https` URL; a URL without a scheme exits `2` before any network call. Without the flag, the URL comes from the `SOROBAN_RPC_URL` environment variable when it is set and not empty, and otherwise is `https://soroban-testnet.stellar.org`. Many provider URLs embed an API key; setting the variable keeps it out of shell history and `ps` output. Any Soroban RPC that serves `simulateTransaction`, `getLedgerEntries` and `getNetwork` works. Contract changes have been measured on testnet. On mainnet (2026-10-30, v0.2.3), a read-only call (the native XLM contract's `balance`) measured the same on three public RPC providers (`https://mainnet.sorobanrpc.com`, `https://soroban-rpc.mainnet.stellar.gateway.fm`, `https://rpc.ankr.com/stellar_soroban`): 91,406 CPU instructions, network caps read at protocol 29, `network` recorded as `mainnet`. Simulating is free and changes nothing, but the source account in each fixture entry must exist on that network. Messages on stderr show only the URL's scheme and host, so a key in its path, query or user part is not printed.
+2. Provide a [fixture](./SCHEMA.md#fixture-schema-input) of contract calls to simulate with `--fixture`, or an existing snapshot with `--new`. Give only one of `--new` or `--fixture`; giving both exits `2`. Repeat `--fixture`, or give a glob such as `'fixtures/*.json'` (quoted, so core expands it in the same order on every shell), to measure several files in one run: the calls run in flag order, a glob's matches in sorted order, and a file named twice is read once. A glob that matches nothing, or a function name in two files, exits `2` and names the files. The fixture may also describe calls in plain JSON with `contract`, `function`, `args` and `source` instead of `xdr` (see [Plain-JSON calls](./SCHEMA.md#plain-json-calls)); to start one from a deployed contract's spec, run:
+   ```bash
+   ./budget-core scaffold --contract C... --output fixture.json
+   ```
+3. Provide a Soroban RPC URL via `--rpc-url`. It must be an absolute `http` or `https` URL; a URL without a scheme exits `2` before any network call. Without the flag, the URL comes from the `SOROBAN_RPC_URL` environment variable when it is set and not empty, and otherwise is `https://soroban-testnet.stellar.org`. Many provider URLs embed an API key; setting the variable keeps it out of shell history and `ps` output. Any Soroban RPC that serves `simulateTransaction`, `getLedgerEntries` and `getNetwork` works. Contract changes have been measured on testnet. On mainnet (2026-10-30, v0.2.3), a read-only call (the native XLM contract's `balance`) measured the same on three public RPC providers (`https://mainnet.sorobanrpc.com`, `https://soroban-rpc.mainnet.stellar.gateway.fm`, `https://rpc.ankr.com/stellar_soroban`): 91,406 CPU instructions, network caps read at protocol 29, `network` recorded as `mainnet`. Simulating is free and changes nothing, but the source account in each fixture entry must exist on that network. Messages on stderr show only the URL's scheme and host, so a key in its path, query or user part is not printed. For an RPC that needs custom HTTP headers, set `SOROBAN_RPC_HEADERS` to `Name: value` pairs separated by semicolons or newlines (for example `Authorization: Bearer token; X-API-Key: key`); it is environment-only, malformed values exit `2` without echoing them, header values are never printed, and headers are not sent after a redirect to another host.
 4. (Optional) With `--output-json`, pass `--commit-sha` to record which commit of your contract was measured. The snapshot also records the network (read from the RPC) and when it was generated.
 5. (Optional) Tune the thresholds. Each one is off when set to `0`; negative values are rejected. For per-function limits, pass `--thresholds <file>`; see [Thresholds file](#thresholds-file).
 
 | Flag | Default | Effect |
 |------|---------|--------|
+| `--config` | `.budgetgate.json` (if present) | Read options from a JSON file whose keys are flag names. A flag on the command line wins over the file. |
 | `--max-delta-pct` | `10` | Regression when a metric rises by more than this percentage. |
+| `--warn-delta-pct` | `0` | `⚠️ WARNING` when a metric rises by more than this percentage, below `--max-delta-pct`. `0` turns it off. |
+| `--improvement-pct` | `5` | `📉 IMPROVED` when a metric falls by at least this percentage. `0` turns the percentage check off. |
 | `--max-cpu-increase` | `0` | Regression when CPU instructions rise by more than this many. |
+| `--ceiling-cpu`, `--ceiling-read-bytes`, `--ceiling-write-bytes`, `--ceiling-read-entries`, `--ceiling-write-entries` | `0` | Regression when the new value exceeds this absolute ceiling, regardless of baseline (`0` disables). |
 | `--max-read-bytes-increase` | `0` | Same for read bytes. |
 | `--max-write-bytes-increase` | `0` | Same for write bytes. |
 | `--max-read-entries-increase` | `0` | Same for read entries. |
 | `--max-write-entries-increase` | `0` | Same for write entries. |
+| `--warn-cpu-increase` | `0` | `⚠️ WARNING` when CPU instructions rise by more than this many, below `--max-cpu-increase`. |
+| `--warn-read-bytes-increase` | `0` | Same for read bytes. |
+| `--warn-write-bytes-increase` | `0` | Same for write bytes. |
+| `--warn-read-entries-increase` | `0` | Same for read entries. |
+| `--warn-write-entries-increase` | `0` | Same for write entries. |
+| `--min-cpu-decrease` | `0` | `📉 IMPROVED` when CPU instructions fall by at least this many, even below `--improvement-pct`. |
+| `--min-read-bytes-decrease` | `0` | Same for read bytes. |
+| `--min-write-bytes-decrease` | `0` | Same for write bytes. |
+| `--min-read-entries-decrease` | `0` | Same for read entries. |
+| `--min-write-entries-decrease` | `0` | Same for write entries. |
 | `--cap-warning-pct` | `80` | `⚠️ CAP WARNING` when a metric is above this percentage of the network's per-transaction cap. |
-| `--fail-on-cap-warning` | off | Exit `1` when any metric has a cap warning. Without it, a warning never fails the run. Needs `--cap-warning-pct` above `0`. |
+| `--fail-on-cap-warning` | off | Exit `1` when any metric has a cap warning. Without it, a cap warning never fails the run. Needs `--cap-warning-pct` above `0`. |
+| `--fail-on-warning` | off | Exit `1` when any metric has a `⚠️ WARNING` row. Cap warnings still need `--fail-on-cap-warning`. |
+| `--stale-baseline-pct` | `0` (off) | Add a note under the report when a function's metric is more than this percentage below the baseline, naming the functions and giving the command that refreshes the baseline. A baseline that stays too generous lets a later rise up to it pass unnoticed. Functions compared as new never count. |
+| `--fail-on-stale-baseline` | off | Exit `1` when `--stale-baseline-pct` finds a function, for teams that want a ratchet. Needs `--stale-baseline-pct` above `0`. |
+| `--ascii` | off | Print statuses as plain words without emoji, align the columns and escape non-ASCII text (see [Statuses and ASCII mode](#statuses-and-ascii-mode)). Also enabled by `BUDGET_GATE_ASCII`; the flag wins. |
 | `--thresholds` | off | Path to a JSON file with per-function threshold overrides (format in [`SCHEMA.md`](./SCHEMA.md#thresholds-file-input)). Unlisted keys and functions fall back to the flags. |
 | `--sim-concurrency` | `1` | With `--fixture`: measure this many fixture entries at the same time (1 to 8). Snapshot order stays fixture order. |
-| `--expect-network` | none | Exit `2` unless the RPC reports this network (`testnet`, `mainnet`, `futurenet` or a passphrase). |
+| `--expect-network` | none | Exit `2` unless the RPC reports this network (`testnet`, `mainnet`, `futurenet`, `local` or a passphrase). |
+| `--fallback-rpc-url` | none | Extra Soroban RPC URL tried in order when the main one cannot be reached (repeatable). A fallback is used only if it reports the same network passphrase, and measurement restarts from the first call so one run never mixes providers. |
+| `--rpc-rps` | `0` | Limit RPC requests per second across every method. `0` means no limit; fractions such as `0.5` (one request every 2 seconds) work. Negative, `NaN` and infinite values exit `2`. |
 | `--ttl-warning-ledgers` | `120960` | With `--fixture`: warn on stderr when a contract instance or wasm touched by the fixture expires within this many ledgers. `120960` is about seven days at 5 seconds per ledger, testnet's minimum persistent TTL; `0` disables the check. |
 | `--fail-on-removed` | off | Exit `1` when a baseline function is missing from the new snapshot. The stderr message names the missing functions. It does not fire when the network changed or the baseline had duplicate names; those runs compare every function as new. |
 | `--allow-removed` | off | With `--fail-on-removed`: accept the removal of this function (repeat the flag for several). A name that was not removed prints a warning on stderr. |
 | `--full-table` | off | Print every row in one table instead of folding unchanged rows into a `<details>` block, for places that do not render HTML. |
 | `--user-agent-suffix` | off | Add a short token (1 to 32 letters, digits, `.`, `_` or `-`, starting with a letter or digit) to the User-Agent so an organisation can recognise its own traffic. |
 
-A metric regresses if it breaks either its percentage or its absolute limit. `--expect-network testnet` exits `2` when the RPC reports another network, before any comparison.
+A metric regresses if it breaks either its percentage or its absolute limit. `--warn-delta-pct` must be below `--max-delta-pct`, and a per-metric warning limit must be below its regression limit; otherwise core exits `2`, since that warning could never show. A warning never changes the exit code unless `--fail-on-warning` is set. `--expect-network testnet` exits `2` when the RPC reports another network, before any comparison.
+
+#### Warning table
+
+The status and exit code for each combination of change and limits (a rise above its limits, or a fall at least `--improvement-pct` for an improvement):
+
+<!-- warn-table-start -->
+| Case | Status | Exit (default) | Exit with `--fail-on-warning` |
+|------|--------|----------------|-------------------------------|
+| ok | ✅ OK | `0` | `0` |
+| warning | ⚠️ WARNING | `0` | `1` |
+| regression | ❌ REGRESSION | `1` | `1` |
+| warning and cap | ⚠️ WARNING & ⚠️ CAP WARNING | `0` | `1` |
+| regression and cap | ❌ REGRESSION & ⚠️ CAP WARNING | `1` | `1` |
+| cap only | ⚠️ CAP WARNING | `0` | `0` |
+<!-- warn-table-end -->
+
+The `ok` row means a fall below the improvement limit or a small rise at or below `--warn-delta-pct`; `warning` is a rise above `--warn-delta-pct` and at or below `--max-delta-pct`; `regression` is a rise above `--max-delta-pct` or a per-metric `--max-*-increase`; `*-cap` rows add a cap warning to the same metric; `cap only` is a cap warning with no notable rise. An improvement shows `📉 IMPROVED`, or `📉 IMPROVED & ⚠️ CAP WARNING` when the same row is over its cap, and never changes the exit code. Removed or not-reported rows never count as improvements.
+
+### Rate-limited RPC providers (`--rpc-rps`)
+
+Free RPC plans often allow only a few requests per second. `--rpc-rps 2` sends at most two requests per second across every RPC method (`getNetwork`, `getLedgerEntries`, `simulateTransaction` and, with `--execute`, `sendTransaction` and `getTransaction`). The first request is sent at once, the limiter respects cancellation and `--max-duration`, and `0` (the default) disables it. For example, against a provider that allows two requests per second:
+
+```bash
+./budget-core --baseline snapshot.json --fixture fixture.json \\
+  --rpc-url https://rpc.example.com/key --rpc-rps 2
+```
+
+### Fallback RPCs (`--fallback-rpc-url`)
+
+Public RPCs have outages. Give one or more extra URLs with `--fallback-rpc-url` (repeatable) and core tries them in order when the main one cannot be reached or cannot serve the network caps. A fallback is used only after core checks that its `getNetwork` reports the same network passphrase; a fallback on another network is named and skipped. When measurement is restarted on a fallback, it starts again from the first fixture call, so one run never mixes providers. A simulation error from the contract is a result and never triggers a fallback. Progress on stderr names the redacted host that was used:
+
+```bash
+./budget-core --baseline snapshot.json --fixture fixture.json \\
+  --rpc-url https://primary.example/key \\
+  --fallback-rpc-url https://backup.example/key
+```
+
+### Local networks
+
+A local `stellar/quickstart` network is a first-class choice. Its standard passphrase (`Standalone Network ; February 2017`) is recorded as network `local`, and snapshots that recorded the raw passphrase compare with new ones instead of showing every function as new. Start one and measure against it:
+
+```bash
+docker run --rm -it -p 8000:8000 --name stellar stellar/quickstart:testing --local
+```
+
+The RPC answers at `http://localhost:8000/rpc`. Fund or create the fixture's source account and deploy its contract on that network, then run:
+
+```bash
+./budget-core --baseline snapshot.json --fixture fixture.json \\
+  --rpc-url http://localhost:8000/rpc --expect-network local
+```
+
+Limits on a local network can differ from testnet and mainnet: quickstart's `--limits` option sets them to `testnet` (quickstart's default configuration), `default` (stellar-core's very low defaults) or `unlimited`. Core reads the limits live from the network on every run, so the report's `% of Cap` always uses the local network's own limits. A local network is ephemeral: restarting the container removes its accounts and contracts, and its history cannot be compared with another network's costs.
+
+### Doctor (`budget-core doctor`)
+
+`budget-core doctor [--fixture <file>] [--rpc-url <url>]` checks a setup in one command and prints a `[PASS]` or `[FAIL]` line with advice for each check: RPC reachable, all needed methods served (`getNetwork`, `getLedgerEntries`, `simulateTransaction`), network and protocol readable, network limits readable, and, when `--fixture` is given, that each source account and contract exists on the network. One failure does not stop the remaining independent checks. URLs are always redacted, so the output is safe to paste in an issue. It exits `0` when every check passes and `2` otherwise.
 
 ### Thresholds file
 
@@ -180,6 +335,12 @@ One noisy or intentionally growing function does not have to loosen the limit fo
 
 The keys mirror the flags (`max_delta_pct`, `cap_warning_pct`, `max_cpu_increase`, `max_read_bytes_increase`, `max_write_bytes_increase`, `max_read_entries_increase`, `max_write_entries_increase`). Only the keys set for a function override the command-line flags; a function not listed uses the flags as before. Unknown keys, wrong types, negative and non-finite values, unreadable files and invalid JSON exit `2`. A name that is in neither snapshot warns on stderr but does not fail the run. The report marks rows judged with an override with `†` and adds a line under the table. The full format is in [`SCHEMA.md`](./SCHEMA.md#thresholds-file-input).
 
+### Plain-JSON fixture calls and `scaffold`
+
+A fixture entry can give `contract`, `function`, `args` and `source` instead of `xdr` (format and typed argument list in [`SCHEMA.md`](./SCHEMA.md#plain-json-calls)). Arguments carry explicit types such as `{"i128": "10000000"}`, so nothing is guessed from a JSON number; an unsupported type exits `2` naming the entry and argument. Core builds the envelope, records the authorization entries the call needs by simulation, and then measures it like any XDR fixture. An entry with both `xdr` and call fields exits `2`. Existing XDR fixtures are unchanged.
+
+`budget-core scaffold --contract <C...>` reads a deployed contract's instance and wasm, parses its `contractspecv0` section, and writes a fixture skeleton with one JSON call per public function. Each argument lists its name and type with a `REPLACE:` placeholder, and `source` is a placeholder too. Constructors (`__constructor`) cannot be called directly and are skipped. Built-in Stellar Asset Contracts have no custom spec and get a message saying so. `--output <file>` writes the skeleton to a file; without it the skeleton goes to stdout and the next steps go to stderr.
+
 ### Fixture progress
 
 With `--fixture`, core prints progress on stderr for each entry: `Measuring i/N: name...`, then `Measured i/N: name in <time>`. When a ledger closes between the two leeway simulations and the pair is measured again, a line says so and gives the attempt. The run ends with the number of calls and total time. With `--execute`, stderr also shows `Executing`, `Submitted`, `Waiting for confirmation`, and the result of each call. Every line is plain text (no cursor movement or colour), and no line contains the RPC URL's path or query. `--sim-concurrency N` measures up to `N` fixture entries at once (default `1`); the snapshot and report stay in fixture order, while execution still submits calls one at a time in fixture order.
@@ -190,9 +351,17 @@ These flags need `--fixture`.
 
 - `--show-results` adds a section with the value each call returned, shortened to 200 characters. A call can simulate successfully and still return an error value early, which makes it look cheap: such a value is marked `⚠️ ERROR RETURNED`, or `⚠️ CONTAINS AN ERROR` when it is inside a vector or map. Core only displays values; it does not check them.
 - `--show-state-changes` adds a section with the ledger entries each call creates, updates and deletes, and the size of each in bytes before and after (at most 50 entries per call). It comes from `stateChanges` in the simulation. A call that declares written entries while the server sends none shows as `not reported`.
+- `--show-entry-types` adds a section that breaks each call's footprint entries down by type. `Read` counts every footprint entry (read-only and read-write), like `ReadEntries`; `Write` counts read-write entries, like `WriteEntries`. Each call ends with a `Total` row that equals its `ReadEntries` and `WriteEntries`, so the numbers always add up. The types are:
+  - `persistent`: contract data in persistent storage, kept until deleted or archived.
+  - `temporary`: contract data in temporary storage, which expires unless its TTL is extended.
+  - `instance`: the contract's instance entry (code reference and instance storage), a persistent contract data key.
+  - `code`: a deployed contract's WASM code entry.
+  - `account`: a Stellar account entry.
+  - `trustline`: an account's trustline entry.
+  - `other`: any other ledger key (offers, data entries, claimable balances, liquidity pools, TTL, config settings, or an unknown key type); an unknown type is counted here and never fails the run.
 - `--keep-going` measures the remaining calls after one that cannot be measured. The report shows the failed ones as `❗ NOT MEASURED`, stderr ends with a list of every failure, and the run still exits `2`. `--output-json` is not written, since a partial snapshot must not become a baseline, and with `--execute` nothing is submitted. When the RPC stops answering altogether, the run stops early without a report.
 
-The two sections change neither the snapshot nor the exit code. From a testnet run on 2026-12-18 (protocol 30) of `testdata/fixture.json`:
+These sections change neither the snapshot nor the exit code. From a testnet run on 2026-12-18 (protocol 30) of `testdata/fixture.json`:
 
 ```markdown
 | Function | Returned |
@@ -249,6 +418,19 @@ It prints the plan to stdout: the redacted RPC host and network, the number and 
 |------|---------|--------|
 | `--rpc-timeout` | `30s` | Time limit for one RPC request, including reading the response. Must be above `0`. All requests in a run share one HTTP client, so connections stay open and are reused. |
 | `--rpc-retries` | `0` | Retry a read-only RPC request this many times after a network error from `client.Do` or HTTP `429`, `502`, `503` or `504`. Must not be negative. Waits grow exponentially from `1s` (capped at `30s`); a `429` with `Retry-After` waits as asked, up to `30s`. `sendTransaction` with `--execute` is never retried: a lost response does not mean the transaction was not accepted. Other HTTP statuses, JSON-RPC errors, simulation errors, decode errors and cancelled contexts are not retried. Each retry prints one line to stderr with the method, attempt and reason, never the full URL. `0` keeps one attempt per request. |
+
+Config file example (`.budgetgate.json`):
+
+```json
+{
+  "baseline": "baseline.json",
+  "fixture": "fixture.json",
+  "max-delta-pct": 5,
+  "cap-warning-pct": 80
+}
+```
+
+Precedence is flag, then config file, then default. An unknown key or a wrong value type exits `2` and names the key. The secret key is never read from the config file; if `rpc-url` in the file contains credentials, core warns and suggests `SOROBAN_RPC_URL`. When `.budgetgate.json` is picked up without `--config`, stderr says `Using config file .budgetgate.json`. Paths in the file are read relative to the current directory. A pull request can edit this file and loosen its own limits, so a CI check of pull requests should pass `--config` with a copy taken from the base branch.
 
 ### Executing the calls (`--execute`)
 
@@ -326,9 +508,29 @@ The result code from the network is next to the link: `RAN: SUCCESS`, or `FAILED
 
 It changes ledger state and spends fees from that account, so use it only on contracts deployed for the run (as the Action's `examples/build-fixture.sh` does), with a throwaway testnet key. It refuses to run on the public network. Measured numbers are unaffected: every call is measured before any runs.
 
+### Fixture JSON Schema
+
+Fixtures follow [`schema/fixture.schema.json`](./schema/fixture.schema.json), a JSON Schema (draft 2020-12, version `1.0`) with a stable address at `https://raw.githubusercontent.com/BudgetGate/soroban-budget-core/main/schema/fixture.schema.json`. Check any fixture with:
+
+```bash
+go run ./cmd/validate-fixture testdata/fixture.json
+```
+
+The command validates against the schema, checks the unique-name rule JSON Schema cannot express, and prints the entry and field that is wrong (exit `1` for an invalid fixture, `2` for a missing file or schema). To get completion and errors in VS Code, add this to `.vscode/settings.json`:
+
+```json
+{
+  "json.schemas": [
+    { "fileMatch": ["*fixture*.json"], "url": "./schema/fixture.schema.json" }
+  ]
+}
+```
+
+A later breaking change to the fixture format is published as a new versioned schema (for example `schema/fixture-2.0.schema.json`) while `schema/fixture.schema.json` and its `$id` keep serving the current version. Unknown fields are ignored by core and allowed by the schema, so tools can add metadata without breaking validation. See [SCHEMA.md](./SCHEMA.md#fixture-schema-input) for every field and for the rules JSON Schema cannot express.
+
 ### Help
 
-`budget-core --help` (or `-h`) prints a description, three examples that work, every flag in groups (inputs, thresholds, network, output, execution), the exit codes and the environment variables, in under 80 columns and without colour. It goes to stdout and exits `0`. After a usage error core prints the error to stderr and exits `2`; a misspelt flag names the closest real one, and all problems with the options are listed in one message. The text is generated from the flag definitions, and a test fails when a flag is missing from the groups or from this README. The flags not described elsewhere in this file: `--baseline` (optional; without it every function is compared as new), `--new`, `--fixture` (give only one of `--new` or `--fixture`), `--output-json`, `--output-report-json`, `--show-caps`, `--show-footprint`, `--rpc-timeout`, `--rpc-retries`, `--sort`, `--top`, `--commit-sha`, `--rpc-url`, `--version` and `--verbose` (with `--version`: Go version, platform and commit).
+`budget-core --help` (or `-h`) prints a description, three examples that work, every flag in groups (inputs, thresholds, network, output, execution), the exit codes and the environment variables, in under 80 columns and without colour. It goes to stdout and exits `0`. After a usage error core prints the error to stderr and exits `2`; a misspelt flag names the closest real one, and all problems with the options are listed in one message. The text is generated from the flag definitions, and a test fails when a flag is missing from the groups or from this README. The flags not described elsewhere in this file: `--baseline` (optional; without it every function is compared as new), `--new`, `--fixture` (give only one of `--new` or `--fixture`), `--output-json`, `--output-report-json`, `--show-caps`, `--show-footprint`, `--rpc-timeout`, `--rpc-retries`, `--sort`, `--top`, `--commit-sha`, `--rpc-url`, `--version`, `--verbose` and `--quiet` (see below). `--quiet` leaves out the progress lines on stderr (reading the caps, simulating, `Measuring`/`Measured`, `No --baseline`, the config file found, submitting and waiting with `--execute`); warnings, errors, the `Failing:` summary and execution results are still printed. `--verbose` adds one line on stderr per RPC request, with the method, the RPC's host, the duration and the ledger it reported, for example `RPC simulateTransaction to soroban-testnet.stellar.org: 261ms, latest ledger 6368005`; it never prints the URL's path or query, a request or response body, or a key. With `--version`, `--verbose` instead adds the Go version, the platform and the commit. Giving both exits `2`. The report on stdout, the files written and the exit code are the same in all three modes. The ASCII mode can also be turned on with the `BUDGET_GATE_ASCII` environment variable (`1`, `true`, `yes` or `on`); the flag wins when given.
 
 ### Troubleshooting RPC errors
 
@@ -434,11 +636,66 @@ go run ./cmd/genfixture | ./budget-core --baseline empty.json --fixture - --outp
 
 With `--fixture`, `--show-footprint` adds a section after the report listing every ledger entry each measured call touches, in fixture order, separated into `read-only` and `read-write`. Entries are shown in readable form: contracts and their storage keys, contract code hashes, accounts and trustlines. A contract's storage key comes from the contract data, so it is escaped for Markdown like a function name; a long key keeps its start and adds a SHA-256 digest of the full key, so two keys that look alike at the start are still distinguishable. The values come from the simulation's `transactionData` footprint, so they describe the state the call was simulated against. The snapshot (`--output-json`) does not record the footprint and `--new` comparisons have none, so `--show-footprint` requires `--fixture` and exits `2` otherwise.
 
+### Statuses and ASCII mode
+
+Functions are matched with the baseline by name. When a function's `fixture_id` differs from the baseline's (both non-empty), core still compares it, but warns on stderr and adds a note under the table: the fixture's author marked it as another call, so a cost change may come from the call and not from the contract. Only editing `fixture_id` in the fixture changes it; a redeployed contract or other arguments do not. Check that the new call is the intended one, then update the baseline. More than five such functions get one summary line. The exit code does not change. See `SCHEMA.md`.
+
+The status column can be `✅ OK`, `❌ REGRESSION`, `⚠️ WARNING` (a rise above the warning limits but still allowed), `📉 IMPROVED` (a fall of at least `--improvement-pct`, or at least a per-metric `--min-*-decrease`), `⚠️ CAP WARNING`, `🆕 NEW`, `🗑️ REMOVED`, or `➖ NOT REPORTED`. Problems combine with ` & ` on the same row, in that order of severity: an improvement never hides a cap warning, and a regression never hides one either.
+
+When a function improves and none got worse, the report suggests a command that saves the new snapshot over the baseline, so the gain is protected. The hint is text only: core never changes a file here. stderr has a closing line with the number of improved functions, and another with the number of warning rows when there are any.
+
+With `--ascii` (or `BUDGET_GATE_ASCII=1`, if the flag is not given), statuses use plain words (`OK`, `REGRESSION`, `WARNING`, `IMPROVED`, `CAP WARNING`, `NEW`, `REMOVED`, `NOT REPORTED`, `NOT MEASURED`, `RAN`, `FAILED`, `NOT RUN`), the removed-row dash is `-`, the truncation suffix is `...`, and the tables are padded so their columns line up when read as plain text. Non-ASCII text in a function name, network name or error message is written as `\uXXXX` (or `\UXXXXXXXX`), which keeps it ASCII and still distinguishable; all of stdout and stderr is ASCII in this mode when the input is ASCII. Emoji output is the default and is byte-for-byte unchanged without the flag or variable. In ASCII mode every row is in one table, as with `--full-table`, since plain text has no `<details>`; the summary line separates its counts with commas, and a function judged with `--thresholds` overrides is marked `*` instead of `†`.
+
+### Catching slow growth (`--reference`)
+
+A baseline that is refreshed on every merge lets a cost creep up in steps that each stay under `--max-delta-pct`. `--reference <snapshot>` adds a section, "Change since the reference", that compares the new snapshot with an older one, such as the snapshot of the last release. It names the reference's commit and measurement time, and lists the functions the reference does not have. The section is informational unless `--max-reference-delta-pct` is above `0`: then a metric that rose by more than that percentage since the reference exits `1`, with a `Failing:` line on stderr. A reference from another network is compared as new, with a note, following the rule for baselines. `--only` and `--skip` apply to the reference too.
+
+```bash
+./budget-core --baseline baseline.json --reference v0.3.0.json --max-reference-delta-pct 25 --fixture fixture.json
+```
+
+### Offline commands (`validate`, `merge`, `history`, `show`, `migrate`, `inspect`)
+
+```bash
+# Check that snapshot files are valid (offline, reports every problem).
+budget-core validate snapshot.json [other.json...]
+
+# Merge snapshots from parallel jobs into one (offline).
+budget-core merge a.json b.json --output merged.json
+budget-core merge a.json b.json --output merged.json --prefix
+
+# Keep a local cost history (offline, atomic write).
+budget-core history append --history history.json snapshot.json
+budget-core history append --history history.json snapshot.json --limit 200
+
+# Summarise a history file (offline).
+budget-core history report history.json
+budget-core history report history.json --since 2026-01-01
+```
+
+`validate` exits `2` when any file is invalid. `merge` exits `2` on conflicting inputs. `history append` refuses to overwrite an invalid history file. `history report` exits `2` when `--since` matches no snapshot or the range spans networks.
+
+- `budget-core show <snapshot.json> [--sort name|metric]` prints a snapshot's metadata and one row per function with every metric. Unknown values say `not reported`; a stored cap share of `0` from an old snapshot says `not recorded`. `--sort` takes `name` (the default, alphabetical) or a metric (`cpu_instructions`, `memory_bytes`, `read_bytes`, `write_bytes`, `read_entries`, `write_entries`, `pct_of_network_cap`), highest first, with unknown values last. Function names are escaped as in the report.
+- `budget-core migrate <snapshot.json|history.json> --output <file>` upgrades a schema `1.0` snapshot, or a history file with a `snapshots` array, to `2.0`. Missing entry counts stay `null` (unknown); nothing is estimated. It warns that old `cpu_instructions` include the RPC's simulation padding and are not comparable with `2.0` values. A snapshot already at `2.0` is copied unchanged, with a note. `--output -` writes to standard output.
+- `budget-core inspect <fixture.json>` decodes a fixture into readable calls: each entry's name, source account, contract, function, arguments and number of auth entries. Addresses, integers, symbols, strings, bytes, booleans, vectors and maps are readable. It needs no network and never signs. An entry that cannot be decoded is reported, the rest are still shown, and the exit code is `2`.
+
+### Accepting a regression for chosen functions (`accept`)
+
+`budget-core accept --baseline b.json --new n.json --only transfer --output b.json` writes a baseline where only the functions named with `--only` (repeat it for several) take their values from the new snapshot; every other function keeps its baseline values. It prints the old and new CPU, read bytes and write bytes of each accepted function on stderr. Both snapshots must be from the same network and use the same supported `schema_version`; an unknown name exits `2` and lists the close ones. Since the result mixes two measurements, `generated_at` and, when the new snapshot has one, `commit_sha` are taken from the new snapshot. Nothing is measured, so no RPC is needed.
+
 ### Files core writes
 
 `--output-json` and `--output-report-json` are written atomically: core writes a temporary file next to it, flushes it to disk and renames it over the target, so an interrupted run or a full disk leaves the old file whole, and no temporary file behind. Missing folders in the path are created. The file ends with a newline, keeps the permissions of the file it replaces (a new file gets `0644` less the umask, as before), and two runs writing the same path leave one complete file. A path that is a folder, a read-only file or a disk that fills up exits `2` with a message naming the path and the cause. The tests run on Windows in the `Windows tests` workflow. With `--output-json -`, the snapshot goes to standard output and the report goes to standard error.
 
 `--output-report-json <path>` writes the diff as versioned JSON (`schema_version` `1.0`) for tools that would otherwise parse the Markdown table. It is a separate contract from the snapshot schema; see [Report Schema (Output)](./SCHEMA.md#report-schema-output). It can be used together with `--output-json`.
+
+`--output-report-csv` (`<path>`) writes the diff as CSV (`function,metric,baseline,new,delta,change_pct,cap_pct,status`) using plain status words (`OK`, `REGRESSION`, `WARNING`, `IMPROVED`, `CAP WARNING`, `NEW`, `REMOVED`, `REMOVED (allowed)`, `REMOVED (failing)`, `NOT REPORTED`, `NOT MEASURED`).
+
+`--output-junit` (`<path>`) writes a JUnit XML report (`<testsuites>` / `<testsuite>` / `<testcase>`) where regressions are `<failure>` elements and unreported metrics are `<skipped>`.
+
+`--output-report-html` (`<path>`) writes a self-contained HTML report with inline CSS (light and dark mode) and escaped values.
+
+`--layout` (`full|compact`, default `full`) switches between one row per metric (`full`) and one row per function (`compact`).
 
 ## Reference Tables
 
@@ -448,20 +705,26 @@ With `--fixture`, `--show-footprint` adds a section after the report listing eve
 |------|---------|--------|
 | `--max-delta-pct` | `10` | Regression when a metric rises by more than this percentage. |
 | `--max-cpu-increase` | `0` | Regression when CPU instructions rise by more than this many. |
+| `--ceiling-cpu`, `--ceiling-read-bytes`, `--ceiling-write-bytes`, `--ceiling-read-entries`, `--ceiling-write-entries` | `0` | Regression when the new value exceeds this absolute ceiling, regardless of baseline (`0` disables). |
 | `--max-read-bytes-increase` | `0` | Same for read bytes. |
 | `--max-write-bytes-increase` | `0` | Same for write bytes. |
 | `--max-read-entries-increase` | `0` | Same for read entries. |
 | `--max-write-entries-increase` | `0` | Same for write entries. |
 | `--cap-warning-pct` | `80` | `⚠️ CAP WARNING` when a metric is above this percentage of the network's per-transaction cap. |
 | `--fail-on-cap-warning` | off | Exit `1` when any metric has a cap warning. Without it, a warning never fails the run. Needs `--cap-warning-pct` above `0`. |
+| `--budget` | none | Path to a per-function absolute budget JSON file (`SCHEMA.md`). |
+| `--format` | `markdown` | Report output format: `markdown` or `text` (aligned terminal table). |
+| `--template` | none | Path to a Go `text/template` file for custom report rendering (use `markdownEscape` for Markdown cells). |
 
 ### Exit Codes Reference
 
 | Code | Meaning |
 |------|---------|
 | `0` | No regression. Also `-h`. |
-| `1` | At least one metric regressed, a cap warning with `--fail-on-cap-warning`, a function removed with `--fail-on-removed` (unless allowed), or a call failed on the network with `--execute`. |
+| `1` | At least one metric regressed, a warning with `--fail-on-warning`, a cap warning with `--fail-on-cap-warning`, a function removed with `--fail-on-removed` (unless allowed), or a call failed on the network with `--execute`. |
 | `2` | The run could not compare: bad or missing flags (including both `--new` and `--fixture`, a `--rpc-url` without an `http`/`https` scheme, `--inclusion-fee` outside 100 to 4294967295, `--inclusion-fee` and `--max-total-fee` without `--execute`, or an `--only`/`--skip` pattern that matches nothing, is malformed, or leaves no calls), an RPC response that does not answer the request, unreadable or invalid files, an unsupported `schema_version`, a fixture or `--new` snapshot that repeats a function name, an RPC failure, a call whose simulation would restore archived contract state (its cost would not be the call's own), a `--output-json` or `--output-report-json` file that could not be written, an interrupted run (Ctrl-C), or, with `--execute`, a missing or invalid key, a fixture transaction from another account, the public network, or a call that could not be submitted or was not applied in time. |
+
+Every message behind exit code `2` that a normal run can print, with its cause and fix, is in [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
 stdout carries only the Markdown report, so it can be redirected or posted as-is, except with `--output-json -` where stdout carries the snapshot JSON and the report goes to stderr. Usage, progress and error messages go to stderr; on an error, stdout is empty, except when only writing `--output-json` or `--output-report-json` failed: the report is printed first, then the run exits `2`, and except with `--keep-going`, which reports the calls that worked.
 
@@ -477,6 +740,7 @@ stdout carries only the Markdown report, so it can be redirected or posted as-is
 - See [`CONTRIBUTING.md`](./CONTRIBUTING.md) before opening a pull request.
 - **JSON Schema:** The tool expects snapshots to follow a specific JSON schema. See the [`SCHEMA.md`](./SCHEMA.md) file for the exact data structure required.
 - **Architecture & History:** How core fits with the Action and the dashboard, how it measures, and why: [`ARCHITECTURE.md`](./ARCHITECTURE.md). Changes per release: [`CHANGELOG.md`](./CHANGELOG.md).
+
 - **Integration:** This core binary is designed to be used independently or wrapped by our GitHub Action (`soroban-budget-action`) for seamless CI/CD integration.
-- **Community:** Questions and ideas: [GitHub Discussions](https://github.com/BudgetGate/soroban-budget-core/discussions). Contributions are welcome; see [`CONTRIBUTING.md`](CONTRIBUTING.md) and the [open issues](https://github.com/BudgetGate/soroban-budget-core/issues).
+- **Community:** Questions and ideas: [GitHub Discussions](https://github.com/BudgetGate/soroban-budget-core/discussions). Contributions are welcome; see [`CONTRIBUTING.md`](./CONTRIBUTING.md) and the [open issues](https://github.com/BudgetGate/soroban-budget-core/issues).
 - **Security:** Report vulnerabilities privately; see [`SECURITY.md`](./SECURITY.md).

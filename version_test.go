@@ -86,8 +86,10 @@ func TestVersionVerboseFlag(t *testing.T) {
 
 	stdout.Reset()
 	stderr.Reset()
+	// Without --version, --verbose is a run with more detail, which needs --new or --fixture.
 	assert.Equal(t, exitError, run(context.Background(), []string{"--verbose"}, strings.NewReader(""), &stdout, &stderr))
-	assert.Contains(t, stderr.String(), "--verbose only works with --version")
+	assert.Contains(t, stderr.String(), "Must provide either --new or --fixture.")
+	assert.Empty(t, stdout.String())
 }
 
 // The binary the tests run is built from a checkout or a CI workspace; whatever it is, the

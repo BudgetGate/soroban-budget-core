@@ -1,0 +1,4 @@
+# Only the two Linux binaries go into the image (see Dockerfile).
+*
+!dist/budget-core-linux-amd64
+!dist/budget-core-linux-arm64

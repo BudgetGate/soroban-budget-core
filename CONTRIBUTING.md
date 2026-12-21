@@ -43,6 +43,16 @@ go run github.com/kisielk/errcheck@v1.30.0 -exclude .github/errcheck-excludes.tx
 
 Both run on the Go version in `go.mod`, and on `cmd/genfixture` like everything else. The rules are in the repository: `staticcheck.conf` turns every staticcheck check on (none is turned off), and `.github/errcheck-excludes.txt` lists the few calls whose error may be ignored, each with the reason. An unchecked error can hide a wrong measurement, so everything else must be handled. To silence one finding, fix the code, or put `//lint:ignore CHECK reason` on that line.
 
+### Shell scripts
+
+CI's `shell-scripts` job runs ShellCheck v0.12.0 on every `*.sh` file in the repository. Run it locally with that version (`shellcheck --version`):
+
+```bash
+git ls-files -z '*.sh' | xargs -0 shellcheck
+```
+
+Fix a finding without changing what the script does; disable one only on its line, with `# shellcheck disable=SCxxxx` and the reason. `testdata/counter/redeploy.sh` is tested by `redeploy_script_test.go`, which runs it with fake `stellar`, `go` and `budget-core` commands and needs only bash (it is skipped on Windows): `go test -run Redeploy .`. `install.sh` is run on Linux and macOS by the `Install script` workflow when it changes, and weekly.
+
 Line endings are fixed to LF by `.gitattributes`, so `gofmt -l .` works on Windows too. If you cloned before that file existed, delete the Go files and run `git checkout -- .` to refresh them.
 
 ## Rules for changes

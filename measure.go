@@ -58,8 +58,8 @@ func measureCall(ctx context.Context, rpcURL string, f FixtureEntry, caps map[st
 // measureFixture measures the calls in order. Without keepGoing it stops at the first failure.
 // With it, a failed call is recorded and the rest are still measured, unless the RPC itself has
 // stopped answering: then every later call would fail the same way, and stopped is true.
-// Each failure is printed to stderr as it happens.
-func measureFixture(ctx context.Context, rpcURL string, fixtures []FixtureEntry, caps map[string]int64, keepGoing bool, concurrency int, stderr io.Writer) (calls []measuredCall, failures []callFailure, stopped bool) {
+// Each failure is printed to stderr as it happens; progress lines go to progressOut.
+func measureFixture(ctx context.Context, rpcURL string, fixtures []FixtureEntry, caps map[string]int64, keepGoing bool, concurrency int, stderr, progressOut io.Writer) (calls []measuredCall, failures []callFailure, stopped bool) {
 	type result struct {
 		call    measuredCall
 		failure *callFailure
@@ -68,7 +68,7 @@ func measureFixture(ctx context.Context, rpcURL string, fixtures []FixtureEntry,
 	total := len(fixtures)
 	results := make([]result, total)
 	measureStart := time.Now()
-	progress := &progressWriter{w: stderr}
+	progress := &progressWriter{w: progressOut}
 	parent := ctx
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()

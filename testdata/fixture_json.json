@@ -1,0 +1,32 @@
+[
+  {
+    "name": "balance_check",
+    "fixture_id": "test_balance",
+    "contract": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+    "function": "balance",
+    "source": "GAUCRY35HXVR46RCJVZ6TEDTWAKIAYEXBC25POJ4MPEPEBELU2RDCQJJ",
+    "args": [
+      {
+        "address": "GAUCRY35HXVR46RCJVZ6TEDTWAKIAYEXBC25POJ4MPEPEBELU2RDCQJJ"
+      }
+    ]
+  },
+  {
+    "name": "transfer_to_contract",
+    "fixture_id": "test_transfer_to_contract",
+    "contract": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+    "function": "transfer",
+    "source": "GAUCRY35HXVR46RCJVZ6TEDTWAKIAYEXBC25POJ4MPEPEBELU2RDCQJJ",
+    "args": [
+      {
+        "address": "GAUCRY35HXVR46RCJVZ6TEDTWAKIAYEXBC25POJ4MPEPEBELU2RDCQJJ"
+      },
+      {
+        "address": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"
+      },
+      {
+        "i128": "10000000"
+      }
+    ]
+  }
+]

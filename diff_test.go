@@ -175,6 +175,28 @@ func TestCompareSnapshots(t *testing.T) {
 	}
 }
 
+func TestFormatDiffs_EscapesMentionsAndLinks(t *testing.T) {
+	results := []DiffResult{
+		{FunctionName: "@someone", Metric: "CPUInstructions", BaselineValue: 100, NewValue: 150, AbsoluteCapPct: 10, HasCap: true},
+		{FunctionName: "@org/team", Metric: "CPUInstructions", BaselineValue: 100, NewValue: 150, AbsoluteCapPct: 10, HasCap: true},
+		{FunctionName: "#123", Metric: "CPUInstructions", BaselineValue: 100, NewValue: 150, AbsoluteCapPct: 10, HasCap: true},
+		{FunctionName: "GH-123", Metric: "CPUInstructions", BaselineValue: 100, NewValue: 150, AbsoluteCapPct: 10, HasCap: true},
+		{FunctionName: "https://example.com", Metric: "CPUInstructions", BaselineValue: 100, NewValue: 150, AbsoluteCapPct: 10, HasCap: true},
+		{FunctionName: "www.example.com", Metric: "CPUInstructions", BaselineValue: 100, NewValue: 150, AbsoluteCapPct: 10, HasCap: true},
+		{FunctionName: "gh-7 and HTTP://x.org and WWW.x.org", Metric: "CPUInstructions", BaselineValue: 100, NewValue: 150, AbsoluteCapPct: 10, HasCap: true},
+		{FunctionName: "transfer_from", Metric: "CPUInstructions", BaselineValue: 100, NewValue: 150, AbsoluteCapPct: 10, HasCap: true},
+	}
+	report := FormatDiffs(results)
+	assert.Contains(t, report, "<span>@</span>someone")
+	assert.Contains(t, report, "<span>@</span>org/team")
+	assert.Contains(t, report, "<span>#</span>123")
+	assert.Contains(t, report, "GH<span>-</span>123")
+	assert.Contains(t, report, "https<span>:</span>//example.com")
+	assert.Contains(t, report, "www<span>.</span>example.com")
+	assert.Contains(t, report, "gh<span>-</span>7 and HTTP<span>:</span>//x.org and WWW<span>.</span>x.org")
+	assert.Contains(t, report, "| transfer_from |", "ordinary names print as before")
+}
+
 func TestFormatDiffs(t *testing.T) {
 	tests := []struct {
 		name string
@@ -247,7 +269,7 @@ func TestFormatDiffs(t *testing.T) {
 		{
 			name: "name with HTML and an image",
 			res:  DiffResult{FunctionName: "<!-- x --><img src=y>![p](https://e/b.svg)", Removed: true},
-			want: "| &lt;!-- x --&gt;&lt;img src=y&gt;!\\[p\\](https://e/b.svg) | — |",
+			want: "| &lt;!-- x --&gt;&lt;img src=y&gt;!\\[p\\](https<span>:</span>//e/b.svg) | — |",
 		},
 		{
 			name: "name with code span and escapes",

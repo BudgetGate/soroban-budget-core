@@ -11,7 +11,7 @@ import (
 const helpWidth = 78
 
 // shortUsage is the line shown after a usage error, with a pointer to the full help.
-const shortUsage = "Usage: budget-core [--baseline <file>] [options]\n       budget-core [--baseline <file>] --new <file> | --fixture <file>\nRun budget-core --help for every option, with examples."
+const shortUsage = "Usage: budget-core [--baseline <file>] [options]\n       budget-core [--baseline <file>] --new <file> | --fixture <file>\n       budget-core scaffold --contract <C...> [--output <file>]\nRun budget-core --help for every option, with examples."
 
 // helpFlag is a flag as --help lists it: its name and the placeholder shown for its value.
 type helpFlag struct{ name, value string }
@@ -25,17 +25,21 @@ type helpGroup struct {
 // newFlagSet is missing here, or listed here but not defined.
 func helpGroups() []helpGroup {
 	return []helpGroup{
-		{"Inputs", []helpFlag{{"baseline", "file"}, {"new", "file"}, {"fixture", "file"}, {"sim-concurrency", "n"}, {"commit-sha", "sha"}, {"only", "pattern"}, {"skip", "pattern"}}},
+		{"Inputs", []helpFlag{{"config", "file"}, {"baseline", "file"}, {"reference", "file"}, {"new", "file"}, {"fixture", "file|glob"}, {"sim-concurrency", "n"}, {"commit-sha", "sha"}, {"only", "pattern"}, {"skip", "pattern"}}},
 		{"Thresholds (0 disables a check)", []helpFlag{
-			{"thresholds", "file"}, {"max-delta-pct", "pct"}, {"max-cpu-increase", "n"}, {"max-read-bytes-increase", "n"},
-			{"max-write-bytes-increase", "n"}, {"max-read-entries-increase", "n"}, {"max-write-entries-increase", "n"},
-			{"cap-warning-pct", "pct"}, {"fail-on-cap-warning", ""}, {"ttl-warning-ledgers", "ledgers"},
+			{"thresholds", "file"}, {"budget", "file"}, {"max-delta-pct", "pct"}, {"max-reference-delta-pct", "pct"}, {"warn-delta-pct", "pct"}, {"improvement-pct", "pct"},
+			{"max-cpu-increase", "n"}, {"max-read-bytes-increase", "n"}, {"max-write-bytes-increase", "n"}, {"max-read-entries-increase", "n"}, {"max-write-entries-increase", "n"},
+			{"warn-cpu-increase", "n"}, {"warn-read-bytes-increase", "n"}, {"warn-write-bytes-increase", "n"}, {"warn-read-entries-increase", "n"}, {"warn-write-entries-increase", "n"},
+			{"min-cpu-decrease", "n"}, {"min-read-bytes-decrease", "n"}, {"min-write-bytes-decrease", "n"}, {"min-read-entries-decrease", "n"}, {"min-write-entries-decrease", "n"},
+			{"ceiling-cpu", "n"}, {"ceiling-read-bytes", "n"}, {"ceiling-write-bytes", "n"}, {"ceiling-read-entries", "n"}, {"ceiling-write-entries", "n"},
+			{"cap-warning-pct", "pct"}, {"fail-on-cap-warning", ""}, {"fail-on-warning", ""}, {"ttl-warning-ledgers", "ledgers"},
+			{"stale-baseline-pct", "pct"}, {"fail-on-stale-baseline", ""},
 			{"fail-on-removed", ""}, {"allow-removed", "name"},
 		}},
-		{"Network", []helpFlag{{"rpc-url", "url"}, {"rpc-timeout", "duration"}, {"rpc-retries", "n"}, {"user-agent-suffix", "token"}, {"expect-network", "name"}, {"show-caps", ""}, {"keep-going", ""}, {"max-duration", "duration"}}},
-		{"Output", []helpFlag{{"output-json", "file"}, {"output-report-json", "file"}, {"sort", "order"}, {"top", "n"}, {"full-table", ""}, {"show-results", ""}, {"show-state-changes", ""}, {"show-footprint", ""}, {"dry-run", ""}}},
+		{"Network", []helpFlag{{"rpc-url", "url"}, {"fallback-rpc-url", "url"}, {"rpc-rps", "n"}, {"rpc-timeout", "duration"}, {"rpc-retries", "n"}, {"user-agent-suffix", "token"}, {"expect-network", "name"}, {"show-caps", ""}, {"keep-going", ""}, {"max-duration", "duration"}}},
+		{"Output", []helpFlag{{"output-json", "file"}, {"output-report-json", "file"}, {"format", "markdown|text"}, {"template", "file"}, {"layout", "full|compact"}, {"output-report-csv", "file"}, {"output-junit", "file"}, {"output-report-html", "file"}, {"sort", "order"}, {"top", "n"}, {"full-table", ""}, {"show-results", ""}, {"show-state-changes", ""}, {"show-footprint", ""}, {"show-entry-types", ""}, {"dry-run", ""}, {"ascii", ""}}},
 		{"Execution (changes ledger state; needs --fixture)", []helpFlag{{"execute", ""}, {"execute-only", "name"}, {"execute-timeout", "duration"}, {"inclusion-fee", "stroops"}, {"max-total-fee", "stroops"}, {"explorer-url", "url"}}},
-		{"Other", []helpFlag{{"version", ""}, {"verbose", ""}}},
+		{"Other", []helpFlag{{"version", ""}, {"verbose", ""}, {"quiet", ""}}},
 	}
 }
 
@@ -51,7 +55,16 @@ const helpExamples = `Examples:
 
   Measure, save the result as the next baseline, and fail on any rise over 5%:
     budget-core --baseline snapshot.json --fixture fixture.json \
-      --output-json snapshot.json --max-delta-pct 5`
+      --output-json snapshot.json --max-delta-pct 5
+
+  Validate, merge, and keep a local history (offline):
+    budget-core validate snapshot.json
+    budget-core merge a.json b.json --output merged.json
+    budget-core history append --history history.json snapshot.json
+    budget-core history report history.json
+
+  Write a fixture skeleton from a deployed contract's spec:
+    budget-core scaffold --contract C... --output fixture.json`
 
 const helpExit = `Exit codes:
   0  no regression (also -h and --version)
@@ -69,12 +82,24 @@ const helpEnv = `Environment:
                           from the environment; never printed.
   BUDGET_GATE_AUTH_KEYS   Secret keys of other accounts whose approval a call
                           needs with --execute, separated by commas or spaces.
-                          Never printed.`
+                          Never printed.
+  BUDGET_GATE_ASCII       Set to 1 to turn on --ascii; the flag wins when given.
+  SOROBAN_RPC_HEADERS     Custom HTTP headers for RPC requests, as
+                          "Name: value" pairs separated by semicolons or
+                          newlines (for example "Authorization: Bearer ...;
+                          X-API-Key: ..."). Values are never printed, and
+                          headers are not sent after a redirect to another host.
+
+Config file:
+  --config reads JSON whose keys are flag names (for example "max-delta-pct").
+  When --config is not given, .budgetgate.json in the current directory is used
+  if it exists. Precedence: flag > config file > default. The secret key is
+  never read from the config file.`
 
 // writeHelp prints the help text: description, examples, grouped flags, exit codes, environment.
 // Each flag's description comes from the flag itself, so the text cannot drift from the code.
 func writeHelp(w io.Writer, fs *flag.FlagSet) {
-	fmt.Fprintf(w, "%s\n\nUsage: budget-core [--baseline <file>] [options]\n       budget-core [--baseline <file>] --new <file> | --fixture <file>\n\n%s\n", helpIntro, helpExamples)
+	fmt.Fprintf(w, "%s\n\nUsage: budget-core [--baseline <file>] [options]\n       budget-core [--baseline <file>] --new <file> | --fixture <file>\n       budget-core accept --baseline <file> --new <file> --only <name> \\\n                          --output <file>\n\n%s\n\n%s\n", helpIntro, helpExamples, subcommandHelp)
 	for _, g := range helpGroups() {
 		fmt.Fprintf(w, "\n%s:\n", g.title)
 		for _, hf := range g.flags {
