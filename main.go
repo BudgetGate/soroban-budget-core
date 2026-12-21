@@ -493,13 +493,11 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	fixtureArgs := slices.DeleteFunc(slices.Clone(*o.fixtures), func(a string) bool { return a == "" })
 	*o.fixture = strings.Join(fixtureArgs, ", ")
 	baselinePath, newPath, fixturePath, rpcURL := o.baseline, o.newPath, o.fixture, o.rpcURL
-	outputJSON, outputReportJSON, commitSHA, expectNetwork, thresholdsPath := o.outputJSON, o.outputReportJSON, o.commitSHA, o.expectNetwork, o.thresholds
+	outputJSON, outputReportJSON, expectNetwork, thresholdsPath := o.outputJSON, o.outputReportJSON, o.expectNetwork, o.thresholds
 	capWarningPct, staleBaselinePct := o.capWarningPct, o.staleBaselinePct
-	simConcurrency := o.simConcurrency
 	failOnCapWarning, failOnWarning, failOnStaleBaseline, showVersion, execute, showCaps := o.failOnCapWarning, o.failOnWarning, o.failOnStaleBaseline, o.showVersion, o.execute, o.showCaps
 	failOnRemoved, fullTable := o.failOnRemoved, o.fullTable
 	showFootprint := o.showFootprint
-	ttlWarningLedgers := *o.ttlWarningLedgers
 	// --ascii wins over BUDGET_GATE_ASCII; the flag is checked with Visit so an explicit
 	// --ascii=false turns the environment setting off.
 	asciiFlagSet := false
@@ -769,117 +767,13 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	var execResults []ExecResult
 	var calls []measuredCall
 	var failures []callFailure
-	var footprints []Footprint
 
 	if *fixturePath != "" {
-		fmt.Fprintf(progressOut, "Simulating transactions from fixture via %s...\n", redactURL(currentURL))
-
-		if executor != nil {
-			if caps.Passphrase == network.PublicNetworkPassphrase {
-				fmt.Fprintln(stderr, "--execute does not run on the public network: it submits every fixture call and changes ledger state.")
-				return exitError
-			}
-			executor.Passphrase = caps.Passphrase
+		fr := measureFixtureRun(ctx, o, caps, fixtures, skips, executor, currentURL, remainingFallbacks, outOfTime, stderr, progressOut)
+		if fr.code != exitOK {
+			return fr.code
 		}
-
-		// Plain-JSON fixture calls are built here, after the network caps are known and before any
-		// measurement, so they use the same measure and execution path as XDR fixtures.
-		if err := resolveFixtureCalls(ctx, currentURL, fixtures); err != nil {
-			fmt.Fprintf(stderr, "Error: %v\n", err)
-			return exitError
-		}
-
-		var stopped bool
-		for {
-			calls, failures, stopped = measureFixture(ctx, currentURL, fixtures, caps.Limits, *o.keepGoing, *simConcurrency, stderr, progressOut)
-			if ctx.Err() != nil || !hasUnusableFailure(failures) {
-				break
-			}
-			nextURL, rest, ok := switchProvider(ctx, remainingFallbacks, caps.Passphrase, stderr)
-			if !ok {
-				break
-			}
-			currentURL, remainingFallbacks = nextURL, rest
-			fmt.Fprintf(progressOut, "Restarting measurement from the first call via %s.\n", redactURL(currentURL))
-			calls, failures, stopped = nil, nil, false
-		}
-		if executor != nil {
-			executor.RPCURL = currentURL
-		}
-		if stopped {
-			progress := fmt.Sprintf("%d of %d calls were measured", len(calls), len(fixtures))
-			if len(failures) > 0 {
-				progress += ", measuring " + strconv.Quote(failures[len(failures)-1].Name) + " was in progress"
-			}
-			if executor != nil {
-				progress += "; no transaction was submitted"
-			}
-			if outOfTime(progress) {
-				return exitError
-			}
-		}
-		if stopped {
-			if *o.keepGoing {
-				writeFailureSummary(stderr, failures, len(fixtures), len(fixtures)-len(calls)-len(failures))
-				noteSnapshotSkipped(stderr, *outputJSON)
-			}
-			return exitError
-		}
-		var funcs []FunctionCost
-		for _, c := range calls {
-			funcs = append(funcs, c.Cost)
-			footprints = append(footprints, c.Footprint)
-		}
-
-		// A fixture run always reads the network caps, so the network is known here.
-		newSnapshot = &Snapshot{
-			SchemaVersion: CurrentSchemaVersion,
-			Network:       networkName(caps.Passphrase),
-			GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
-			CommitSHA:     *commitSHA,
-			Functions:     funcs,
-		}
-
-		// Check TTLs after measuring every call, before any execution can change state. Warnings
-		// never affect the exit code or the report.
-		CheckExpiringContracts(context.WithoutCancel(ctx), currentURL, footprints, caps.Passphrase, ttlWarningLedgers, stderr)
-
-		// Every call is measured before any runs, so execution never changes the measured state.
-		if executor != nil && len(failures) > 0 {
-			// The run already fails, so nothing is submitted.
-			fmt.Fprintln(stderr, "Nothing was executed, because not every call could be measured.")
-			for _, f := range fixtures {
-				execResults = append(execResults, ExecResult{Name: f.Name, NotRun: "not every call could be measured"})
-			}
-		} else if executor != nil {
-			// Ctrl-C stops the wait; the hashes of what was already submitted are printed below.
-			execCtx, stop := signal.NotifyContext(ctx, os.Interrupt)
-			defer stop()
-			for i, f := range fixtures {
-				if reason, skip := skips[f.Name]; skip {
-					execResults = append(execResults, ExecResult{Name: f.Name, NotRun: reason})
-					fmt.Fprintf(stderr, "Result %s: NOT RUN: %s\n", f.Name, reason)
-					continue
-				}
-				fmt.Fprintf(progressOut, "Executing %s...\n", f.Name)
-				start := time.Now()
-				res, err := executor.Execute(execCtx, f)
-				res.SimulatedCPU = funcs[i].CPUInstructions
-				if err != nil {
-					if !outOfTime(fmt.Sprintf("%d of %d calls were measured, executing %s was in progress; submitted transactions may still be applied", len(funcs), len(fixtures), strconv.Quote(f.Name))) {
-						fmt.Fprintf(stderr, "Failed to execute %s: %v\n", f.Name, err)
-						writeDiagnostics(stderr, err)
-					}
-					reportSubmitted(stderr, append(execResults, res))
-					return exitError
-				}
-				execResults = append(execResults, res)
-				fmt.Fprintf(stderr, "Result %s: %s in %s\n", f.Name, executionOutcome(res), time.Since(start).Round(time.Millisecond))
-			}
-			if !slices.ContainsFunc(execResults, func(r ExecResult) bool { return r.TxHash != "" }) {
-				fmt.Fprintln(stderr, "Warning: nothing was executed: no call was submitted (see NOT RUN in the table).")
-			}
-		}
+		newSnapshot, calls, failures, execResults = fr.newSnapshot, fr.calls, fr.failures, fr.execResults
 	} else {
 		newSnapshot, code = readSnapshot("new snapshot", *newPath, stdin, stderr)
 		if code != exitOK {
@@ -1176,6 +1070,138 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		failOnCapWarning: *failOnCapWarning, failOnStaleBaseline: *failOnStaleBaseline, failOnWarning: *failOnWarning,
 		capWarningPct: thresholds.CapWarningPct, staleBaselinePct: *staleBaselinePct, maxReferenceDeltaPct: *o.maxReferenceDeltaPct,
 	})
+}
+
+// fixtureRun is what measuring a fixture returns: the new snapshot, each measured call and
+// each failure, and with --execute each result. code is exitOK unless the run ends here.
+type fixtureRun struct {
+	newSnapshot *Snapshot
+	calls       []measuredCall
+	failures    []callFailure
+	execResults []ExecResult
+	code        int
+}
+
+// measureFixtureRun simulates every fixture call, moving to a --fallback-rpc-url when the
+// provider cannot be used, builds the new snapshot from the calls and, with --execute, submits
+// each call once all of them are measured.
+func measureFixtureRun(ctx context.Context, o *options, caps NetworkCaps, fixtures []FixtureEntry, skips map[string]string, executor *Executor, currentURL string, remainingFallbacks []string, outOfTime func(string) bool, stderr, progressOut io.Writer) fixtureRun {
+	simConcurrency, outputJSON, commitSHA, ttlWarningLedgers := o.simConcurrency, o.outputJSON, o.commitSHA, *o.ttlWarningLedgers
+	var newSnapshot *Snapshot
+	var execResults []ExecResult
+	var calls []measuredCall
+	var failures []callFailure
+	var footprints []Footprint
+
+	fmt.Fprintf(progressOut, "Simulating transactions from fixture via %s...\n", redactURL(currentURL))
+
+	if executor != nil {
+		if caps.Passphrase == network.PublicNetworkPassphrase {
+			fmt.Fprintln(stderr, "--execute does not run on the public network: it submits every fixture call and changes ledger state.")
+			return fixtureRun{code: exitError}
+		}
+		executor.Passphrase = caps.Passphrase
+	}
+
+	// Plain-JSON fixture calls are built here, after the network caps are known and before any
+	// measurement, so they use the same measure and execution path as XDR fixtures.
+	if err := resolveFixtureCalls(ctx, currentURL, fixtures); err != nil {
+		fmt.Fprintf(stderr, "Error: %v\n", err)
+		return fixtureRun{code: exitError}
+	}
+
+	var stopped bool
+	for {
+		calls, failures, stopped = measureFixture(ctx, currentURL, fixtures, caps.Limits, *o.keepGoing, *simConcurrency, stderr, progressOut)
+		if ctx.Err() != nil || !hasUnusableFailure(failures) {
+			break
+		}
+		nextURL, rest, ok := switchProvider(ctx, remainingFallbacks, caps.Passphrase, stderr)
+		if !ok {
+			break
+		}
+		currentURL, remainingFallbacks = nextURL, rest
+		fmt.Fprintf(progressOut, "Restarting measurement from the first call via %s.\n", redactURL(currentURL))
+		calls, failures, stopped = nil, nil, false
+	}
+	if executor != nil {
+		executor.RPCURL = currentURL
+	}
+	if stopped {
+		progress := fmt.Sprintf("%d of %d calls were measured", len(calls), len(fixtures))
+		if len(failures) > 0 {
+			progress += ", measuring " + strconv.Quote(failures[len(failures)-1].Name) + " was in progress"
+		}
+		if executor != nil {
+			progress += "; no transaction was submitted"
+		}
+		if outOfTime(progress) {
+			return fixtureRun{code: exitError}
+		}
+	}
+	if stopped {
+		if *o.keepGoing {
+			writeFailureSummary(stderr, failures, len(fixtures), len(fixtures)-len(calls)-len(failures))
+			noteSnapshotSkipped(stderr, *outputJSON)
+		}
+		return fixtureRun{code: exitError}
+	}
+	var funcs []FunctionCost
+	for _, c := range calls {
+		funcs = append(funcs, c.Cost)
+		footprints = append(footprints, c.Footprint)
+	}
+
+	// A fixture run always reads the network caps, so the network is known here.
+	newSnapshot = &Snapshot{
+		SchemaVersion: CurrentSchemaVersion,
+		Network:       networkName(caps.Passphrase),
+		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
+		CommitSHA:     *commitSHA,
+		Functions:     funcs,
+	}
+
+	// Check TTLs after measuring every call, before any execution can change state. Warnings
+	// never affect the exit code or the report.
+	CheckExpiringContracts(context.WithoutCancel(ctx), currentURL, footprints, caps.Passphrase, ttlWarningLedgers, stderr)
+
+	// Every call is measured before any runs, so execution never changes the measured state.
+	if executor != nil && len(failures) > 0 {
+		// The run already fails, so nothing is submitted.
+		fmt.Fprintln(stderr, "Nothing was executed, because not every call could be measured.")
+		for _, f := range fixtures {
+			execResults = append(execResults, ExecResult{Name: f.Name, NotRun: "not every call could be measured"})
+		}
+	} else if executor != nil {
+		// Ctrl-C stops the wait; the hashes of what was already submitted are printed below.
+		execCtx, stop := signal.NotifyContext(ctx, os.Interrupt)
+		defer stop()
+		for i, f := range fixtures {
+			if reason, skip := skips[f.Name]; skip {
+				execResults = append(execResults, ExecResult{Name: f.Name, NotRun: reason})
+				fmt.Fprintf(stderr, "Result %s: NOT RUN: %s\n", f.Name, reason)
+				continue
+			}
+			fmt.Fprintf(progressOut, "Executing %s...\n", f.Name)
+			start := time.Now()
+			res, err := executor.Execute(execCtx, f)
+			res.SimulatedCPU = funcs[i].CPUInstructions
+			if err != nil {
+				if !outOfTime(fmt.Sprintf("%d of %d calls were measured, executing %s was in progress; submitted transactions may still be applied", len(funcs), len(fixtures), strconv.Quote(f.Name))) {
+					fmt.Fprintf(stderr, "Failed to execute %s: %v\n", f.Name, err)
+					writeDiagnostics(stderr, err)
+				}
+				reportSubmitted(stderr, append(execResults, res))
+				return fixtureRun{code: exitError}
+			}
+			execResults = append(execResults, res)
+			fmt.Fprintf(stderr, "Result %s: %s in %s\n", f.Name, executionOutcome(res), time.Since(start).Round(time.Millisecond))
+		}
+		if !slices.ContainsFunc(execResults, func(r ExecResult) bool { return r.TxHash != "" }) {
+			fmt.Fprintln(stderr, "Warning: nothing was executed: no call was submitted (see NOT RUN in the table).")
+		}
+	}
+	return fixtureRun{newSnapshot: newSnapshot, calls: calls, failures: failures, execResults: execResults, code: exitOK}
 }
 
 // verdict is what decides the exit code once the report and the files are written.
