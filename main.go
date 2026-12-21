@@ -241,109 +241,25 @@ type runServer struct {
 	Version RPCVersion
 }
 
-// parseArgs parses the command line and applies the config file, if one is used. done is true
-// when the run ends here, after help or an error that has been printed, and code is its exit code.
-func parseArgs(args []string, stdout, stderr io.Writer) (fs *flag.FlagSet, o *options, code int, done bool) {
-	fs, o = newFlagSet()
-	// The flag package would print its own message and usage; both are written below instead.
-	fs.SetOutput(io.Discard)
-	fs.Usage = func() {}
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			writeHelp(stdout, fs)
-			return fs, o, exitOK, true
-		}
-		fmt.Fprintln(stderr, parseErrorMessage(fs, err))
-		fmt.Fprintln(stderr, shortUsage)
-		return fs, o, exitError, true
-	}
-	// A config file sets the flags that were not given; it is read before any value is used.
-	if !*o.showVersion {
-		configSrc, hasConfig, err := resolveConfigPath(fs, *o.configPath)
-		if err != nil {
-			fmt.Fprintf(stderr, "%s.\n", upperFirst(err.Error()))
-			fmt.Fprintln(stderr, shortUsage)
-			return fs, o, exitError, true
-		}
-		if hasConfig {
-			if err := applyConfig(fs, configSrc, stderr); err != nil {
-				fmt.Fprintf(stderr, "%s.\n", upperFirst(err.Error()))
-				return fs, o, exitError, true
-			}
-		}
-	}
-	return fs, o, exitOK, false
-}
-
-func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, server *runServer) int {
-	fs, o, parsedCode, done := parseArgs(args, stdout, stderr)
-	if done {
-		return parsedCode
-	}
-	// o.fixture names the fixture inputs for checks and messages; the files are read from o.fixtures.
-	fixtureArgs := slices.DeleteFunc(slices.Clone(*o.fixtures), func(a string) bool { return a == "" })
-	*o.fixture = strings.Join(fixtureArgs, ", ")
-	baselinePath, newPath, fixturePath, rpcURL := o.baseline, o.newPath, o.fixture, o.rpcURL
-	outputJSON, outputReportJSON, commitSHA, expectNetwork, thresholdsPath := o.outputJSON, o.outputReportJSON, o.commitSHA, o.expectNetwork, o.thresholds
+// validateOptions checks the options against each other and returns the thresholds they set and
+// every problem found, in the order they are printed. It reads only the options: nothing is
+// printed and nothing is opened.
+func validateOptions(fs *flag.FlagSet, o *options, fixtureArgs []string) (Thresholds, []string) {
+	baselinePath, newPath, fixturePath, rpcURL, outputJSON := o.baseline, o.newPath, o.fixture, o.rpcURL, o.outputJSON
 	maxDeltaPct, warnDeltaPct, improvementPct, capWarningPct, staleBaselinePct := o.maxDeltaPct, o.warnDeltaPct, o.improvementPct, o.capWarningPct, o.staleBaselinePct
 	simConcurrency := o.simConcurrency
-	failOnCapWarning, failOnWarning, failOnStaleBaseline, showVersion, execute, showCaps := o.failOnCapWarning, o.failOnWarning, o.failOnStaleBaseline, o.showVersion, o.execute, o.showCaps
-	failOnRemoved, fullTable := o.failOnRemoved, o.fullTable
-	showFootprint := o.showFootprint
+	failOnCapWarning, failOnStaleBaseline, execute, showCaps := o.failOnCapWarning, o.failOnStaleBaseline, o.execute, o.showCaps
+	failOnRemoved, showFootprint := o.failOnRemoved, o.showFootprint
 	maxIncrease, warnIncrease, minDecrease, ceilings := o.maxIncrease, o.warnIncrease, o.minDecrease, o.ceilings
 	ttlWarningLedgers := *o.ttlWarningLedgers
-	// --ascii wins over BUDGET_GATE_ASCII; the flag is checked with Visit so an explicit
-	// --ascii=false turns the environment setting off.
-	asciiFlagSet := false
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "ascii" {
-			asciiFlagSet = true
-		}
-	})
-	ascii := *o.ascii
-	if !asciiFlagSet {
-		ascii = envEnabled(os.Getenv(asciiEnv))
-	}
-	if ascii {
-		stdout = asciiWriter{stdout}
-		stderr = asciiWriter{stderr}
-	}
-	inclusionFee, maxTotalFee, verbose, executeOnly := o.inclusionFee, o.maxTotalFee, o.verbose, *o.executeOnly
+	inclusionFee, maxTotalFee := o.inclusionFee, o.maxTotalFee
 	rpcRPS := *o.rpcRPS
-	fallbackRPCs := append([]string(nil), (*o.fallbackRPCURLs)...)
+	fallbackRPCs := *o.fallbackRPCURLs
 	rpcTimeout, rpcRetries, sortOrder, top := *o.rpcTimeout, *o.rpcRetries, *o.sortOrder, *o.top
 	allowRemoved := *o.allowRemoved
 	userAgentSuffix := *o.userAgentSuffix
-	only, skip := *o.only, *o.skip
-	hasFilter := len(only) > 0 || len(skip) > 0
-	if *rpcURL == "" {
-		*rpcURL = envOrDefault(rpcURLEnv, defaultRPCURL)
-	}
-	if *verbose && *o.quiet {
-		fmt.Fprintln(stderr, "Use only one of --quiet and --verbose.")
-		return exitError
-	}
-	// Progress lines go here: stderr, or nowhere with --quiet. Warnings and errors always go to
-	// stderr.
-	progressOut := stderr
-	if *o.quiet {
-		progressOut = io.Discard
-	}
-	var verboseOut *progressWriter
-	if *verbose && !*showVersion {
-		verboseOut = &progressWriter{w: stderr}
-	}
-	if *showVersion {
-		if *verbose {
-			fmt.Fprint(stdout, verboseVersion())
-		} else {
-			fmt.Fprintf(stdout, "budget-core %s\n", currentVersion())
-		}
-		return exitOK
-	}
+	hasFilter := len(*o.only) > 0 || len(*o.skip) > 0
 
-	// Every problem with the options is collected and printed together, so fixing one does not
-	// reveal the next.
 	var problems []string
 	thresholds := Thresholds{
 		MaxDeltaPct: *maxDeltaPct, WarnDeltaPct: *warnDeltaPct, ImprovementPct: *improvementPct,
@@ -531,6 +447,112 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	if *o.format != "markdown" && *o.format != "text" {
 		problems = append(problems, fmt.Sprintf("--format must be markdown or text, got %q.", *o.format))
 	}
+	return thresholds, problems
+}
+
+// parseArgs parses the command line and applies the config file, if one is used. done is true
+// when the run ends here, after help or an error that has been printed, and code is its exit code.
+func parseArgs(args []string, stdout, stderr io.Writer) (fs *flag.FlagSet, o *options, code int, done bool) {
+	fs, o = newFlagSet()
+	// The flag package would print its own message and usage; both are written below instead.
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {}
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			writeHelp(stdout, fs)
+			return fs, o, exitOK, true
+		}
+		fmt.Fprintln(stderr, parseErrorMessage(fs, err))
+		fmt.Fprintln(stderr, shortUsage)
+		return fs, o, exitError, true
+	}
+	// A config file sets the flags that were not given; it is read before any value is used.
+	if !*o.showVersion {
+		configSrc, hasConfig, err := resolveConfigPath(fs, *o.configPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "%s.\n", upperFirst(err.Error()))
+			fmt.Fprintln(stderr, shortUsage)
+			return fs, o, exitError, true
+		}
+		if hasConfig {
+			if err := applyConfig(fs, configSrc, stderr); err != nil {
+				fmt.Fprintf(stderr, "%s.\n", upperFirst(err.Error()))
+				return fs, o, exitError, true
+			}
+		}
+	}
+	return fs, o, exitOK, false
+}
+
+func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, server *runServer) int {
+	fs, o, parsedCode, done := parseArgs(args, stdout, stderr)
+	if done {
+		return parsedCode
+	}
+	// o.fixture names the fixture inputs for checks and messages; the files are read from o.fixtures.
+	fixtureArgs := slices.DeleteFunc(slices.Clone(*o.fixtures), func(a string) bool { return a == "" })
+	*o.fixture = strings.Join(fixtureArgs, ", ")
+	baselinePath, newPath, fixturePath, rpcURL := o.baseline, o.newPath, o.fixture, o.rpcURL
+	outputJSON, outputReportJSON, commitSHA, expectNetwork, thresholdsPath := o.outputJSON, o.outputReportJSON, o.commitSHA, o.expectNetwork, o.thresholds
+	capWarningPct, staleBaselinePct := o.capWarningPct, o.staleBaselinePct
+	simConcurrency := o.simConcurrency
+	failOnCapWarning, failOnWarning, failOnStaleBaseline, showVersion, execute, showCaps := o.failOnCapWarning, o.failOnWarning, o.failOnStaleBaseline, o.showVersion, o.execute, o.showCaps
+	failOnRemoved, fullTable := o.failOnRemoved, o.fullTable
+	showFootprint := o.showFootprint
+	ttlWarningLedgers := *o.ttlWarningLedgers
+	// --ascii wins over BUDGET_GATE_ASCII; the flag is checked with Visit so an explicit
+	// --ascii=false turns the environment setting off.
+	asciiFlagSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "ascii" {
+			asciiFlagSet = true
+		}
+	})
+	ascii := *o.ascii
+	if !asciiFlagSet {
+		ascii = envEnabled(os.Getenv(asciiEnv))
+	}
+	if ascii {
+		stdout = asciiWriter{stdout}
+		stderr = asciiWriter{stderr}
+	}
+	inclusionFee, maxTotalFee, verbose, executeOnly := o.inclusionFee, o.maxTotalFee, o.verbose, *o.executeOnly
+	rpcRPS := *o.rpcRPS
+	fallbackRPCs := append([]string(nil), (*o.fallbackRPCURLs)...)
+	rpcTimeout, rpcRetries, sortOrder, top := *o.rpcTimeout, *o.rpcRetries, *o.sortOrder, *o.top
+	allowRemoved := *o.allowRemoved
+	userAgentSuffix := *o.userAgentSuffix
+	only, skip := *o.only, *o.skip
+	hasFilter := len(only) > 0 || len(skip) > 0
+	if *rpcURL == "" {
+		*rpcURL = envOrDefault(rpcURLEnv, defaultRPCURL)
+	}
+	if *verbose && *o.quiet {
+		fmt.Fprintln(stderr, "Use only one of --quiet and --verbose.")
+		return exitError
+	}
+	// Progress lines go here: stderr, or nowhere with --quiet. Warnings and errors always go to
+	// stderr.
+	progressOut := stderr
+	if *o.quiet {
+		progressOut = io.Discard
+	}
+	var verboseOut *progressWriter
+	if *verbose && !*showVersion {
+		verboseOut = &progressWriter{w: stderr}
+	}
+	if *showVersion {
+		if *verbose {
+			fmt.Fprint(stdout, verboseVersion())
+		} else {
+			fmt.Fprintf(stdout, "budget-core %s\n", currentVersion())
+		}
+		return exitOK
+	}
+
+	// Every problem with the options is collected and printed together, so fixing one does not
+	// reveal the next.
+	thresholds, problems := validateOptions(fs, o, fixtureArgs)
 	if len(problems) == 1 {
 		fmt.Fprintln(stderr, problems[0])
 	} else if len(problems) > 1 {
