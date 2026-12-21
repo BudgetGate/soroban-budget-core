@@ -132,6 +132,9 @@ jobs:
   # A comparison would need testnet for the network caps, so --help and --version are the smoke test.
   smoke-test:
     needs: build
+    # verify is skipped on pull requests, and without this condition that skip would also skip this
+    # job, two needs further down, so the checks would never run on a pull request.
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
