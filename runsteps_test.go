@@ -101,3 +101,48 @@ func TestValidateOptions(t *testing.T) {
 		assert.Equal(t, int64(9), thresholds.Ceilings["WriteEntries"])
 	})
 }
+
+func TestExitDecision(t *testing.T) {
+	regression := DiffResult{FunctionName: "f", Metric: "CPUInstructions", BaselineValue: 100, NewValue: 200, Delta: 100, DeltaPct: 100, Regression: true, BrokenPct: true, PctLimit: 10}
+	removed := DiffResult{FunctionName: "g", Removed: true, RemovalFailed: true}
+	capped := DiffResult{FunctionName: "h", Metric: "WriteBytes", NewValue: 120, CapLimit: 132, AbsoluteCapPct: 90.9, CapWarning: true}
+	tests := []struct {
+		name       string
+		v          verdict
+		want       int
+		wantStderr []string
+	}{
+		{name: "nothing wrong", v: verdict{}, want: exitOK},
+		{name: "a failed execution", v: verdict{execFailed: true, execResults: []ExecResult{{Name: "f", Failure: "txFailed"}}}, want: exitRegression,
+			wantStderr: []string{"Failing: a fixture call failed when executed.", "  - f: txFailed"}},
+		{name: "a regression", v: verdict{results: []DiffResult{regression}}, want: exitRegression,
+			wantStderr: []string{"Failing: a cost limit was broken.", "  - f CPUInstructions: +100.00% > 10% (--max-delta-pct)"}},
+		{name: "a removal and a regression print both, removal first", v: verdict{results: []DiffResult{regression, removed}}, want: exitRegression,
+			wantStderr: []string{`Failing: functions removed: "g" and --fail-on-removed is set.`, "Failing: a cost limit was broken."}},
+		{name: "a removal alone", v: verdict{results: []DiffResult{removed}}, want: exitRegression},
+		{name: "a cap warning does not fail by default", v: verdict{results: []DiffResult{capped}}, want: exitOK},
+		{name: "a cap warning with --fail-on-cap-warning", v: verdict{results: []DiffResult{capped}, failOnCapWarning: true, capWarningPct: 80}, want: exitRegression,
+			wantStderr: []string{"Failing: 1 cap warning(s) and --fail-on-cap-warning is set.", "(--cap-warning-pct 80%)"}},
+		{name: "a stale baseline with --fail-on-stale-baseline", v: verdict{staleFuncs: []string{"f"}, failOnStaleBaseline: true, staleBaselinePct: 20}, want: exitRegression,
+			wantStderr: []string{`Failing: the baseline is more than 20% above this run for "f"`}},
+		{name: "warnings do not fail by default", v: verdict{warnCount: 2}, want: exitOK},
+		{name: "warnings with --fail-on-warning", v: verdict{warnCount: 2, failOnWarning: true}, want: exitRegression,
+			wantStderr: []string{"Failing: 2 warning(s) and --fail-on-warning is set."}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			assert.Equal(t, tt.want, exitDecision(&stderr, tt.v))
+			if len(tt.wantStderr) == 0 && tt.want == exitOK {
+				assert.Empty(t, stderr.String())
+			}
+			last := -1
+			for _, line := range tt.wantStderr {
+				i := strings.Index(stderr.String(), line)
+				require.GreaterOrEqual(t, i, 0, "missing %q in %q", line, stderr.String())
+				assert.Greater(t, i, last, "%q out of order", line)
+				last = i
+			}
+		})
+	}
+}

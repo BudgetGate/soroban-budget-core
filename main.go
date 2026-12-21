@@ -1170,9 +1170,35 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		}
 	}
 
-	if execFailed {
+	return exitDecision(stderr, verdict{
+		execFailed: execFailed, execResults: execResults, results: results, refResults: refResults,
+		staleFuncs: staleFuncs, warnCount: warnCount,
+		failOnCapWarning: *failOnCapWarning, failOnStaleBaseline: *failOnStaleBaseline, failOnWarning: *failOnWarning,
+		capWarningPct: thresholds.CapWarningPct, staleBaselinePct: *staleBaselinePct, maxReferenceDeltaPct: *o.maxReferenceDeltaPct,
+	})
+}
+
+// verdict is what decides the exit code once the report and the files are written.
+type verdict struct {
+	execFailed                                            bool
+	execResults                                           []ExecResult
+	results, refResults                                   []DiffResult
+	staleFuncs                                            []string
+	warnCount                                             int
+	failOnCapWarning, failOnStaleBaseline, failOnWarning  bool
+	capWarningPct, staleBaselinePct, maxReferenceDeltaPct float64
+}
+
+// exitDecision prints the "Failing:" lines on stderr and returns the run's exit code. The first
+// of these that applies fails the run: a call that failed when executed, a broken cost limit, a
+// rise since the reference, cap warnings with --fail-on-cap-warning, functions removed with
+// --fail-on-removed, a stale baseline with --fail-on-stale-baseline, then warnings with
+// --fail-on-warning. The line for removed functions is printed before the cost lines, so both
+// show when both apply. Without any of these the run passes.
+func exitDecision(stderr io.Writer, v verdict) int {
+	if v.execFailed {
 		fmt.Fprintln(stderr, "Failing: a fixture call failed when executed.")
-		for _, r := range execResults {
+		for _, r := range v.execResults {
 			if r.Failed() {
 				fmt.Fprintf(stderr, "  - %s: %s\n", r.Name, r.Failure)
 			}
@@ -1180,7 +1206,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		return exitRegression
 	}
 	var failedRemovals []string
-	for _, d := range results {
+	for _, d := range v.results {
 		if d.RemovalFailed {
 			failedRemovals = append(failedRemovals, d.FunctionName)
 		}
@@ -1190,7 +1216,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	}
 	var regressions []DiffResult
 	capWarnings := 0
-	for _, d := range results {
+	for _, d := range v.results {
 		if d.Regression {
 			regressions = append(regressions, d)
 		}
@@ -1199,7 +1225,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		}
 	}
 	var refRegressions []DiffResult
-	for _, d := range refResults {
+	for _, d := range v.refResults {
 		if d.Regression {
 			refRegressions = append(refRegressions, d)
 		}
@@ -1214,7 +1240,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		return exitRegression
 	}
 	if len(refRegressions) > 0 {
-		fmt.Fprintf(stderr, "Failing: a cost rose by more than --max-reference-delta-pct %s%% since the reference.\n", strconv.FormatFloat(*o.maxReferenceDeltaPct, 'f', -1, 64))
+		fmt.Fprintf(stderr, "Failing: a cost rose by more than --max-reference-delta-pct %s%% since the reference.\n", strconv.FormatFloat(v.maxReferenceDeltaPct, 'f', -1, 64))
 		for _, d := range refRegressions {
 			for _, reason := range regressionReasons(d) {
 				reason = strings.ReplaceAll(reason, "(--max-delta-pct)", "(--max-reference-delta-pct)")
@@ -1223,11 +1249,11 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		}
 		return exitRegression
 	}
-	if *failOnCapWarning && capWarnings > 0 {
+	if v.failOnCapWarning && capWarnings > 0 {
 		fmt.Fprintf(stderr, "Failing: %d cap warning(s) and --fail-on-cap-warning is set.\n", capWarnings)
-		for _, d := range results {
+		for _, d := range v.results {
 			if d.CapWarning {
-				fmt.Fprintf(stderr, "  - %s %s: %.2f%% of the network limit, %s left (--cap-warning-pct %s%%)\n", d.FunctionName, d.Metric, d.AbsoluteCapPct, formatCount(max(d.CapLimit-d.NewValue, 0)), strconv.FormatFloat(thresholds.CapWarningPct, 'f', -1, 64))
+				fmt.Fprintf(stderr, "  - %s %s: %.2f%% of the network limit, %s left (--cap-warning-pct %s%%)\n", d.FunctionName, d.Metric, d.AbsoluteCapPct, formatCount(max(d.CapLimit-d.NewValue, 0)), strconv.FormatFloat(v.capWarningPct, 'f', -1, 64))
 			}
 		}
 		return exitRegression
@@ -1235,12 +1261,12 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	if len(failedRemovals) > 0 {
 		return exitRegression
 	}
-	if *failOnStaleBaseline && len(staleFuncs) > 0 {
-		fmt.Fprintf(stderr, "Failing: the baseline is more than %s%% above this run for %s and --fail-on-stale-baseline is set.\n", strconv.FormatFloat(*staleBaselinePct, 'f', -1, 64), quotedList(staleFuncs))
+	if v.failOnStaleBaseline && len(v.staleFuncs) > 0 {
+		fmt.Fprintf(stderr, "Failing: the baseline is more than %s%% above this run for %s and --fail-on-stale-baseline is set.\n", strconv.FormatFloat(v.staleBaselinePct, 'f', -1, 64), quotedList(v.staleFuncs))
 		return exitRegression
 	}
-	if *failOnWarning && warnCount > 0 {
-		fmt.Fprintf(stderr, "Failing: %d warning(s) and --fail-on-warning is set.\n", warnCount)
+	if v.failOnWarning && v.warnCount > 0 {
+		fmt.Fprintf(stderr, "Failing: %d warning(s) and --fail-on-warning is set.\n", v.warnCount)
 		return exitRegression
 	}
 	return exitOK
