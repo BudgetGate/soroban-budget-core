@@ -124,6 +124,17 @@ scripts/verify-release.sh v0.2.8
 
 It prints `OK` and the hash for each binary and exits `0` when all six match; v0.2.8 matched on 2026-12-21, rebuilt on Windows. A `MISMATCH` (exit `1`) means the published binary is not what that tag's code and toolchain produce: do not use it, and report it through [GitHub's private vulnerability reporting](SECURITY.md). Exit `2` means the check itself failed, for example no network. CI's `Reproducible builds` workflow runs it on the latest release on every pull request and weekly, and also builds every target twice from two checkouts in different folders and compares the hashes.
 
+### Use the container image
+
+Releases after v0.2.8 also publish an image for `linux/amd64` and `linux/arm64` at `ghcr.io/budgetgate/soroban-budget-core:<tag>`, tagged with the release's tag only (there is no `latest`). It holds the release's Linux binary on [distroless static](https://github.com/GoogleContainerTools/distroless): CA certificates and a non-root user, no shell. Mount the folder with your files at `/data`, the working folder, and run as your own user so the files core writes belong to you:
+
+```bash
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" ghcr.io/budgetgate/soroban-budget-core:<tag> \
+  --baseline baseline.json --fixture fixture.json --output-json snapshot.json
+```
+
+Each image has a provenance attestation, like the binaries: `gh attestation verify oci://ghcr.io/budgetgate/soroban-budget-core:<tag> -R BudgetGate/soroban-budget-core`.
+
 ### Install with `go install`
 
 ```bash
