@@ -119,6 +119,10 @@ func snapshotReportCommit(s *Snapshot) string {
 	if s == nil || s.CommitSHA == "" || s.CommitSHA == "dynamic" {
 		return notRecorded
 	}
+	// A dirty commit (--commit-sha auto) keeps its suffix, so the report does not show it as clean.
+	if sha, ok := strings.CutSuffix(s.CommitSHA, dirtySuffix); ok {
+		return escapeCell(shortCommit(sha) + dirtySuffix)
+	}
 	return escapeCell(shortCommit(s.CommitSHA))
 }
 

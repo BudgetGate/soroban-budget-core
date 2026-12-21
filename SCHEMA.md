@@ -28,7 +28,7 @@ This schema represents the JSON contract output by `soroban-budget-core`. It is 
 - `schema_version`: Required. The version of this schema the snapshot follows (see [Versions](#versions)).
 - `network`: The network the snapshot was measured on, from the RPC's `getNetwork` passphrase: `testnet`, `mainnet`, `futurenet` or `local` (a local quickstart network, whose passphrase is `Standalone Network ; February 2017`), or the passphrase itself for any other network. Snapshots written earlier that hold the raw local passphrase compare equal to `local`.
 - `generated_at`: When the snapshot was measured, RFC 3339 in UTC (e.g. `2026-10-26T23:21:33Z`).
-- `commit_sha`: The commit of the contract code that was measured, as passed with `--commit-sha`. Empty when not given.
+- `commit_sha`: The commit of the contract code that was measured, as passed with `--commit-sha`. Empty when not given. With `--commit-sha auto` it is the working directory's full Git commit, followed by `-dirty` when tracked files had uncommitted changes, for example `35b95e73a8e11d1ff9e9cbfc9112bd778fd02a53-dirty`. A reader that shortens the commit should keep the suffix, as core's report header does; the dashboard currently shows only the first seven characters, so a dirty snapshot looks like its clean commit there. The format is unchanged, so `schema_version` stays `2.0`.
 
 Snapshots written before core filled these fields have `network` `"testnet"` (hardcoded), `generated_at` `""` and `commit_sha` `"dynamic"`.
 - `functions`: An array of profiling results for specific invoked functions.
