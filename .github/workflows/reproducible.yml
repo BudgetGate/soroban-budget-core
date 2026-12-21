@@ -1,23 +1,74 @@
-name: Reproducible Builds
+name: Reproducible builds
+
+# Shows that a release can be rebuilt bit for bit. build-twice builds every release target twice,
+# from two checkouts in different folders, with the release workflow's command, and compares the
+# hashes. latest-release rebuilds the latest published release from its tag with
+# scripts/verify-release.sh and compares it with the release's SHA256SUMS. Weekly too, since a
+# toolchain or dependency download that changes would show up there first.
 on:
   push:
-    branches: [ "*" ]
+    branches: [ "main" ]
   pull_request:
-    branches: [ "*" ]
+    branches: [ "main" ]
+  schedule:
+    - cron: "47 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
 jobs:
-  reproducible:
+  build-twice:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: 'go.mod'
-      - name: Build twice in different folders and compare hashes
-        run: |
-          mkdir -p build1 build2
-          CGO_ENABLED=0 go build -trimpath -o build1/budget-core
-          CGO_ENABLED=0 go build -trimpath -o build2/budget-core
-          sha256sum build1/budget-core build2/budget-core
-          sha256sum build1/budget-core | awk '{print $1}' > h1
-          sha256sum build2/budget-core | awk '{print $1}' > h2
-          diff h1 h2
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        path: first
+
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        path: second/in/another/folder
+
+    - name: Set up Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: first/go.mod
+        cache: false
+
+    # The release workflow's Build step, in each checkout. The two builds also use separate
+    # module and build caches, so nothing is shared between them.
+    - name: Build every target twice and compare
+      run: |
+        for dir in first second/in/another/folder; do
+          (
+            cd "$dir"
+            export GOCACHE="$RUNNER_TEMP/cache-${dir//\//-}" GOMODCACHE="$RUNNER_TEMP/mod-${dir//\//-}" GOFLAGS=-modcacherw
+            for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+              goos="${target%/*}"; goarch="${target#*/}"
+              ext=""; [ "$goos" = windows ] && ext=".exe"
+              CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags "-s -w -X main.version=dev" -o "dist/budget-core-$goos-$goarch$ext" .
+            done
+            cd dist && sha256sum budget-core-* > "$RUNNER_TEMP/sums-${dir//\//-}"
+          )
+        done
+        cat "$RUNNER_TEMP/sums-first"
+        diff "$RUNNER_TEMP/sums-first" "$RUNNER_TEMP/sums-second-in-another-folder"
+        [ "$(wc -l < "$RUNNER_TEMP/sums-first")" -eq 6 ]
+
+  latest-release:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Set up Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: stable
+        cache: false
+
+    - name: Rebuild the latest release
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        tag="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+        scripts/verify-release.sh "$tag"
