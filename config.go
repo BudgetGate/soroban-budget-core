@@ -85,7 +85,7 @@ func applyConfig(fs *flag.FlagSet, src configSource, stderr io.Writer) error {
 		}
 	}
 
-	if src.auto {
+	if src.auto && !configQuiet(fs, raw, visited) {
 		fmt.Fprintf(stderr, "Using config file %s\n", src.path)
 	}
 
@@ -244,4 +244,21 @@ func rpcURLConfigWarning(raw json.RawMessage) string {
 		return fmt.Sprintf("Warning: rpc-url in the config file looks like it contains credentials (%s). Put the URL in %s instead and keep secrets out of the config file.", redactURL(s), rpcURLEnv)
 	}
 	return ""
+}
+
+// configQuiet reports whether --quiet is on, from the command line or else from the config file,
+// before the file's values are applied.
+func configQuiet(fs *flag.FlagSet, raw map[string]json.RawMessage, visited map[string]bool) bool {
+	f := fs.Lookup("quiet")
+	if f == nil {
+		return false
+	}
+	if visited["quiet"] {
+		return f.Value.String() == "true"
+	}
+	var quiet bool
+	if v, ok := raw["quiet"]; ok && json.Unmarshal(v, &quiet) == nil {
+		return quiet
+	}
+	return false
 }

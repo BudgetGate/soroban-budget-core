@@ -70,6 +70,10 @@ type rpcConfig struct {
 	RetryBase time.Duration
 	RetryMax  time.Duration
 	Stderr    io.Writer
+	// Verbose, when set (--verbose), gets one line per RPC request: method, host, duration and
+	// the ledger the RPC reported. Never the URL's path or query, the request or response body,
+	// or a key.
+	Verbose *progressWriter
 }
 
 type rpcConfigKey struct{}
@@ -273,7 +277,11 @@ func postJSONRPC(ctx context.Context, rpcURL, method string, params interface{})
 	var body []byte
 	var err error
 	for attempt := 0; ; attempt++ {
+		start := time.Now()
 		body, err = postRaw(ctx, cfg, rpcURL, method, params)
+		if cfg.Verbose != nil {
+			cfg.Verbose.printf("%s\n", verboseRPCLine(method, rpcURL, time.Since(start), body, err))
+		}
 		if err == nil {
 			break
 		}
@@ -292,6 +300,35 @@ func postJSONRPC(ctx context.Context, rpcURL, method string, params interface{})
 		return nil, &unusableRPCError{fmt.Errorf("%s: unusable response from %s: %w", method, rpcHost(rpcURL), err)}
 	}
 	return body, nil
+}
+
+// verboseRPCLine is --verbose's line for one request.
+func verboseRPCLine(method, rpcURL string, took time.Duration, body []byte, err error) string {
+	line := fmt.Sprintf("RPC %s to %s: %s", method, rpcHost(rpcURL), took.Round(time.Millisecond))
+	if err != nil {
+		return line + ", failed"
+	}
+	return line + ", " + reportedLedger(body)
+}
+
+// reportedLedger names the ledger in a response: latestLedger (most methods) or sequence
+// (getLatestLedger). Some methods, such as getNetwork, report none.
+func reportedLedger(body []byte) string {
+	var resp struct {
+		Result struct {
+			LatestLedger json.Number `json:"latestLedger"`
+			Sequence     json.Number `json:"sequence"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(body, &resp) == nil {
+		if resp.Result.LatestLedger != "" {
+			return "latest ledger " + resp.Result.LatestLedger.String()
+		}
+		if resp.Result.Sequence != "" {
+			return "ledger " + resp.Result.Sequence.String()
+		}
+	}
+	return "no ledger reported"
 }
 
 // unusableRPCError marks an error where the RPC gave no JSON-RPC answer at all (no connection, an

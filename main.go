@@ -62,26 +62,26 @@ func envOrDefault(key, fallback string) string {
 
 // options holds the value of every flag of one run.
 type options struct {
-	baseline, newPath, fixture, rpcURL, outputJSON, outputReportJSON, commitSHA, explorerURL, expectNetwork   *string
-	outputReportCSV, outputJUnit, outputReportHTML, layout                                                    *string
-	fixtures                                                                                                  *stringList
-	configPath, reference                                                                                     *string
-	maxReferenceDeltaPct                                                                                      *float64
-	thresholds                                                                                                *string
-	maxDeltaPct, warnDeltaPct, improvementPct, capWarningPct, staleBaselinePct                                *float64
-	failOnCapWarning, failOnWarning, failOnStaleBaseline, showVersion, verbose, execute, showCaps, ascii      *bool
-	keepGoing, showResults, showStateChanges, failOnRemoved, fullTable, showFootprint, dryRun, showEntryTypes *bool
-	executeTimeout, maxDuration, rpcTimeout                                                                   *time.Duration
-	inclusionFee, maxTotalFee                                                                                 *int64
-	executeOnly, allowRemoved, only, skip                                                                     *stringList
-	userAgentSuffix                                                                                           *string
-	simConcurrency, rpcRetries, top                                                                           *int
-	sortOrder                                                                                                 *string
-	maxIncrease, warnIncrease, minDecrease, ceilings                                                          map[string]*int64
-	ttlWarningLedgers                                                                                         *int64
-	fallbackRPCURLs                                                                                           *stringList
-	rpcRPS                                                                                                    *float64
-	format, templatePath, budgetPath                                                                          *string
+	baseline, newPath, fixture, rpcURL, outputJSON, outputReportJSON, commitSHA, explorerURL, expectNetwork     *string
+	outputReportCSV, outputJUnit, outputReportHTML, layout                                                      *string
+	fixtures                                                                                                    *stringList
+	configPath, reference                                                                                       *string
+	maxReferenceDeltaPct                                                                                        *float64
+	thresholds                                                                                                  *string
+	maxDeltaPct, warnDeltaPct, improvementPct, capWarningPct, staleBaselinePct                                  *float64
+	failOnCapWarning, failOnWarning, failOnStaleBaseline, showVersion, verbose, quiet, execute, showCaps, ascii *bool
+	keepGoing, showResults, showStateChanges, failOnRemoved, fullTable, showFootprint, dryRun, showEntryTypes   *bool
+	executeTimeout, maxDuration, rpcTimeout                                                                     *time.Duration
+	inclusionFee, maxTotalFee                                                                                   *int64
+	executeOnly, allowRemoved, only, skip                                                                       *stringList
+	userAgentSuffix                                                                                             *string
+	simConcurrency, rpcRetries, top                                                                             *int
+	sortOrder                                                                                                   *string
+	maxIncrease, warnIncrease, minDecrease, ceilings                                                            map[string]*int64
+	ttlWarningLedgers                                                                                           *int64
+	fallbackRPCURLs                                                                                             *stringList
+	rpcRPS                                                                                                      *float64
+	format, templatePath, budgetPath                                                                            *string
 }
 
 // defaultConfigFile is read from the current directory when --config is not given.
@@ -134,7 +134,8 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	o.failOnStaleBaseline = fs.Bool("fail-on-stale-baseline", false, "Exit 1 when any metric is below the baseline by more than --stale-baseline-pct. Needs --stale-baseline-pct above 0.")
 	o.showVersion = fs.Bool("version", false, "Print the version and exit.")
 	o.showCaps = fs.Bool("show-caps", false, "Print the network's protocol version, ledger and per-transaction limits, then exit. Works alone.")
-	o.verbose = fs.Bool("verbose", false, "With --version: also print the Go version, platform and commit, for bug reports.")
+	o.verbose = fs.Bool("verbose", false, "Print more detail on stderr: one line per RPC request (method, host, duration, ledger). With --version: also the Go version, platform and commit, for bug reports.")
+	o.quiet = fs.Bool("quiet", false, "Leave out progress lines on stderr; warnings and errors are still printed. The report and exit code do not change.")
 	o.execute = fs.Bool("execute", false, "After measuring, submit each fixture call signed with $"+secretKeyEnv+" and exit 1 if one fails. Changes ledger state; refuses the public network.")
 	o.dryRun = fs.Bool("dry-run", false, "Check all inputs, including the key and fixture source accounts, print what would run, and exit without simulating or submitting.")
 	o.showFootprint = fs.Bool("show-footprint", false, "With --fixture: after the report, list the ledger entries each measured call reads and writes.")
@@ -308,9 +309,19 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	if *rpcURL == "" {
 		*rpcURL = envOrDefault(rpcURLEnv, defaultRPCURL)
 	}
-	if *verbose && !*showVersion {
-		fmt.Fprintln(stderr, "--verbose only works with --version.")
+	if *verbose && *o.quiet {
+		fmt.Fprintln(stderr, "Use only one of --quiet and --verbose.")
 		return exitError
+	}
+	// Progress lines go here: stderr, or nowhere with --quiet. Warnings and errors always go to
+	// stderr.
+	progressOut := stderr
+	if *o.quiet {
+		progressOut = io.Discard
+	}
+	var verboseOut *progressWriter
+	if *verbose && !*showVersion {
+		verboseOut = &progressWriter{w: stderr}
 	}
 	if *showVersion {
 		if *verbose {
@@ -524,15 +535,15 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	}
 
 	// One HTTP client and one retry setting for the whole run, carried by ctx to every RPC call.
-	ctx = withRPCConfig(ctx, rpcConfig{Client: &http.Client{Timeout: rpcTimeout}, Retries: rpcRetries, RetryBase: defaultRetryBase, RetryMax: defaultRetryMax, Stderr: stderr})
+	ctx = withRPCConfig(ctx, rpcConfig{Client: &http.Client{Timeout: rpcTimeout}, Retries: rpcRetries, RetryBase: defaultRetryBase, RetryMax: defaultRetryMax, Stderr: stderr, Verbose: verboseOut})
 	// Every RPC request of the run carries the --user-agent-suffix token, if one was given.
 	ctx = withUserAgentSuffix(ctx, userAgentSuffix)
 	if lim := newRateLimiter(rpcRPS); lim != nil {
 		ctx = withRateLimiter(ctx, lim)
-		fmt.Fprintf(stderr, "Limiting RPC requests to %s per second.\n", strconv.FormatFloat(rpcRPS, 'f', -1, 64))
+		fmt.Fprintf(progressOut, "Limiting RPC requests to %s per second.\n", strconv.FormatFloat(rpcRPS, 'f', -1, 64))
 	}
 	if *showCaps {
-		return runShowCaps(ctx, *rpcURL, fallbackRPCs, stdout, stderr)
+		return runShowCaps(ctx, *rpcURL, fallbackRPCs, stdout, stderr, progressOut)
 	}
 	if *thresholdsPath != "" {
 		overrides, err := loadThresholdsFile(*thresholdsPath)
@@ -583,8 +594,10 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 			return exitError
 		}
 		executor = &Executor{RPCURL: *rpcURL, Key: key, AuthKeys: authKeys, PollInterval: time.Second, Timeout: *o.executeTimeout, InclusionFee: *inclusionFee,
-			OnSubmit: func(name, hash string) { fmt.Fprintf(stderr, "Submitted %s: tx %s\n", name, hash) },
-			OnWait:   func(name, hash string) { fmt.Fprintf(stderr, "Waiting for confirmation: %s (tx %s)\n", name, hash) }}
+			OnSubmit: func(name, hash string) { fmt.Fprintf(progressOut, "Submitted %s: tx %s\n", name, hash) },
+			OnWait: func(name, hash string) {
+				fmt.Fprintf(progressOut, "Waiting for confirmation: %s (tx %s)\n", name, hash)
+			}}
 		if *maxTotalFee > 0 {
 			executor.Budget = &feeBudget{Limit: *maxTotalFee}
 		}
@@ -596,7 +609,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	var baseline *Snapshot
 	var code int
 	if *baselinePath == "" {
-		fmt.Fprintln(stderr, "No --baseline: comparing against an empty baseline.")
+		fmt.Fprintln(progressOut, "No --baseline: comparing against an empty baseline.")
 		baseline = &Snapshot{SchemaVersion: CurrentSchemaVersion}
 	} else {
 		baseline, code = readSnapshot("baseline", *baselinePath, stdin, stderr)
@@ -690,7 +703,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	remainingFallbacks := fallbackRPCs
 	var caps NetworkCaps
 	if needsCaps || *expectNetwork != "" {
-		fmt.Fprintf(stderr, "Reading network caps from %s...\n", redactURL(*rpcURL))
+		fmt.Fprintf(progressOut, "Reading network caps from %s...\n", redactURL(*rpcURL))
 		var err error
 		currentURL, caps, remainingFallbacks, err = chooseProvider(ctx, append([]string{*rpcURL}, fallbackRPCs...), stderr)
 		// Best effort, with its own short time limit: it never fails or slows the run. It is read
@@ -727,7 +740,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	var footprints []Footprint
 
 	if *fixturePath != "" {
-		fmt.Fprintf(stderr, "Simulating transactions from fixture via %s...\n", redactURL(currentURL))
+		fmt.Fprintf(progressOut, "Simulating transactions from fixture via %s...\n", redactURL(currentURL))
 
 		if executor != nil {
 			if caps.Passphrase == network.PublicNetworkPassphrase {
@@ -746,7 +759,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 
 		var stopped bool
 		for {
-			calls, failures, stopped = measureFixture(ctx, currentURL, fixtures, caps.Limits, *o.keepGoing, *simConcurrency, stderr)
+			calls, failures, stopped = measureFixture(ctx, currentURL, fixtures, caps.Limits, *o.keepGoing, *simConcurrency, stderr, progressOut)
 			if ctx.Err() != nil || !hasUnusableFailure(failures) {
 				break
 			}
@@ -755,7 +768,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 				break
 			}
 			currentURL, remainingFallbacks = nextURL, rest
-			fmt.Fprintf(stderr, "Restarting measurement from the first call via %s.\n", redactURL(currentURL))
+			fmt.Fprintf(progressOut, "Restarting measurement from the first call via %s.\n", redactURL(currentURL))
 			calls, failures, stopped = nil, nil, false
 		}
 		if executor != nil {
@@ -816,7 +829,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 					fmt.Fprintf(stderr, "Result %s: NOT RUN: %s\n", f.Name, reason)
 					continue
 				}
-				fmt.Fprintf(stderr, "Executing %s...\n", f.Name)
+				fmt.Fprintf(progressOut, "Executing %s...\n", f.Name)
 				start := time.Now()
 				res, err := executor.Execute(execCtx, f)
 				res.SimulatedCPU = funcs[i].CPUInstructions
@@ -921,7 +934,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	reportOut := stdout
 	if outputToStdout {
 		reportOut = stderr
-		fmt.Fprintln(stderr, "Writing the snapshot to standard output; the report goes to standard error.")
+		fmt.Fprintln(progressOut, "Writing the snapshot to standard output; the report goes to standard error.")
 	}
 
 	// Mark removals that --allow-removed accepts and, when --fail-on-removed is set, those that
@@ -1210,8 +1223,8 @@ func noteSnapshotSkipped(stderr io.Writer, path string) {
 
 // runShowCaps prints the network's protocol version, ledger and limits from the RPC. Everything
 // printed comes from FetchNetworkCaps at run time; nothing is hardcoded.
-func runShowCaps(ctx context.Context, rpcURL string, fallbacks []string, stdout, stderr io.Writer) int {
-	fmt.Fprintf(stderr, "Reading network caps from %s...\n", redactURL(rpcURL))
+func runShowCaps(ctx context.Context, rpcURL string, fallbacks []string, stdout, stderr, progressOut io.Writer) int {
+	fmt.Fprintf(progressOut, "Reading network caps from %s...\n", redactURL(rpcURL))
 	_, caps, _, err := chooseProvider(ctx, append([]string{rpcURL}, fallbacks...), stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "Error reading network caps from %s: %v\n", redactURL(rpcURL), err)

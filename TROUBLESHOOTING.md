@@ -73,13 +73,13 @@ Fix: give the full URL, for example `--rpc-url https://soroban-testnet.stellar.o
 
 Reproduced: `budget-core --baseline good.json --new good.json --rpc-url ftp://x`.
 
-### `--verbose only works with --version.`
+### `Use only one of --quiet and --verbose.`
 
-`--verbose` only adds detail to `--version` (Go version, platform and commit).
+`--quiet` leaves progress lines out and `--verbose` adds detail, so they cannot be used together.
 
-Fix: remove `--verbose`, or run `budget-core --version --verbose`.
+Fix: keep one of them.
 
-Reproduced: `budget-core --new good.json --verbose`.
+Reproduced: `budget-core --new good.json --quiet --verbose`.
 
 ### `Error: <message from Go's flag package>.`
 

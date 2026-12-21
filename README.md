@@ -21,8 +21,8 @@
 ## Table of Contents
 
 - [What it is](#what-it-is)
-- [Quick Example](#quick-example)
-- [Installation](#installation)
+- [Installation](#-installation)
+- [Quick start](#quick-start-measure-your-own-contract)
 - [Usage](#usage)
 - [Reference Tables](#reference-tables)
 - [Contributing](#contributing)
@@ -134,12 +134,68 @@ cd soroban-budget-core
 go build -o budget-core .
 ```
 
-## Quick Example
+## Quick start: measure your own contract
+
+You need a contract deployed on testnet, a funded testnet account and `budget-core` (above). With the [Stellar CLI](https://github.com/stellar/stellar-cli), `stellar keys generate me --network testnet --fund` creates the account, and `stellar keys address me` prints its address. Below, replace `<CONTRACT_ID>` with your contract's address (`C...`) and `<ACCOUNT>` with the account's (`G...`).
+
+**1. Write a fixture**, the calls to measure. `scaffold` reads the contract's interface and writes one call per public function:
 
 ```bash
-echo '{"schema_version":"2.0","functions":[]}' > empty.json
-./budget-core --baseline empty.json --fixture testdata/fixture.json --rpc-url https://soroban-testnet.stellar.org --output-json baseline.json
+./budget-core scaffold --contract <CONTRACT_ID> --output fixture.json
 ```
+
+In `fixture.json`, set `"source"` to `<ACCOUNT>` and replace every `REPLACE:` argument with a typed value (see [Plain-JSON fixture calls](#plain-json-fixture-calls-and-scaffold)). For the counter contract in `testdata/counter`, which has one function without arguments, the result is:
+
+```json
+[
+  {
+    "name": "bump",
+    "fixture_id": "scaffold_bump",
+    "contract": "CAOVKYC3LTY7GVYBVPR4F5VLNQPRM3Y3ZCTGYGCN6EVYDOC7A6AKO4JQ",
+    "function": "bump",
+    "source": "GAWVWYFBIVDITVMZWH3FTFWCHZS35STVXBYIUUDPN4SXZ5WTIVZRO3G6",
+    "args": []
+  }
+]
+```
+
+**2. Measure it and save the result as your baseline.** On a first run every function is new, and the exit code is `0`:
+
+```bash
+./budget-core --fixture fixture.json --output-json baseline.json
+```
+
+```
+| Function | Metric | Baseline | New | Delta | % Change | % of Cap | Status |
+|----------|--------|----------|-----|-------|----------|----------|--------|
+| bump | CPUInstructions | n/a | 291573 | n/a | n/a | 0.07% | 🆕 NEW |
+| bump | ReadBytes | n/a | 0 | n/a | n/a | 0.00% | 🆕 NEW |
+| bump | WriteBytes | n/a | 80 | n/a | n/a | 0.06% | 🆕 NEW |
+| bump | ReadEntries | n/a | 3 | n/a | n/a | 0.75% | 🆕 NEW |
+| bump | WriteEntries | n/a | 1 | n/a | n/a | 0.50% | 🆕 NEW |
+```
+
+**3. Change the contract and compare.** Build and deploy the changed contract, point the fixture at the new address, and compare with the baseline:
+
+```bash
+stellar contract build
+stellar contract deploy --wasm target/wasm32v1-none/release/<crate>.wasm --source me --network testnet   # prints the new address
+sed -i 's/<CONTRACT_ID>/<NEW_CONTRACT_ID>/' fixture.json   # macOS: sed -i ''
+./budget-core --baseline baseline.json --fixture fixture.json
+```
+
+Here the change was the counter's `lib_v2.rs`: three more persistent writes and three `sha256` calls per `bump`. The rise is above the default `--max-delta-pct 10`, so the run exits `1`:
+
+```
+| Function | Metric | Baseline | New | Delta | % Change | % of Cap | Status |
+|----------|--------|----------|-----|-------|----------|----------|--------|
+| bump | CPUInstructions | 291573 | 449005 | 157432 | 53.99% | 0.11% | ❌ REGRESSION |
+| bump | WriteBytes | 80 | 380 | 300 | 375.00% | 0.29% | ❌ REGRESSION |
+| bump | ReadEntries | 3 | 6 | 3 | 100.00% | 1.50% | ❌ REGRESSION |
+| bump | WriteEntries | 1 | 4 | 3 | 300.00% | 2.00% | ❌ REGRESSION |
+```
+
+Both outputs are from a run on testnet on 2026-12-21 (protocol 30), shortened to the table; the full report also has a header, the unchanged rows, the reasons and the limits in force. Next: [Usage](#usage) for every input, [Exit codes](#exit-codes-reference), the thresholds in the table under Usage, and the [GitHub Action](https://budgetgate.github.io/docs/) to run this on every pull request.
 
 ## Usage
 
@@ -463,7 +519,7 @@ A later breaking change to the fixture format is published as a new versioned sc
 
 ### Help
 
-`budget-core --help` (or `-h`) prints a description, three examples that work, every flag in groups (inputs, thresholds, network, output, execution), the exit codes and the environment variables, in under 80 columns and without colour. It goes to stdout and exits `0`. After a usage error core prints the error to stderr and exits `2`; a misspelt flag names the closest real one, and all problems with the options are listed in one message. The text is generated from the flag definitions, and a test fails when a flag is missing from the groups or from this README. The flags not described elsewhere in this file: `--baseline` (optional; without it every function is compared as new), `--new`, `--fixture` (give only one of `--new` or `--fixture`), `--output-json`, `--output-report-json`, `--show-caps`, `--show-footprint`, `--rpc-timeout`, `--rpc-retries`, `--sort`, `--top`, `--commit-sha`, `--rpc-url`, `--version` and `--verbose` (with `--version`: Go version, platform and commit). The ASCII mode can also be turned on with the `BUDGET_GATE_ASCII` environment variable (`1`, `true`, `yes` or `on`); the flag wins when given.
+`budget-core --help` (or `-h`) prints a description, three examples that work, every flag in groups (inputs, thresholds, network, output, execution), the exit codes and the environment variables, in under 80 columns and without colour. It goes to stdout and exits `0`. After a usage error core prints the error to stderr and exits `2`; a misspelt flag names the closest real one, and all problems with the options are listed in one message. The text is generated from the flag definitions, and a test fails when a flag is missing from the groups or from this README. The flags not described elsewhere in this file: `--baseline` (optional; without it every function is compared as new), `--new`, `--fixture` (give only one of `--new` or `--fixture`), `--output-json`, `--output-report-json`, `--show-caps`, `--show-footprint`, `--rpc-timeout`, `--rpc-retries`, `--sort`, `--top`, `--commit-sha`, `--rpc-url`, `--version`, `--verbose` and `--quiet` (see below). `--quiet` leaves out the progress lines on stderr (reading the caps, simulating, `Measuring`/`Measured`, `No --baseline`, the config file found, submitting and waiting with `--execute`); warnings, errors, the `Failing:` summary and execution results are still printed. `--verbose` adds one line on stderr per RPC request, with the method, the RPC's host, the duration and the ledger it reported, for example `RPC simulateTransaction to soroban-testnet.stellar.org: 261ms, latest ledger 6368005`; it never prints the URL's path or query, a request or response body, or a key. With `--version`, `--verbose` instead adds the Go version, the platform and the commit. Giving both exits `2`. The report on stdout, the files written and the exit code are the same in all three modes. The ASCII mode can also be turned on with the `BUDGET_GATE_ASCII` environment variable (`1`, `true`, `yes` or `on`); the flag wins when given.
 
 ### Troubleshooting RPC errors
 
