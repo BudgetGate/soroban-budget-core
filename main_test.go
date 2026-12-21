@@ -43,6 +43,9 @@ func TestRunExitCodes(t *testing.T) {
 	onMainnet := write("mainnet.json", `{"schema_version": "2.0", "network": "mainnet", "generated_at": "2026-11-09T00:00:00Z", "functions": [{"name": "f", "cpu_instructions": 1000, "read_bytes": 144, "write_bytes": 0, "read_entries": 2, "write_entries": 0}]}`)
 	onTestnet := write("testnet.json", `{"schema_version": "2.0", "network": "testnet", "generated_at": "2026-11-09T00:00:00Z", "functions": [{"name": "f", "cpu_instructions": 2000, "read_bytes": 144, "write_bytes": 0, "read_entries": 2, "write_entries": 0}]}`)
 	placeholderTestnet := write("placeholder.json", `{"schema_version": "1.0", "network": "testnet", "generated_at": "", "functions": [{"name": "f", "cpu_instructions": 1000, "read_bytes": 144, "write_bytes": 0, "read_entries": 2, "write_entries": 0}]}`)
+	// base's costs and regressed's costs, recorded with fixture_ids that differ (#60).
+	idOld := write("id-old.json", `{"schema_version": "2.0", "functions": [{"name": "f", "fixture_id": "old", "cpu_instructions": 1000, "read_bytes": 144, "write_bytes": 0, "read_entries": 2, "write_entries": 0}]}`)
+	idNewRegressed := write("id-new-regressed.json", `{"schema_version": "2.0", "functions": [{"name": "f", "fixture_id": "new", "cpu_instructions": 2000, "read_bytes": 144, "write_bytes": 0, "read_entries": 2, "write_entries": 0}]}`)
 	missing := filepath.Join(dir, "missing.json")
 	rpcArchived := archivedRPC(t)
 	defer rpcArchived.Close()
@@ -81,6 +84,8 @@ func TestRunExitCodes(t *testing.T) {
 		{name: "help", args: []string{"-h"}, want: exitOK},
 		{name: "no change", args: []string{"--baseline", base, "--new", same}, want: exitOK, wantStdout: "| f | CPUInstructions | 1000 | 1000 |"},
 		{name: "regression", args: []string{"--baseline", base, "--new", regressed}, want: exitRegression, wantStdout: "❌ REGRESSION"},
+		{name: "fixture_id changed warns and keeps the regression", args: []string{"--baseline", idOld, "--new", idNewRegressed}, want: exitRegression, wantStdout: "`f` (`old` in the baseline, `new` now)", wantStderr: `Warning: function "f" has fixture_id "old" in the baseline and "new" in the new snapshot`},
+		{name: "fixture_id changed warns and keeps a pass", args: []string{"--baseline", idOld, "--new", idNewRegressed, "--max-delta-pct", "150"}, want: exitOK, wantStderr: `has fixture_id "old" in the baseline and "new"`},
 		{name: "function added", args: []string{"--baseline", base, "--new", withExtra}, want: exitOK, wantStdout: "| g | ReadEntries | n/a | 2 | n/a | n/a | 0.50% | 🆕 NEW |"},
 		{name: "function removed", args: []string{"--baseline", withExtra, "--new", same}, want: exitOK, wantStdout: "| g | — | n/a | n/a | n/a | n/a | n/a | 🗑️ REMOVED |"},
 		{name: "threshold above the rise", args: []string{"--baseline", base, "--new", regressed, "--max-delta-pct", "150"}, want: exitOK},
