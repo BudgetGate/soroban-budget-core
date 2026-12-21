@@ -45,7 +45,15 @@ The steps install **v0.2.8**, the latest release. Use v0.2.8 or later: v0.2.6 an
 
 Each release has static binaries for Linux, macOS and Windows on x86-64 and arm64, plus one `SHA256SUMS` file covering them: `budget-core-linux-amd64`, `budget-core-linux-arm64`, `budget-core-darwin-amd64`, `budget-core-darwin-arm64`, `budget-core-windows-amd64.exe`, `budget-core-windows-arm64.exe`.
 
-Linux and macOS (pick your `ASSET`):
+Linux and macOS, with the install script, which does the steps below for your system, also verifies the build attestation when the GitHub CLI is installed, and installs nothing if a check fails. Read it before you run it:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/BudgetGate/soroban-budget-core/main/install.sh
+sh install.sh                 # the latest release, into ~/.local/bin
+sh install.sh --help          # --version, --dir, --skip-attestation
+```
+
+Linux and macOS by hand (pick your `ASSET`):
 
 ```bash
 V=v0.2.8; ASSET=budget-core-linux-amd64
@@ -618,6 +626,8 @@ go run ./cmd/genfixture | ./budget-core --baseline empty.json --fixture - --outp
 With `--fixture`, `--show-footprint` adds a section after the report listing every ledger entry each measured call touches, in fixture order, separated into `read-only` and `read-write`. Entries are shown in readable form: contracts and their storage keys, contract code hashes, accounts and trustlines. A contract's storage key comes from the contract data, so it is escaped for Markdown like a function name; a long key keeps its start and adds a SHA-256 digest of the full key, so two keys that look alike at the start are still distinguishable. The values come from the simulation's `transactionData` footprint, so they describe the state the call was simulated against. The snapshot (`--output-json`) does not record the footprint and `--new` comparisons have none, so `--show-footprint` requires `--fixture` and exits `2` otherwise.
 
 ### Statuses and ASCII mode
+
+Functions are matched with the baseline by name. When a function's `fixture_id` differs from the baseline's (both non-empty), core still compares it, but warns on stderr and adds a note under the table: the fixture's author marked it as another call, so a cost change may come from the call and not from the contract. Only editing `fixture_id` in the fixture changes it; a redeployed contract or other arguments do not. Check that the new call is the intended one, then update the baseline. More than five such functions get one summary line. The exit code does not change. See `SCHEMA.md`.
 
 The status column can be `✅ OK`, `❌ REGRESSION`, `⚠️ WARNING` (a rise above the warning limits but still allowed), `📉 IMPROVED` (a fall of at least `--improvement-pct`, or at least a per-metric `--min-*-decrease`), `⚠️ CAP WARNING`, `🆕 NEW`, `🗑️ REMOVED`, or `➖ NOT REPORTED`. Problems combine with ` & ` on the same row, in that order of severity: an improvement never hides a cap warning, and a regression never hides one either.
 

@@ -901,6 +901,15 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		baseline.Functions = filterFunctions(baseline.Functions, only, skip)
 	}
 
+	// The same name with another fixture_id may be another call (#60). Only a warning: the
+	// comparison and the exit code stay the same. After a network change there is nothing to match.
+	if changes := fixtureIDChanges(baseline, newSnapshot); len(changes) > 0 {
+		for _, line := range fixtureIDWarnings(changes) {
+			fmt.Fprintln(stderr, line)
+		}
+		reportNotes = append(reportNotes, fixtureIDNote(changes))
+	}
+
 	// The reference follows the baseline's rules: another network compares every function as new.
 	var refResults []DiffResult
 	refNote := ""
