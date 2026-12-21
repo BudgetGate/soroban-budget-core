@@ -45,7 +45,15 @@ The steps install **v0.2.8**, the latest release. Use v0.2.8 or later: v0.2.6 an
 
 Each release has static binaries for Linux, macOS and Windows on x86-64 and arm64, plus one `SHA256SUMS` file covering them: `budget-core-linux-amd64`, `budget-core-linux-arm64`, `budget-core-darwin-amd64`, `budget-core-darwin-arm64`, `budget-core-windows-amd64.exe`, `budget-core-windows-arm64.exe`.
 
-Linux and macOS (pick your `ASSET`):
+Linux and macOS, with the install script, which does the steps below for your system, also verifies the build attestation when the GitHub CLI is installed, and installs nothing if a check fails. Read it before you run it:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/BudgetGate/soroban-budget-core/main/install.sh
+sh install.sh                 # the latest release, into ~/.local/bin
+sh install.sh --help          # --version, --dir, --skip-attestation
+```
+
+Linux and macOS by hand (pick your `ASSET`):
 
 ```bash
 V=v0.2.8; ASSET=budget-core-linux-amd64
