@@ -241,99 +241,25 @@ type runServer struct {
 	Version RPCVersion
 }
 
-func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, server *runServer) int {
-	fs, o := newFlagSet()
-	// The flag package would print its own message and usage; both are written below instead.
-	fs.SetOutput(io.Discard)
-	fs.Usage = func() {}
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			writeHelp(stdout, fs)
-			return exitOK
-		}
-		fmt.Fprintln(stderr, parseErrorMessage(fs, err))
-		fmt.Fprintln(stderr, shortUsage)
-		return exitError
-	}
-	// A config file sets the flags that were not given; it is read before any value is used.
-	if !*o.showVersion {
-		configSrc, hasConfig, err := resolveConfigPath(fs, *o.configPath)
-		if err != nil {
-			fmt.Fprintf(stderr, "%s.\n", upperFirst(err.Error()))
-			fmt.Fprintln(stderr, shortUsage)
-			return exitError
-		}
-		if hasConfig {
-			if err := applyConfig(fs, configSrc, stderr); err != nil {
-				fmt.Fprintf(stderr, "%s.\n", upperFirst(err.Error()))
-				return exitError
-			}
-		}
-	}
-	// o.fixture names the fixture inputs for checks and messages; the files are read from o.fixtures.
-	fixtureArgs := slices.DeleteFunc(slices.Clone(*o.fixtures), func(a string) bool { return a == "" })
-	*o.fixture = strings.Join(fixtureArgs, ", ")
-	baselinePath, newPath, fixturePath, rpcURL := o.baseline, o.newPath, o.fixture, o.rpcURL
-	outputJSON, outputReportJSON, commitSHA, expectNetwork, thresholdsPath := o.outputJSON, o.outputReportJSON, o.commitSHA, o.expectNetwork, o.thresholds
+// validateOptions checks the options against each other and returns the thresholds they set and
+// every problem found, in the order they are printed. It reads only the options: nothing is
+// printed and nothing is opened.
+func validateOptions(fs *flag.FlagSet, o *options, fixtureArgs []string) (Thresholds, []string) {
+	baselinePath, newPath, fixturePath, rpcURL, outputJSON := o.baseline, o.newPath, o.fixture, o.rpcURL, o.outputJSON
 	maxDeltaPct, warnDeltaPct, improvementPct, capWarningPct, staleBaselinePct := o.maxDeltaPct, o.warnDeltaPct, o.improvementPct, o.capWarningPct, o.staleBaselinePct
 	simConcurrency := o.simConcurrency
-	failOnCapWarning, failOnWarning, failOnStaleBaseline, showVersion, execute, showCaps := o.failOnCapWarning, o.failOnWarning, o.failOnStaleBaseline, o.showVersion, o.execute, o.showCaps
-	failOnRemoved, fullTable := o.failOnRemoved, o.fullTable
-	showFootprint := o.showFootprint
+	failOnCapWarning, failOnStaleBaseline, execute, showCaps := o.failOnCapWarning, o.failOnStaleBaseline, o.execute, o.showCaps
+	failOnRemoved, showFootprint := o.failOnRemoved, o.showFootprint
 	maxIncrease, warnIncrease, minDecrease, ceilings := o.maxIncrease, o.warnIncrease, o.minDecrease, o.ceilings
 	ttlWarningLedgers := *o.ttlWarningLedgers
-	// --ascii wins over BUDGET_GATE_ASCII; the flag is checked with Visit so an explicit
-	// --ascii=false turns the environment setting off.
-	asciiFlagSet := false
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "ascii" {
-			asciiFlagSet = true
-		}
-	})
-	ascii := *o.ascii
-	if !asciiFlagSet {
-		ascii = envEnabled(os.Getenv(asciiEnv))
-	}
-	if ascii {
-		stdout = asciiWriter{stdout}
-		stderr = asciiWriter{stderr}
-	}
-	inclusionFee, maxTotalFee, verbose, executeOnly := o.inclusionFee, o.maxTotalFee, o.verbose, *o.executeOnly
+	inclusionFee, maxTotalFee := o.inclusionFee, o.maxTotalFee
 	rpcRPS := *o.rpcRPS
-	fallbackRPCs := append([]string(nil), (*o.fallbackRPCURLs)...)
+	fallbackRPCs := *o.fallbackRPCURLs
 	rpcTimeout, rpcRetries, sortOrder, top := *o.rpcTimeout, *o.rpcRetries, *o.sortOrder, *o.top
 	allowRemoved := *o.allowRemoved
 	userAgentSuffix := *o.userAgentSuffix
-	only, skip := *o.only, *o.skip
-	hasFilter := len(only) > 0 || len(skip) > 0
-	if *rpcURL == "" {
-		*rpcURL = envOrDefault(rpcURLEnv, defaultRPCURL)
-	}
-	if *verbose && *o.quiet {
-		fmt.Fprintln(stderr, "Use only one of --quiet and --verbose.")
-		return exitError
-	}
-	// Progress lines go here: stderr, or nowhere with --quiet. Warnings and errors always go to
-	// stderr.
-	progressOut := stderr
-	if *o.quiet {
-		progressOut = io.Discard
-	}
-	var verboseOut *progressWriter
-	if *verbose && !*showVersion {
-		verboseOut = &progressWriter{w: stderr}
-	}
-	if *showVersion {
-		if *verbose {
-			fmt.Fprint(stdout, verboseVersion())
-		} else {
-			fmt.Fprintf(stdout, "budget-core %s\n", currentVersion())
-		}
-		return exitOK
-	}
+	hasFilter := len(*o.only) > 0 || len(*o.skip) > 0
 
-	// Every problem with the options is collected and printed together, so fixing one does not
-	// reveal the next.
 	var problems []string
 	thresholds := Thresholds{
 		MaxDeltaPct: *maxDeltaPct, WarnDeltaPct: *warnDeltaPct, ImprovementPct: *improvementPct,
@@ -521,6 +447,109 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	if *o.format != "markdown" && *o.format != "text" {
 		problems = append(problems, fmt.Sprintf("--format must be markdown or text, got %q.", *o.format))
 	}
+	return thresholds, problems
+}
+
+// parseArgs parses the command line and applies the config file, if one is used. done is true
+// when the run ends here, after help or an error that has been printed, and code is its exit code.
+func parseArgs(args []string, stdout, stderr io.Writer) (fs *flag.FlagSet, o *options, code int, done bool) {
+	fs, o = newFlagSet()
+	// The flag package would print its own message and usage; both are written below instead.
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {}
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			writeHelp(stdout, fs)
+			return fs, o, exitOK, true
+		}
+		fmt.Fprintln(stderr, parseErrorMessage(fs, err))
+		fmt.Fprintln(stderr, shortUsage)
+		return fs, o, exitError, true
+	}
+	// A config file sets the flags that were not given; it is read before any value is used.
+	if !*o.showVersion {
+		configSrc, hasConfig, err := resolveConfigPath(fs, *o.configPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "%s.\n", upperFirst(err.Error()))
+			fmt.Fprintln(stderr, shortUsage)
+			return fs, o, exitError, true
+		}
+		if hasConfig {
+			if err := applyConfig(fs, configSrc, stderr); err != nil {
+				fmt.Fprintf(stderr, "%s.\n", upperFirst(err.Error()))
+				return fs, o, exitError, true
+			}
+		}
+	}
+	return fs, o, exitOK, false
+}
+
+func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, server *runServer) int {
+	fs, o, parsedCode, done := parseArgs(args, stdout, stderr)
+	if done {
+		return parsedCode
+	}
+	// o.fixture names the fixture inputs for checks and messages; the files are read from o.fixtures.
+	fixtureArgs := slices.DeleteFunc(slices.Clone(*o.fixtures), func(a string) bool { return a == "" })
+	*o.fixture = strings.Join(fixtureArgs, ", ")
+	baselinePath, newPath, fixturePath, rpcURL := o.baseline, o.newPath, o.fixture, o.rpcURL
+	outputJSON, outputReportJSON, expectNetwork, thresholdsPath := o.outputJSON, o.outputReportJSON, o.expectNetwork, o.thresholds
+	capWarningPct, staleBaselinePct := o.capWarningPct, o.staleBaselinePct
+	failOnCapWarning, failOnWarning, failOnStaleBaseline, showVersion, execute, showCaps := o.failOnCapWarning, o.failOnWarning, o.failOnStaleBaseline, o.showVersion, o.execute, o.showCaps
+	failOnRemoved := o.failOnRemoved
+	// --ascii wins over BUDGET_GATE_ASCII; the flag is checked with Visit so an explicit
+	// --ascii=false turns the environment setting off.
+	asciiFlagSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "ascii" {
+			asciiFlagSet = true
+		}
+	})
+	ascii := *o.ascii
+	if !asciiFlagSet {
+		ascii = envEnabled(os.Getenv(asciiEnv))
+	}
+	if ascii {
+		stdout = asciiWriter{stdout}
+		stderr = asciiWriter{stderr}
+	}
+	inclusionFee, maxTotalFee, verbose, executeOnly := o.inclusionFee, o.maxTotalFee, o.verbose, *o.executeOnly
+	rpcRPS := *o.rpcRPS
+	fallbackRPCs := append([]string(nil), (*o.fallbackRPCURLs)...)
+	rpcTimeout, rpcRetries := *o.rpcTimeout, *o.rpcRetries
+	allowRemoved := *o.allowRemoved
+	userAgentSuffix := *o.userAgentSuffix
+	only, skip := *o.only, *o.skip
+	hasFilter := len(only) > 0 || len(skip) > 0
+	if *rpcURL == "" {
+		*rpcURL = envOrDefault(rpcURLEnv, defaultRPCURL)
+	}
+	if *verbose && *o.quiet {
+		fmt.Fprintln(stderr, "Use only one of --quiet and --verbose.")
+		return exitError
+	}
+	// Progress lines go here: stderr, or nowhere with --quiet. Warnings and errors always go to
+	// stderr.
+	progressOut := stderr
+	if *o.quiet {
+		progressOut = io.Discard
+	}
+	var verboseOut *progressWriter
+	if *verbose && !*showVersion {
+		verboseOut = &progressWriter{w: stderr}
+	}
+	if *showVersion {
+		if *verbose {
+			fmt.Fprint(stdout, verboseVersion())
+		} else {
+			fmt.Fprintf(stdout, "budget-core %s\n", currentVersion())
+		}
+		return exitOK
+	}
+
+	// Every problem with the options is collected and printed together, so fixing one does not
+	// reveal the next.
+	thresholds, problems := validateOptions(fs, o, fixtureArgs)
 	if len(problems) == 1 {
 		fmt.Fprintln(stderr, problems[0])
 	} else if len(problems) > 1 {
@@ -536,13 +565,13 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 
 	// One HTTP client and one retry setting for the whole run, carried by ctx to every RPC call.
 	// --commit-sha auto is resolved before any network call, so a folder without Git fails fast.
-	if *commitSHA == commitSHAAuto {
+	if *o.commitSHA == commitSHAAuto {
 		sha, err := gitCommit(ctx, ".")
 		if err != nil {
 			fmt.Fprintf(stderr, "Error: %v.\n", err)
 			return exitError
 		}
-		*commitSHA = sha
+		*o.commitSHA = sha
 	}
 	ctx = withRPCConfig(ctx, rpcConfig{Client: &http.Client{Timeout: rpcTimeout}, Retries: rpcRetries, RetryBase: defaultRetryBase, RetryMax: defaultRetryMax, Stderr: stderr, Verbose: verboseOut})
 	// Every RPC request of the run carries the --user-agent-suffix token, if one was given.
@@ -746,117 +775,13 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	var execResults []ExecResult
 	var calls []measuredCall
 	var failures []callFailure
-	var footprints []Footprint
 
 	if *fixturePath != "" {
-		fmt.Fprintf(progressOut, "Simulating transactions from fixture via %s...\n", redactURL(currentURL))
-
-		if executor != nil {
-			if caps.Passphrase == network.PublicNetworkPassphrase {
-				fmt.Fprintln(stderr, "--execute does not run on the public network: it submits every fixture call and changes ledger state.")
-				return exitError
-			}
-			executor.Passphrase = caps.Passphrase
+		fr := measureFixtureRun(ctx, o, caps, fixtures, skips, executor, currentURL, remainingFallbacks, outOfTime, stderr, progressOut)
+		if fr.code != exitOK {
+			return fr.code
 		}
-
-		// Plain-JSON fixture calls are built here, after the network caps are known and before any
-		// measurement, so they use the same measure and execution path as XDR fixtures.
-		if err := resolveFixtureCalls(ctx, currentURL, fixtures); err != nil {
-			fmt.Fprintf(stderr, "Error: %v\n", err)
-			return exitError
-		}
-
-		var stopped bool
-		for {
-			calls, failures, stopped = measureFixture(ctx, currentURL, fixtures, caps.Limits, *o.keepGoing, *simConcurrency, stderr, progressOut)
-			if ctx.Err() != nil || !hasUnusableFailure(failures) {
-				break
-			}
-			nextURL, rest, ok := switchProvider(ctx, remainingFallbacks, caps.Passphrase, stderr)
-			if !ok {
-				break
-			}
-			currentURL, remainingFallbacks = nextURL, rest
-			fmt.Fprintf(progressOut, "Restarting measurement from the first call via %s.\n", redactURL(currentURL))
-			calls, failures, stopped = nil, nil, false
-		}
-		if executor != nil {
-			executor.RPCURL = currentURL
-		}
-		if stopped {
-			progress := fmt.Sprintf("%d of %d calls were measured", len(calls), len(fixtures))
-			if len(failures) > 0 {
-				progress += ", measuring " + strconv.Quote(failures[len(failures)-1].Name) + " was in progress"
-			}
-			if executor != nil {
-				progress += "; no transaction was submitted"
-			}
-			if outOfTime(progress) {
-				return exitError
-			}
-		}
-		if stopped {
-			if *o.keepGoing {
-				writeFailureSummary(stderr, failures, len(fixtures), len(fixtures)-len(calls)-len(failures))
-				noteSnapshotSkipped(stderr, *outputJSON)
-			}
-			return exitError
-		}
-		var funcs []FunctionCost
-		for _, c := range calls {
-			funcs = append(funcs, c.Cost)
-			footprints = append(footprints, c.Footprint)
-		}
-
-		// A fixture run always reads the network caps, so the network is known here.
-		newSnapshot = &Snapshot{
-			SchemaVersion: CurrentSchemaVersion,
-			Network:       networkName(caps.Passphrase),
-			GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
-			CommitSHA:     *commitSHA,
-			Functions:     funcs,
-		}
-
-		// Check TTLs after measuring every call, before any execution can change state. Warnings
-		// never affect the exit code or the report.
-		CheckExpiringContracts(context.WithoutCancel(ctx), currentURL, footprints, caps.Passphrase, ttlWarningLedgers, stderr)
-
-		// Every call is measured before any runs, so execution never changes the measured state.
-		if executor != nil && len(failures) > 0 {
-			// The run already fails, so nothing is submitted.
-			fmt.Fprintln(stderr, "Nothing was executed, because not every call could be measured.")
-			for _, f := range fixtures {
-				execResults = append(execResults, ExecResult{Name: f.Name, NotRun: "not every call could be measured"})
-			}
-		} else if executor != nil {
-			// Ctrl-C stops the wait; the hashes of what was already submitted are printed below.
-			execCtx, stop := signal.NotifyContext(ctx, os.Interrupt)
-			defer stop()
-			for i, f := range fixtures {
-				if reason, skip := skips[f.Name]; skip {
-					execResults = append(execResults, ExecResult{Name: f.Name, NotRun: reason})
-					fmt.Fprintf(stderr, "Result %s: NOT RUN: %s\n", f.Name, reason)
-					continue
-				}
-				fmt.Fprintf(progressOut, "Executing %s...\n", f.Name)
-				start := time.Now()
-				res, err := executor.Execute(execCtx, f)
-				res.SimulatedCPU = funcs[i].CPUInstructions
-				if err != nil {
-					if !outOfTime(fmt.Sprintf("%d of %d calls were measured, executing %s was in progress; submitted transactions may still be applied", len(funcs), len(fixtures), strconv.Quote(f.Name))) {
-						fmt.Fprintf(stderr, "Failed to execute %s: %v\n", f.Name, err)
-						writeDiagnostics(stderr, err)
-					}
-					reportSubmitted(stderr, append(execResults, res))
-					return exitError
-				}
-				execResults = append(execResults, res)
-				fmt.Fprintf(stderr, "Result %s: %s in %s\n", f.Name, executionOutcome(res), time.Since(start).Round(time.Millisecond))
-			}
-			if !slices.ContainsFunc(execResults, func(r ExecResult) bool { return r.TxHash != "" }) {
-				fmt.Fprintln(stderr, "Warning: nothing was executed: no call was submitted (see NOT RUN in the table).")
-			}
-		}
+		newSnapshot, calls, failures, execResults = fr.newSnapshot, fr.calls, fr.failures, fr.execResults
 	} else {
 		newSnapshot, code = readSnapshot("new snapshot", *newPath, stdin, stderr)
 		if code != exitOK {
@@ -992,6 +917,125 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		}
 	}
 
+	rep := printReport(reportInput{
+		o: o, ascii: ascii, baseline: baseline, newSnapshot: newSnapshot, reference: reference,
+		results: results, refResults: refResults, thresholds: thresholds, caps: caps, server: server,
+		calls: calls, fixtures: fixtures, totalFixtures: totalFixtures, fixtureFiles: fixtureFiles,
+		executor: executor, execResults: execResults, header: header, networkNote: networkNote, refNote: refNote,
+		reportNotes: reportNotes, reportOut: reportOut, stdout: stdout, stderr: stderr,
+	})
+	if rep.code != exitOK {
+		return rep.code
+	}
+	ordered, staleFuncs, warnCount, execFailed := rep.ordered, rep.staleFuncs, rep.warnCount, rep.execFailed
+
+	// Before anything is written: a partial snapshot must never become a baseline.
+	if len(failures) > 0 {
+		writeFailureSummary(stderr, failures, len(failures)+len(calls), 0)
+		noteSnapshotSkipped(stderr, *outputJSON)
+		return exitError
+	}
+
+	// A snapshot that was asked for but not written fails the run, even after a regression: a
+	// caller that saves it as the next baseline must not continue with a missing or stale file.
+	// The report above still shows any regression.
+	if *outputJSON != "" {
+		if outputToStdout {
+			data, err := json.MarshalIndent(newSnapshot, "", "  ")
+			if err == nil {
+				_, err = stdout.Write(append(data, '\n'))
+			}
+			if err != nil {
+				fmt.Fprintf(stderr, "Error writing --output-json to standard output: %v\n", err)
+				return exitError
+			}
+		} else if err := writeSnapshot(*outputJSON, newSnapshot); err != nil {
+			fmt.Fprintf(stderr, "Error writing --output-json: %v\n", err)
+			return exitError
+		}
+	}
+	if *outputReportJSON != "" {
+		report := buildReport(newSnapshot, caps, results, time.Now().UTC())
+		if err := writeReportJSON(*outputReportJSON, report); err != nil {
+			fmt.Fprintf(stderr, "Error writing --output-report-json %s: %v\n", *outputReportJSON, err)
+			return exitError
+		}
+	}
+	if *o.outputReportCSV != "" {
+		if err := writeReportCSV(*o.outputReportCSV, ordered); err != nil {
+			fmt.Fprintf(stderr, "Error writing --output-report-csv %s: %v\n", *o.outputReportCSV, err)
+			return exitError
+		}
+	}
+	if *o.outputJUnit != "" {
+		if err := writeReportJUnit(*o.outputJUnit, ordered); err != nil {
+			fmt.Fprintf(stderr, "Error writing --output-junit %s: %v\n", *o.outputJUnit, err)
+			return exitError
+		}
+	}
+	if *o.outputReportHTML != "" {
+		capsFooter := ""
+		if caps.Limits != nil {
+			capsFooter = fmt.Sprintf("%% of Cap uses the network's per-transaction limits at protocol %d, ledger %d.", caps.ProtocolVersion, caps.Ledger)
+		}
+		if err := writeReportHTML(*o.outputReportHTML, newSnapshot, ordered, thresholds, *failOnCapWarning, capsFooter); err != nil {
+			fmt.Fprintf(stderr, "Error writing --output-report-html %s: %v\n", *o.outputReportHTML, err)
+			return exitError
+		}
+	}
+
+	return exitDecision(stderr, verdict{
+		execFailed: execFailed, execResults: execResults, results: results, refResults: refResults,
+		staleFuncs: staleFuncs, warnCount: warnCount,
+		failOnCapWarning: *failOnCapWarning, failOnStaleBaseline: *failOnStaleBaseline, failOnWarning: *failOnWarning,
+		capWarningPct: thresholds.CapWarningPct, staleBaselinePct: *staleBaselinePct, maxReferenceDeltaPct: *o.maxReferenceDeltaPct,
+	})
+}
+
+// reportInput is everything the report shows.
+type reportInput struct {
+	o                                *options
+	ascii                            bool
+	baseline, newSnapshot, reference *Snapshot
+	results, refResults              []DiffResult
+	thresholds                       Thresholds
+	caps                             NetworkCaps
+	server                           *runServer
+	calls                            []measuredCall
+	fixtures                         []FixtureEntry
+	totalFixtures                    int
+	fixtureFiles                     []string
+	executor                         *Executor
+	execResults                      []ExecResult
+	header, networkNote, refNote     string
+	reportNotes                      []string
+	reportOut, stdout, stderr        io.Writer
+}
+
+// reportSummary is what the exit decision needs from the report. code is exitOK unless the
+// report could not be written.
+type reportSummary struct {
+	ordered    []DiffResult
+	staleFuncs []string
+	warnCount  int
+	execFailed bool
+	code       int
+}
+
+// printReport writes the report: the table in the chosen format, the notes, reasons and limits,
+// and the optional sections, with the improvement and warning counts on stderr. It decides
+// nothing about the exit code beyond a template that cannot be rendered.
+func printReport(in reportInput) reportSummary {
+	o, ascii, baseline, newSnapshot, reference := in.o, in.ascii, in.baseline, in.newSnapshot, in.reference
+	results, refResults, thresholds, caps, server := in.results, in.refResults, in.thresholds, in.caps, in.server
+	calls, fixtures, totalFixtures, fixtureFiles := in.calls, in.fixtures, in.totalFixtures, in.fixtureFiles
+	executor, execResults, header, networkNote, refNote, reportNotes := in.executor, in.execResults, in.header, in.networkNote, in.refNote, in.reportNotes
+	reportOut, stdout, stderr := in.reportOut, in.stdout, in.stderr
+	baselinePath, newPath, fullTable, showFootprint := in.o.baseline, in.o.newPath, in.o.fullTable, in.o.showFootprint
+	failOnCapWarning, staleBaselinePct := in.o.failOnCapWarning, in.o.staleBaselinePct
+	sortOrder, top := *in.o.sortOrder, *in.o.top
+	hasFilter := len(*in.o.only) > 0 || len(*in.o.skip) > 0
+
 	// --sort and --top change what the report shows; the exit code still uses every result.
 	ordered := sortResults(results, sortOrder)
 	shown, total, omitted := limitResults(ordered, top)
@@ -1000,7 +1044,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		rendered, err := renderReportTemplate(*o.templatePath, tmplReport)
 		if err != nil {
 			fmt.Fprintf(stderr, "Error rendering template: %v\n", err)
-			return exitError
+			return reportSummary{code: exitError}
 		}
 		fmt.Fprint(reportOut, rendered)
 	} else if *o.format == "text" {
@@ -1091,65 +1135,162 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		fmt.Fprintf(stderr, "Warning: %d metric(s) rose above the warning limit.\n", warnCount)
 	}
 	fmt.Fprint(reportOut, FormatLimits(thresholds, *failOnCapWarning))
+	return reportSummary{ordered: ordered, staleFuncs: staleFuncs, warnCount: warnCount, execFailed: execFailed, code: exitOK}
+}
 
-	// Before anything is written: a partial snapshot must never become a baseline.
-	if len(failures) > 0 {
-		writeFailureSummary(stderr, failures, len(failures)+len(calls), 0)
-		noteSnapshotSkipped(stderr, *outputJSON)
-		return exitError
+// fixtureRun is what measuring a fixture returns: the new snapshot, each measured call and
+// each failure, and with --execute each result. code is exitOK unless the run ends here.
+type fixtureRun struct {
+	newSnapshot *Snapshot
+	calls       []measuredCall
+	failures    []callFailure
+	execResults []ExecResult
+	code        int
+}
+
+// measureFixtureRun simulates every fixture call, moving to a --fallback-rpc-url when the
+// provider cannot be used, builds the new snapshot from the calls and, with --execute, submits
+// each call once all of them are measured.
+func measureFixtureRun(ctx context.Context, o *options, caps NetworkCaps, fixtures []FixtureEntry, skips map[string]string, executor *Executor, currentURL string, remainingFallbacks []string, outOfTime func(string) bool, stderr, progressOut io.Writer) fixtureRun {
+	simConcurrency, outputJSON, commitSHA, ttlWarningLedgers := o.simConcurrency, o.outputJSON, o.commitSHA, *o.ttlWarningLedgers
+	var newSnapshot *Snapshot
+	var execResults []ExecResult
+	var calls []measuredCall
+	var failures []callFailure
+	var footprints []Footprint
+
+	fmt.Fprintf(progressOut, "Simulating transactions from fixture via %s...\n", redactURL(currentURL))
+
+	if executor != nil {
+		if caps.Passphrase == network.PublicNetworkPassphrase {
+			fmt.Fprintln(stderr, "--execute does not run on the public network: it submits every fixture call and changes ledger state.")
+			return fixtureRun{code: exitError}
+		}
+		executor.Passphrase = caps.Passphrase
 	}
 
-	// A snapshot that was asked for but not written fails the run, even after a regression: a
-	// caller that saves it as the next baseline must not continue with a missing or stale file.
-	// The report above still shows any regression.
-	if *outputJSON != "" {
-		if outputToStdout {
-			data, err := json.MarshalIndent(newSnapshot, "", "  ")
-			if err == nil {
-				_, err = stdout.Write(append(data, '\n'))
+	// Plain-JSON fixture calls are built here, after the network caps are known and before any
+	// measurement, so they use the same measure and execution path as XDR fixtures.
+	if err := resolveFixtureCalls(ctx, currentURL, fixtures); err != nil {
+		fmt.Fprintf(stderr, "Error: %v\n", err)
+		return fixtureRun{code: exitError}
+	}
+
+	var stopped bool
+	for {
+		calls, failures, stopped = measureFixture(ctx, currentURL, fixtures, caps.Limits, *o.keepGoing, *simConcurrency, stderr, progressOut)
+		if ctx.Err() != nil || !hasUnusableFailure(failures) {
+			break
+		}
+		nextURL, rest, ok := switchProvider(ctx, remainingFallbacks, caps.Passphrase, stderr)
+		if !ok {
+			break
+		}
+		currentURL, remainingFallbacks = nextURL, rest
+		fmt.Fprintf(progressOut, "Restarting measurement from the first call via %s.\n", redactURL(currentURL))
+		calls, failures, stopped = nil, nil, false
+	}
+	if executor != nil {
+		executor.RPCURL = currentURL
+	}
+	if stopped {
+		progress := fmt.Sprintf("%d of %d calls were measured", len(calls), len(fixtures))
+		if len(failures) > 0 {
+			progress += ", measuring " + strconv.Quote(failures[len(failures)-1].Name) + " was in progress"
+		}
+		if executor != nil {
+			progress += "; no transaction was submitted"
+		}
+		if outOfTime(progress) {
+			return fixtureRun{code: exitError}
+		}
+	}
+	if stopped {
+		if *o.keepGoing {
+			writeFailureSummary(stderr, failures, len(fixtures), len(fixtures)-len(calls)-len(failures))
+			noteSnapshotSkipped(stderr, *outputJSON)
+		}
+		return fixtureRun{code: exitError}
+	}
+	var funcs []FunctionCost
+	for _, c := range calls {
+		funcs = append(funcs, c.Cost)
+		footprints = append(footprints, c.Footprint)
+	}
+
+	// A fixture run always reads the network caps, so the network is known here.
+	newSnapshot = &Snapshot{
+		SchemaVersion: CurrentSchemaVersion,
+		Network:       networkName(caps.Passphrase),
+		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
+		CommitSHA:     *commitSHA,
+		Functions:     funcs,
+	}
+
+	// Check TTLs after measuring every call, before any execution can change state. Warnings
+	// never affect the exit code or the report.
+	CheckExpiringContracts(context.WithoutCancel(ctx), currentURL, footprints, caps.Passphrase, ttlWarningLedgers, stderr)
+
+	// Every call is measured before any runs, so execution never changes the measured state.
+	if executor != nil && len(failures) > 0 {
+		// The run already fails, so nothing is submitted.
+		fmt.Fprintln(stderr, "Nothing was executed, because not every call could be measured.")
+		for _, f := range fixtures {
+			execResults = append(execResults, ExecResult{Name: f.Name, NotRun: "not every call could be measured"})
+		}
+	} else if executor != nil {
+		// Ctrl-C stops the wait; the hashes of what was already submitted are printed below.
+		execCtx, stop := signal.NotifyContext(ctx, os.Interrupt)
+		defer stop()
+		for i, f := range fixtures {
+			if reason, skip := skips[f.Name]; skip {
+				execResults = append(execResults, ExecResult{Name: f.Name, NotRun: reason})
+				fmt.Fprintf(stderr, "Result %s: NOT RUN: %s\n", f.Name, reason)
+				continue
 			}
+			fmt.Fprintf(progressOut, "Executing %s...\n", f.Name)
+			start := time.Now()
+			res, err := executor.Execute(execCtx, f)
+			res.SimulatedCPU = funcs[i].CPUInstructions
 			if err != nil {
-				fmt.Fprintf(stderr, "Error writing --output-json to standard output: %v\n", err)
-				return exitError
+				if !outOfTime(fmt.Sprintf("%d of %d calls were measured, executing %s was in progress; submitted transactions may still be applied", len(funcs), len(fixtures), strconv.Quote(f.Name))) {
+					fmt.Fprintf(stderr, "Failed to execute %s: %v\n", f.Name, err)
+					writeDiagnostics(stderr, err)
+				}
+				reportSubmitted(stderr, append(execResults, res))
+				return fixtureRun{code: exitError}
 			}
-		} else if err := writeSnapshot(*outputJSON, newSnapshot); err != nil {
-			fmt.Fprintf(stderr, "Error writing --output-json: %v\n", err)
-			return exitError
+			execResults = append(execResults, res)
+			fmt.Fprintf(stderr, "Result %s: %s in %s\n", f.Name, executionOutcome(res), time.Since(start).Round(time.Millisecond))
+		}
+		if !slices.ContainsFunc(execResults, func(r ExecResult) bool { return r.TxHash != "" }) {
+			fmt.Fprintln(stderr, "Warning: nothing was executed: no call was submitted (see NOT RUN in the table).")
 		}
 	}
-	if *outputReportJSON != "" {
-		report := buildReport(newSnapshot, caps, results, time.Now().UTC())
-		if err := writeReportJSON(*outputReportJSON, report); err != nil {
-			fmt.Fprintf(stderr, "Error writing --output-report-json %s: %v\n", *outputReportJSON, err)
-			return exitError
-		}
-	}
-	if *o.outputReportCSV != "" {
-		if err := writeReportCSV(*o.outputReportCSV, ordered); err != nil {
-			fmt.Fprintf(stderr, "Error writing --output-report-csv %s: %v\n", *o.outputReportCSV, err)
-			return exitError
-		}
-	}
-	if *o.outputJUnit != "" {
-		if err := writeReportJUnit(*o.outputJUnit, ordered); err != nil {
-			fmt.Fprintf(stderr, "Error writing --output-junit %s: %v\n", *o.outputJUnit, err)
-			return exitError
-		}
-	}
-	if *o.outputReportHTML != "" {
-		capsFooter := ""
-		if caps.Limits != nil {
-			capsFooter = fmt.Sprintf("%% of Cap uses the network's per-transaction limits at protocol %d, ledger %d.", caps.ProtocolVersion, caps.Ledger)
-		}
-		if err := writeReportHTML(*o.outputReportHTML, newSnapshot, ordered, thresholds, *failOnCapWarning, capsFooter); err != nil {
-			fmt.Fprintf(stderr, "Error writing --output-report-html %s: %v\n", *o.outputReportHTML, err)
-			return exitError
-		}
-	}
+	return fixtureRun{newSnapshot: newSnapshot, calls: calls, failures: failures, execResults: execResults, code: exitOK}
+}
 
-	if execFailed {
+// verdict is what decides the exit code once the report and the files are written.
+type verdict struct {
+	execFailed                                            bool
+	execResults                                           []ExecResult
+	results, refResults                                   []DiffResult
+	staleFuncs                                            []string
+	warnCount                                             int
+	failOnCapWarning, failOnStaleBaseline, failOnWarning  bool
+	capWarningPct, staleBaselinePct, maxReferenceDeltaPct float64
+}
+
+// exitDecision prints the "Failing:" lines on stderr and returns the run's exit code. The first
+// of these that applies fails the run: a call that failed when executed, a broken cost limit, a
+// rise since the reference, cap warnings with --fail-on-cap-warning, functions removed with
+// --fail-on-removed, a stale baseline with --fail-on-stale-baseline, then warnings with
+// --fail-on-warning. The line for removed functions is printed before the cost lines, so both
+// show when both apply. Without any of these the run passes.
+func exitDecision(stderr io.Writer, v verdict) int {
+	if v.execFailed {
 		fmt.Fprintln(stderr, "Failing: a fixture call failed when executed.")
-		for _, r := range execResults {
+		for _, r := range v.execResults {
 			if r.Failed() {
 				fmt.Fprintf(stderr, "  - %s: %s\n", r.Name, r.Failure)
 			}
@@ -1157,7 +1298,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		return exitRegression
 	}
 	var failedRemovals []string
-	for _, d := range results {
+	for _, d := range v.results {
 		if d.RemovalFailed {
 			failedRemovals = append(failedRemovals, d.FunctionName)
 		}
@@ -1167,7 +1308,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	}
 	var regressions []DiffResult
 	capWarnings := 0
-	for _, d := range results {
+	for _, d := range v.results {
 		if d.Regression {
 			regressions = append(regressions, d)
 		}
@@ -1176,7 +1317,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		}
 	}
 	var refRegressions []DiffResult
-	for _, d := range refResults {
+	for _, d := range v.refResults {
 		if d.Regression {
 			refRegressions = append(refRegressions, d)
 		}
@@ -1191,7 +1332,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		return exitRegression
 	}
 	if len(refRegressions) > 0 {
-		fmt.Fprintf(stderr, "Failing: a cost rose by more than --max-reference-delta-pct %s%% since the reference.\n", strconv.FormatFloat(*o.maxReferenceDeltaPct, 'f', -1, 64))
+		fmt.Fprintf(stderr, "Failing: a cost rose by more than --max-reference-delta-pct %s%% since the reference.\n", strconv.FormatFloat(v.maxReferenceDeltaPct, 'f', -1, 64))
 		for _, d := range refRegressions {
 			for _, reason := range regressionReasons(d) {
 				reason = strings.ReplaceAll(reason, "(--max-delta-pct)", "(--max-reference-delta-pct)")
@@ -1200,11 +1341,11 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		}
 		return exitRegression
 	}
-	if *failOnCapWarning && capWarnings > 0 {
+	if v.failOnCapWarning && capWarnings > 0 {
 		fmt.Fprintf(stderr, "Failing: %d cap warning(s) and --fail-on-cap-warning is set.\n", capWarnings)
-		for _, d := range results {
+		for _, d := range v.results {
 			if d.CapWarning {
-				fmt.Fprintf(stderr, "  - %s %s: %.2f%% of the network limit, %s left (--cap-warning-pct %s%%)\n", d.FunctionName, d.Metric, d.AbsoluteCapPct, formatCount(max(d.CapLimit-d.NewValue, 0)), strconv.FormatFloat(thresholds.CapWarningPct, 'f', -1, 64))
+				fmt.Fprintf(stderr, "  - %s %s: %.2f%% of the network limit, %s left (--cap-warning-pct %s%%)\n", d.FunctionName, d.Metric, d.AbsoluteCapPct, formatCount(max(d.CapLimit-d.NewValue, 0)), strconv.FormatFloat(v.capWarningPct, 'f', -1, 64))
 			}
 		}
 		return exitRegression
@@ -1212,12 +1353,12 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	if len(failedRemovals) > 0 {
 		return exitRegression
 	}
-	if *failOnStaleBaseline && len(staleFuncs) > 0 {
-		fmt.Fprintf(stderr, "Failing: the baseline is more than %s%% above this run for %s and --fail-on-stale-baseline is set.\n", strconv.FormatFloat(*staleBaselinePct, 'f', -1, 64), quotedList(staleFuncs))
+	if v.failOnStaleBaseline && len(v.staleFuncs) > 0 {
+		fmt.Fprintf(stderr, "Failing: the baseline is more than %s%% above this run for %s and --fail-on-stale-baseline is set.\n", strconv.FormatFloat(v.staleBaselinePct, 'f', -1, 64), quotedList(v.staleFuncs))
 		return exitRegression
 	}
-	if *failOnWarning && warnCount > 0 {
-		fmt.Fprintf(stderr, "Failing: %d warning(s) and --fail-on-warning is set.\n", warnCount)
+	if v.failOnWarning && v.warnCount > 0 {
+		fmt.Fprintf(stderr, "Failing: %d warning(s) and --fail-on-warning is set.\n", v.warnCount)
 		return exitRegression
 	}
 	return exitOK
