@@ -241,19 +241,21 @@ type runServer struct {
 	Version RPCVersion
 }
 
-func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, server *runServer) int {
-	fs, o := newFlagSet()
+// parseArgs parses the command line and applies the config file, if one is used. done is true
+// when the run ends here, after help or an error that has been printed, and code is its exit code.
+func parseArgs(args []string, stdout, stderr io.Writer) (fs *flag.FlagSet, o *options, code int, done bool) {
+	fs, o = newFlagSet()
 	// The flag package would print its own message and usage; both are written below instead.
 	fs.SetOutput(io.Discard)
 	fs.Usage = func() {}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			writeHelp(stdout, fs)
-			return exitOK
+			return fs, o, exitOK, true
 		}
 		fmt.Fprintln(stderr, parseErrorMessage(fs, err))
 		fmt.Fprintln(stderr, shortUsage)
-		return exitError
+		return fs, o, exitError, true
 	}
 	// A config file sets the flags that were not given; it is read before any value is used.
 	if !*o.showVersion {
@@ -261,14 +263,22 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		if err != nil {
 			fmt.Fprintf(stderr, "%s.\n", upperFirst(err.Error()))
 			fmt.Fprintln(stderr, shortUsage)
-			return exitError
+			return fs, o, exitError, true
 		}
 		if hasConfig {
 			if err := applyConfig(fs, configSrc, stderr); err != nil {
 				fmt.Fprintf(stderr, "%s.\n", upperFirst(err.Error()))
-				return exitError
+				return fs, o, exitError, true
 			}
 		}
+	}
+	return fs, o, exitOK, false
+}
+
+func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, server *runServer) int {
+	fs, o, parsedCode, done := parseArgs(args, stdout, stderr)
+	if done {
+		return parsedCode
 	}
 	// o.fixture names the fixture inputs for checks and messages; the files are read from o.fixtures.
 	fixtureArgs := slices.DeleteFunc(slices.Clone(*o.fixtures), func(a string) bool { return a == "" })
