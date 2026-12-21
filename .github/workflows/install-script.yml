@@ -1,0 +1,61 @@
+name: Install script
+
+# Runs install.sh on Linux and macOS: the latest release, a given one, and a release whose
+# checksum does not match, which must install nothing. On pull requests that change the script,
+# and weekly, since it downloads what is published.
+on:
+  push:
+    branches: [ "main" ]
+    paths: [ "install.sh", ".github/workflows/install-script.yml" ]
+  pull_request:
+    branches: [ "main" ]
+    paths: [ "install.sh", ".github/workflows/install-script.yml" ]
+  schedule:
+    - cron: "37 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    env:
+      # gh attestation verify needs a token; with it, the attestation is checked too.
+      GH_TOKEN: ${{ github.token }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Install the latest release
+      run: |
+        sh install.sh --dir "$RUNNER_TEMP/latest" 2>&1 | tee install.log
+        grep -qx "Attestation OK." install.log
+        latest="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+        reported="$("$RUNNER_TEMP/latest/budget-core" --version)"
+        echo "latest release: $latest, reported: $reported"
+        [ "$reported" = "budget-core $latest" ]
+
+    - name: Install a given release without gh
+      run: |
+        sh install.sh --version 0.2.8 --dir "$RUNNER_TEMP/given" --skip-attestation
+        [ "$("$RUNNER_TEMP/given/budget-core" --version)" = "budget-core v0.2.8" ]
+
+    - name: A wrong checksum installs nothing
+      run: |
+        # A copy of the v0.2.8 release with one byte of the binary changed.
+        mirror="$RUNNER_TEMP/mirror"
+        mkdir -p "$mirror/download/v0.2.8"
+        cd "$mirror/download/v0.2.8"
+        gh release download v0.2.8 --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --pattern 'budget-core-*-*64'
+        for f in budget-core-*64; do printf 'x' | dd of="$f" bs=1 seek=100 conv=notrunc 2>/dev/null; done
+        cd "$GITHUB_WORKSPACE"
+        status=0
+        BUDGET_CORE_RELEASES_URL="file://$mirror" sh install.sh --version 0.2.8 --dir "$RUNNER_TEMP/bad" 2> bad.log || status=$?
+        cat bad.log
+        [ "$status" -eq 1 ]
+        grep -q "does not match SHA256SUMS" bad.log
+        [ ! -e "$RUNNER_TEMP/bad" ] || [ -z "$(ls -A "$RUNNER_TEMP/bad")" ]

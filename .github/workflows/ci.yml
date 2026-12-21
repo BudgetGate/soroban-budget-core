@@ -70,12 +70,53 @@ jobs:
         python3 .github/scripts/test_check_readme_version.py
         python3 .github/scripts/test_check_counter_relations.py
 
-    - name: ShellCheck
-      uses: ludeeus/action-shellcheck@v2
-      with:
-        version: v0.10.0
-
     # Fails when the install steps in README.md name an older release than the newest entry in
     # CHANGELOG.md, so the version is updated at every release.
     - name: README names the latest release
       run: python3 .github/scripts/check_readme_version.py
+
+  # The test suite on the other platforms releases ship for. Both legs run even when one fails, so
+  # one run shows every platform-specific failure. This job is separate from build-and-test so the
+  # required status check keeps its exact name.
+  platform-tests:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Set up Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: go.mod
+
+    - name: Build
+      run: go build -v ./...
+
+    - name: Test
+      run: go test -v ./...
+
+  # Every shell script in the repository, with a pinned ShellCheck release whose download is
+  # checked against its SHA-256. To update: download the new tarball, hash it, change both values.
+  shell-scripts:
+    runs-on: ubuntu-latest
+    env:
+      SHELLCHECK_VERSION: v0.12.0
+      SHELLCHECK_SHA256: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Install ShellCheck
+      run: |
+        tarball="shellcheck-$SHELLCHECK_VERSION.linux.x86_64.tar.xz"
+        curl -fsSLO "https://github.com/koalaman/shellcheck/releases/download/$SHELLCHECK_VERSION/$tarball"
+        echo "$SHELLCHECK_SHA256  $tarball" | sha256sum -c -
+        tar -xJf "$tarball"
+        echo "$PWD/shellcheck-$SHELLCHECK_VERSION" >> "$GITHUB_PATH"
+
+    - name: ShellCheck
+      run: |
+        shellcheck --version
+        git ls-files -z '*.sh' | xargs -0 shellcheck
