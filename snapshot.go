@@ -11,7 +11,7 @@ import (
 )
 
 // CurrentSchemaVersion is the snapshot schema version core writes. See SCHEMA.md.
-const CurrentSchemaVersion = "2.1"
+const CurrentSchemaVersion = "2.0"
 
 // ErrUnsupportedSchema is returned by ParseSnapshot for a missing or unknown schema_version.
 var ErrUnsupportedSchema = errors.New("unsupported snapshot schema_version")
@@ -19,7 +19,13 @@ var ErrUnsupportedSchema = errors.New("unsupported snapshot schema_version")
 type FixtureEntry struct {
 	Name      string `json:"name"`
 	FixtureID string `json:"fixture_id"`
-	XDR       string `json:"xdr"`
+	XDR       string `json:"xdr,omitempty"`
+	// Contract, Function, Args and Source describe a call in plain JSON instead of XDR (see
+	// SCHEMA.md). Give either xdr or these fields, never both.
+	Contract string          `json:"contract,omitempty"`
+	Function string          `json:"function,omitempty"`
+	Args     json.RawMessage `json:"args,omitempty"`
+	Source   string          `json:"source,omitempty"`
 	// Execute is "execute" as written: absent or true means the call is submitted with --execute,
 	// false means it is only measured. It stays raw so that a value of another type is reported
 	// with the entry's name (see executeEnabled).
@@ -45,7 +51,8 @@ func (f FixtureEntry) executeEnabled() (bool, error) {
 func validateFixtureFields(fixtures []FixtureEntry) error {
 	for i, f := range fixtures {
 		for _, req := range []struct{ field, value string }{{"name", f.Name}, {"fixture_id", f.FixtureID}, {"xdr", f.XDR}} {
-			if req.value == "" {
+			// A plain-JSON call has no xdr; validateFixtureEntries checks that it has one form only.
+			if req.value == "" && !(req.field == "xdr" && f.isJSONCall()) {
 				return fmt.Errorf("fixture entry %d: %q is required", i, req.field)
 			}
 		}
@@ -108,14 +115,11 @@ type FunctionCost struct {
 }
 
 type Snapshot struct {
-	SchemaVersion   string           `json:"schema_version"`
-	ProtocolVersion int              `json:"protocol_version,omitempty"`
-	CapsLedger      int64            `json:"caps_ledger,omitempty"`
-	NetworkLimits   map[string]int64 `json:"network_limits,omitempty"`
-	Network         string           `json:"network"`
-	GeneratedAt     string           `json:"generated_at"`
-	CommitSHA       string           `json:"commit_sha"`
-	Functions       []FunctionCost   `json:"functions"`
+	SchemaVersion string         `json:"schema_version"`
+	Network       string         `json:"network"`
+	GeneratedAt   string         `json:"generated_at"`
+	CommitSHA     string         `json:"commit_sha"`
+	Functions     []FunctionCost `json:"functions"`
 }
 
 // decodeJSONStrict decodes one JSON value from r and rejects any content after it, including a
@@ -144,24 +148,8 @@ func ParseSnapshot(r io.Reader) (*Snapshot, error) {
 	if err := checkSchemaVersion(s.SchemaVersion); err != nil {
 		return nil, err
 	}
-if err := validateSnapshotValues(&s); err != nil {
+	if err := validateSnapshotValues(&s); err != nil {
 		return nil, err
-	}
-	if s.SchemaVersion == "2.1" {
-		if s.ProtocolVersion <= 0 {
-			return nil, fmt.Errorf("snapshot 2.1: missing or invalid protocol_version")
-		}
-		if s.CapsLedger <= 0 {
-			return nil, fmt.Errorf("snapshot 2.1: missing or invalid caps_ledger")
-		}
-		if len(s.NetworkLimits) == 0 {
-			return nil, fmt.Errorf("snapshot 2.1: missing or zero network_limits")
-		}
-		for _, k := range []string{"cpu_instructions", "read_bytes", "write_bytes", "read_entries", "write_entries"} {
-			if _, ok := s.NetworkLimits[k]; !ok {
-				return nil, fmt.Errorf("snapshot 2.1: missing network_limits entry %s", k)
-			}
-		}
 	}
 	return &s, nil
 }
@@ -272,10 +260,10 @@ func quotedList(names []string) string {
 // read_entries/write_entries may be absent (reported as unavailable).
 func checkSchemaVersion(v string) error {
 	switch v {
-	case "1.0", "2.0", "2.1":
+	case "1.0", CurrentSchemaVersion:
 		return nil
 	case "":
 		return fmt.Errorf("%w: missing", ErrUnsupportedSchema)
 	}
-	return fmt.Errorf("%w: %q (this build reads 1.0, 2.0 and %s)", ErrUnsupportedSchema, v, CurrentSchemaVersion)
+	return fmt.Errorf("%w: %q (this build reads 1.0 and %s)", ErrUnsupportedSchema, v, CurrentSchemaVersion)
 }

@@ -1,19 +1,10 @@
-# Baseline Snapshot Schema (v2.1)
+# Baseline Snapshot Schema (v2.0)
 
 This schema represents the JSON contract output by `soroban-budget-core`. It is consumed by both the GitHub Action and the Dashboard.
 
 ```json
 {
-  "schema_version": "2.1",
-  "protocol_version": 29,
-  "caps_ledger": 5406471,
-  "network_limits": {
-    "cpu_instructions": 400000000,
-    "read_bytes": 200000,
-    "write_bytes": 132096,
-    "read_entries": 400,
-    "write_entries": 200
-  },
+  "schema_version": "2.0",
   "network": "testnet",
   "generated_at": "2026-08-06T12:00:00Z",
   "commit_sha": "abc1234",
@@ -35,17 +26,13 @@ This schema represents the JSON contract output by `soroban-budget-core`. It is 
 
 ### Fields
 - `schema_version`: Required. The version of this schema the snapshot follows (see [Versions](#versions)).
-- `protocol_version`: Required in `2.1` snapshots (absent or optional in `1.0`/`2.0`). The network protocol version read from the RPC when caps were fetched.
-- `caps_ledger`: Required in `2.1` snapshots (absent or optional in `1.0`/`2.0`). The latest ledger sequence from `getLedgerEntries` when network limits were read.
-- `network_limits`: Required in `2.1` snapshots (absent or optional in `1.0`/`2.0`). A map of metric names to network limit integers: `cpu_instructions`, `read_bytes`, `write_bytes`, `read_entries`, `write_entries` (mapping from `Limits` keys `CPUInstructions`, `ReadBytes`, `WriteBytes`, `ReadEntries`, `WriteEntries`).
-- `network`: The network the snapshot was measured on, from the RPC's `getNetwork` passphrase: `testnet`, `mainnet` or `futurenet`, or the passphrase itself for any other network.
+- `network`: The network the snapshot was measured on, from the RPC's `getNetwork` passphrase: `testnet`, `mainnet`, `futurenet` or `local` (a local quickstart network, whose passphrase is `Standalone Network ; February 2017`), or the passphrase itself for any other network. Snapshots written earlier that hold the raw local passphrase compare equal to `local`.
 - `generated_at`: When the snapshot was measured, RFC 3339 in UTC (e.g. `2026-10-26T23:21:33Z`).
 - `commit_sha`: The commit of the contract code that was measured, as passed with `--commit-sha`. Empty when not given.
 
 Snapshots written before core filled these fields have `network` `"testnet"` (hardcoded), `generated_at` `""` and `commit_sha` `"dynamic"`.
 - `functions`: An array of profiling results for specific invoked functions.
 - `functions[].name`: The name a function is compared by: a function in the new snapshot is compared with the baseline function of the same name. Unique within a snapshot (see [Reading](#versions)).
-- `functions[].fixture_id`: An optional identifier for the specific call or fixture entry. Core matches functions by name, but when a function exists in both snapshots and its `fixture_id` changes (both non-empty and differing), core prints a warning on stderr and lists the affected functions under the report table. A changed `fixture_id` indicates that the recorded call or contract transaction payload changed, meaning cost variations may stem from the call itself rather than contract logic changes. Action required: check that the new call is the intended one, then update the baseline.
 - `functions[].cpu_instructions`: The instructions the RPC's simulation used, with its declaration pad removed. Executing the same call uses slightly fewer: on testnet (protocol 29, 2026-10-29) three calls simulated at 291,573, 411,511 and 559,224 used 288,297, 409,658 and 555,007 when submitted (0.45%–1.14% less, from the executed transactions' `core_metrics` `cpu_insn`). Both sides of a comparison are simulated, so comparisons are unaffected; the value is not what a transaction declares or pays for.
 - Measured figures never include restoring archived state. Since protocol 23 a simulation restores archived entries automatically and its figures include that work (on testnet, protocol 30: counter v1 474,777 CPU and 788 write bytes archived, 291,573 and 80 live), so a fixture run that would restore entries exits `2` and writes no snapshot.
 - `functions[].memory_bytes`: May be `null` when the RPC did not report memory usage (current `simulateTransaction` responses do not). Consumers must treat `null` as "unknown", not as `0`. `soroban-budget-core` does not currently compare or report this field.
@@ -57,13 +44,14 @@ Snapshots written before core filled these fields have `network` `"testnet"` (ha
 
 | Version | Changes |
 |---|---|
-| `2.1` | Added `protocol_version`, `caps_ledger`, and `network_limits`. |
 | `2.0` | `memory_bytes` may be `null`. Added `read_entries` and `write_entries`. `cpu_instructions` is what the simulation used, not the RPC's padded estimate (an executed call uses slightly less; see `functions[].cpu_instructions`). |
 | `1.0` | First version. `memory_bytes` was always a number; no entry counts. |
 
 Core writes `2.0`. Snapshots written by core before this version was introduced say `1.0` even when they already contain `2.0` fields.
 
-**Reading.** `soroban-budget-core` reads `1.0`, `2.0`, and `2.1` snapshots, as a baseline or with `--new`. A `1.0` snapshot compares cleanly: memory is not compared, and missing entry counts are reported as unavailable. A `2.1` snapshot requires `protocol_version > 0`, `caps_ledger > 0`, and non-empty `network_limits`. A `--new` round-trip preserves the input snapshot's `schema_version`. A snapshot with a missing or any other `schema_version` is rejected with an error on stderr and exit code `2`. Trailing content after the JSON value (including a second JSON value) is rejected with exit code `2`. Every metric value must be non-negative (`cpu_instructions`, `read_bytes`, `write_bytes`, `memory_bytes` when present, `read_entries` and `write_entries` when present, and `pct_of_network_cap`); a negative value is rejected with exit code `2`. A function name must not be empty: a `--new` snapshot with one is rejected with exit code `2`, while a baseline with one is read with a warning on stderr and that function is ignored (its name would be an empty cell). A new snapshot (`--new`) that has two functions with the same `name` is rejected the same way. A baseline that has one (core did not check names before; a fixture that called one function twice under its name wrote such a baseline) is read with a warning on stderr, and the functions with that name are compared as new, since either entry would be a guess; the next snapshot saved as the baseline no longer has the duplicate. When the baseline and the new snapshot both name their `network` and the two differ, costs are not comparable: a warning goes to stderr, a note goes under the report, and every function is compared as new (exit `0` unless a cap warning fails the run), so a caller that saves the new snapshot as the next baseline recovers on its next run. A snapshot with an empty `generated_at` predates real metadata, so its `network` is treated as unknown and never causes this.
+`budget-core migrate <file> --output <file>` upgrades a `1.0` snapshot, or a history file (`{"snapshots": [...]}`), to `2.0`. Entry counts that `1.0` did not record stay `null` (unknown), and nothing is estimated. `cpu_instructions` from `1.0` include the RPC's simulation padding, so the command warns that they are not comparable with `2.0` values and keeps them as recorded. A snapshot that is already `2.0` is copied unchanged, with a note.
+
+**Reading.** `soroban-budget-core` reads `1.0` and `2.0` snapshots, as a baseline or with `--new`. A `1.0` snapshot compares cleanly: memory is not compared, and missing entry counts are reported as unavailable. A snapshot with a missing or any other `schema_version` is rejected with an error on stderr and exit code `2`. A new snapshot (`--new`) that has two functions with the same `name` is rejected the same way. A baseline that has one (core did not check names before; a fixture that called one function twice under its name wrote such a baseline) is read with a warning on stderr, and the functions with that name are compared as new, since either entry would be a guess; the next snapshot saved as the baseline no longer has the duplicate. When the baseline and the new snapshot both name their `network` and the two differ, costs are not comparable: a warning goes to stderr, a note goes under the report, and every function is compared as new (exit `0` unless a cap warning fails the run), so a caller that saves the new snapshot as the next baseline recovers on its next run. A snapshot with an empty `generated_at` predates real metadata, so its `network` is treated as unknown and never causes this.
 
 **Consumers** (the Action, the dashboard, other tools) must check `schema_version` before using a snapshot and fail with a clear message on a version they do not support. Do not guess at an unknown version's fields.
 
@@ -107,10 +95,97 @@ The fixture JSON file contains an array of inputs for simulation. Its machine-re
 
 ### Fields
 - `name`: The logical name of the function or test, written to the snapshot as `functions[].name`. Must be unique within the fixture, since the baseline is matched by it. It must not be empty; a fixture with an empty or repeated `name` is rejected with exit code `2` before anything is simulated. To measure one function with different arguments, give each call its own name.
-- `fixture_id`: A unique identifier for this fixture item. It must be a non-empty string, unique within the file; a missing, empty or repeated `fixture_id` is rejected with exit code `2`.
-- `xdr`: The base64-encoded XDR of the transaction envelope. An envelope the RPC cannot decode fails that call's simulation (exit code `2`). Names, `fixture_id` values and the JSON itself are checked before any network call, and trailing content after the JSON array (including a second JSON value) is rejected.
+- `fixture_id`: A unique identifier for this fixture item. It must be a non-empty string, unique within the file; a missing, empty or repeated `fixture_id` is rejected with exit code `2`. When a removed function and a new function share a non-empty `fixture_id` that is unique in both snapshots, `CompareSnapshots` reports the pair as a likely rename (informational only; exit code is unchanged).
+  - A snapshot records each function's `fixture_id` exactly as its fixture entry gives it. Nothing about the call changes it: a new contract ID, other arguments, another source account or a rebuilt `xdr` keep the same `fixture_id`, and only editing the field changes it (`budget-core scaffold` writes `scaffold_<function>`). So when a function is in both snapshots and the two non-empty `fixture_id` values differ, the fixture's author has marked it as another call, and a cost change may come from the call and not from the contract. `budget-core` still compares it by name, and the comparison and the exit code do not change. Core prints a `Warning:` line on stderr for each such function (one summary line when there are more than five), and the report gets a note that lists them. Check that the new call is the intended one, then update the baseline. No warning is given when either value is empty, or when the snapshots come from different networks (every function is then compared as new). The format is unchanged, so `schema_version` stays `2.0`.
+
+## Budget File (Input)
+
+The optional `--budget <file>` JSON file sets absolute per-function ceilings (and an optional `default` ceiling) for each metric:
+
+```json
+{
+  "schema_version": "1.0",
+  "default": { "cpu_instructions": 500000 },
+  "functions": {
+    "mint": { "cpu_instructions": 300000, "write_bytes": 1024 }
+  }
+}
+```
+
+- `schema_version`: Required (`"1.0"`).
+- `default` / `functions.<name>`: Optional metric ceilings (`cpu_instructions`, `read_bytes`, `write_bytes`, `read_entries`, `write_entries`, all `>= 0`). Unknown keys or negative values exit `2` naming the key. Any function over its budget exits `1` and displays its budget in the report. A budget entry for a function absent from the new snapshot prints a warning on stderr.
+- `xdr`: The base64-encoded XDR of the transaction envelope. An envelope the RPC cannot decode fails that call's simulation (exit code `2`). Names, `fixture_id` values and the JSON itself are checked before any network call, and trailing content after the JSON array (including a second JSON value) is rejected. Give either `xdr` or the plain-JSON call fields below, never both; an entry with both, or with neither, is rejected with exit code `2` and a message naming the entry.
+- `contract`, `function`, `args`, `source`: Optional plain-JSON call form, described under [Plain-JSON calls](#plain-json-calls).
 - `execute` (optional): Whether `--execute` submits this call. True (the default) submits it; false skips submission and the report shows NOT RUN. Without `--execute` the field has no effect. `true` (the default) or `false`, as a JSON boolean. With `--execute`, an entry with `"execute": false` is still measured and written to the snapshot, but its call is not submitted; the execution table shows it as `NOT RUN` with the reason (`the fixture entry sets "execute": false`). Use it for a call that cannot run twice, or that would change the state later calls depend on. Without `--execute` the field has no effect. Any other value (a string, a number, `null`) is rejected with exit code `2` and a message naming the entry, whether or not `--execute` is set. If every entry opts out, core warns on stderr that nothing was executed. The snapshot does not record the field. The command line can narrow the same set from the other side: `--execute-only <name>` (repeatable) submits only the named calls.
-Currently supports `1.0`, `2.0`, `2.1`, and `2.2`.
+
+### Rules JSON Schema cannot express
+- **Unique names.** JSON Schema cannot require that a property value is unique across array items. `budget-core` rejects a repeated `name` with exit code `2`, and `go run ./cmd/validate-fixture` checks the same rule and names the repeated entry.
+- **Unique `fixture_id`.** The same limit applies: the schema cannot require it, but `budget-core` rejects a missing, empty or repeated `fixture_id` with exit code `2` before any network call.
+- **Either `xdr` or a plain-JSON call.** The schema lists `xdr`, `contract`, `function`, `args` and `source` as optional, since its validator has no `oneOf`. `budget-core` requires exactly one form per entry: `xdr`, or `contract`, `function` and `source` (with optional `args`).
+
+### Unknown fields
+Unknown fields are ignored by core (Go's JSON decoder leaves them out of `FixtureEntry`) and allowed by the schema (it does not set `additionalProperties: false`). Both accept the same fixtures, so a tool can add metadata such as a comment or source path without breaking validation. A future version that needs to reject unknown fields would be a breaking change and would publish a new schema version.
+
+### Validating a fixture
+```bash
+go run ./cmd/validate-fixture testdata/fixture.json
+```
+The command validates one or more fixture files against `schema/fixture.schema.json`, checks the unique-name rule, and prints the entry and field that are wrong. It exits `0` when every fixture is valid, `1` when one is invalid, and `2` when a file or the schema cannot be read. The broken fixtures under `testdata/broken/` show the mistakes both the schema and core reject; a Go test checks that they agree.
+
+To connect the schema in VS Code, add this to `.vscode/settings.json`:
+
+```json
+{
+  "json.schemas": [
+    { "fileMatch": ["*fixture*.json"], "url": "./schema/fixture.schema.json" }
+
+### Schema versioning and address
+The schema at `schema/fixture.schema.json` has `"$id": "https://raw.githubusercontent.com/BudgetGate/soroban-budget-core/main/schema/fixture.schema.json"` and `"x-schema-version": "1.1"` (`1.1` made `xdr` optional and added the plain-JSON call fields; every `1.0` fixture is still valid). A change that stays compatible (clarifying a description, for example) updates this file in place. A breaking change (a new required field, a changed type or meaning, or rejecting unknown fields) is published as a new versioned file such as `schema/fixture-2.0.schema.json`, with its own `$id` and `x-schema-version`; the old versioned file stays available, and the unversioned `fixture.schema.json` address starts serving the current version. `SCHEMA.md` and the docs page on fixtures are updated with it.
+
+### Plain-JSON calls
+
+Instead of `xdr`, an entry may describe a call with `contract`, `function`, `args` and `source`:
+
+```json
+[
+  {
+    "name": "transfer",
+    "fixture_id": "transfer_1",
+    "contract": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+    "function": "transfer",
+    "source": "GAUCRY35HXVR46RCJVZ6TEDTWAKIAYEXBC25POJ4MPEPEBELU2RDCQJJ",
+    "args": [
+      { "address": "GAUCRY35HXVR46RCJVZ6TEDTWAKIAYEXBC25POJ4MPEPEBELU2RDCQJJ" },
+      { "i128": "10000000" },
+      { "symbol": "memo" }
+    ]
+  }
+]
+```
+
+- `contract` (required): A `C...` contract address.
+- `function` (required): The contract function name, as a symbol.
+- `source` (required): A `G...` account address used as the transaction source. It must exist on the network. Core does not sign this transaction to measure it; it only builds the envelope and simulates it. (With `--execute`, the key in `BUDGET_GATE_SECRET_KEY` must still be the transaction's source account, as with XDR fixtures.)
+- `args` (optional): An array of typed arguments, in order. An absent or `null` value means no arguments. Each argument is a JSON object with exactly one key naming its type, so nothing is guessed from a JSON number:
+
+| Type key | Value | Example |
+|---|---|---|
+| `address` | String, `G...` account or `C...` contract | `{"address": "G..."}` |
+| `bool` | JSON boolean | `{"bool": true}` |
+| `i32`, `i64`, `u32`, `u64` | Decimal string or JSON integer, range checked | `{"u32": 7}` |
+| `i128`, `u128`, `i256`, `u256` | Decimal string, range checked (strings keep precision) | `{"i128": "-10000000"}` |
+| `symbol` | String | `{"symbol": "transfer"}` |
+| `string` | String | `{"string": "hello"}` |
+| `bytes` | Hex string, optional `0x` prefix | `{"bytes": "deadbeef"}` |
+| `void` | Ignored | `{"void": null}` |
+| `vec` | Array of typed arguments | `{"vec": [{"u32": 1}, {"u32": 2}]}` |
+| `map` | Array of `{"key": ..., "value": ...}` typed arguments | `{"map": [{"key": {"symbol": "k"}, "value": {"i128": "1"}}]}` |
+
+Any other type key (for example `{"f64": "1.5"}`) is rejected with exit code `2` and a message naming the fixture entry and the argument position. Malformed values, an argument object without exactly one key, and out-of-range integers are rejected the same way before any simulation. `i32`, `i64`, `u32`, `u64`, `i128`, `u128`, `i256` and `u256` accept only decimal digits (with a leading `-` for signed types).
+
+For an entry in plain-JSON form, core builds a transaction envelope from the fields, records the authorization entries the call needs by simulating with `authMode: "record"`, attaches them, and then measures and executes it through the same path as an XDR fixture. Existing `xdr` entries are unchanged and keep their own authorization.
+
+`budget-core scaffold --contract <C...>` writes a fixture skeleton in this format, with one entry per public function from the contract's `contractspecv0` wasm section. Each argument uses its type as the key with a `REPLACE:` placeholder value naming the argument, and `source` is a `REPLACE:` placeholder as well. Constructors (`__constructor`) are skipped because they cannot be called directly. Built-in Stellar Asset Contracts have no custom spec and produce a message that says so.
 
 ## Report Schema (Output)
 
@@ -166,4 +241,4 @@ Currently supports `1.0`, `2.0`, `2.1`, and `2.2`.
 
 **Reading.** Consumers must check `schema_version` and reject any version they do not support with a clear error. Do not guess at an unknown version's fields.
 
-**Changing the report schema.** Any change to a field's name, type or meaning bumps `schema_version`, updates this file, and states the impact on the Action and the dashboard in the PR description. The snapshot schema (`2.2`) is independent of this one.
+**Changing the report schema.** Any change to a field's name, type or meaning bumps `schema_version`, updates this file, and states the impact on the Action and the dashboard in the PR description. The snapshot schema (`2.0`) is independent of this one.

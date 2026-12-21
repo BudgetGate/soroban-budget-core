@@ -141,7 +141,7 @@ func TestRunDryRunRejectsBadInputs(t *testing.T) {
 	}{
 		{name: "malformed fixture is caught locally", args: []string{"--fixture", badFixture}, wantErr: "Error decoding fixture JSON"},
 		{name: "duplicate fixture name", args: []string{"--fixture", dupFixture}, wantErr: `Fixture has more than one entry named "f"`},
-		{name: "missing fixture xdr", args: []string{"--fixture", noXDR}, wantErr: `Fixture entry "f" has no xdr`},
+		{name: "missing fixture xdr", args: []string{"--fixture", noXDR}, wantErr: `Fixture entry "f": give either "xdr" or`},
 		{name: "missing fixture file", args: []string{"--fixture", dir + "/missing.json"}, wantErr: "Error opening fixture"},
 		{name: "unsupported baseline schema", args: []string{"--baseline", badSnapshot, "--new", base}, wantErr: "unsupported snapshot schema_version"},
 		{name: "missing baseline file", args: []string{"--baseline", dir + "/missing.json", "--new", base}, wantErr: "Error opening baseline"},

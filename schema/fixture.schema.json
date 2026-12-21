@@ -2,13 +2,16 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/BudgetGate/soroban-budget-core/main/schema/fixture.schema.json",
   "title": "Budget Gate fixture",
-  "description": "An array of Soroban contract calls to simulate with budget-core --fixture. Each entry is one call with a unique name, an identifier, the base64 XDR of the transaction envelope, and an optional execute flag.",
-  "x-schema-version": "1.0",
+  "description": "An array of Soroban contract calls to simulate with budget-core --fixture. Each entry is one call with a unique name, an identifier, either the base64 XDR of the transaction envelope or a plain-JSON call (contract, function, args, source), and an optional execute flag.",
+  "x-schema-version": "1.1",
   "type": "array",
   "items": {
     "type": "object",
     "description": "One fixture call to simulate.",
-    "required": ["name", "fixture_id", "xdr"],
+    "required": [
+      "name",
+      "fixture_id"
+    ],
     "properties": {
       "name": {
         "type": "string",
@@ -24,6 +27,28 @@
         "type": "string",
         "minLength": 1,
         "description": "The base64-encoded XDR of the transaction envelope."
+      },
+      "contract": {
+        "type": "string",
+        "minLength": 1,
+        "description": "A C... contract address."
+      },
+      "function": {
+        "type": "string",
+        "minLength": 1,
+        "description": "The contract function name, as a symbol."
+      },
+      "args": {
+        "type": [
+          "array",
+          "null"
+        ],
+        "description": "An array of typed arguments, in order."
+      },
+      "source": {
+        "type": "string",
+        "minLength": 1,
+        "description": "A G... account address used as the transaction source."
       },
       "execute": {
         "type": "boolean",

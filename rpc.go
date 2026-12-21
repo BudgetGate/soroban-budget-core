@@ -359,6 +359,11 @@ func checkEnvelope(body []byte) error {
 // postRaw sends one JSON-RPC request and returns the response body, or an error for a transport
 // problem or a status other than 200.
 func postRaw(ctx context.Context, cfg rpcConfig, rpcURL, method string, params interface{}) ([]byte, error) {
+	if l := rateLimiterFrom(ctx); l != nil {
+		if err := l.wait(ctx); err != nil {
+			return nil, fmt.Errorf("rate limiter stopped waiting for the next request: %w", err)
+		}
+	}
 	payload, err := json.Marshal(JSONRPCRequest{JSONRPC: "2.0", ID: requestID, Method: method, Params: params})
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
@@ -370,8 +375,33 @@ func postRaw(ctx context.Context, cfg rpcConfig, rpcURL, method string, params i
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", userAgent(ctx))
+	customHeaders := rpcHeadersFrom(ctx)
+	for name, values := range customHeaders {
+		if len(values) > 0 {
+			req.Header.Set(name, values[len(values)-1])
+		}
+	}
 
-	resp, err := cfg.httpClient().Do(req)
+	client := cfg.httpClient()
+	if len(customHeaders) > 0 {
+		// Custom headers (which may hold API keys) must not follow a redirect to another host. The
+		// run's client is shared by concurrent requests, so the redirect rule goes on a copy.
+		initialHost := req.URL.Host
+		perRequest := *client
+		perRequest.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			if next.URL.Host != initialHost {
+				for name := range customHeaders {
+					next.Header.Del(name)
+				}
+			}
+			return nil
+		}
+		client = &perRequest
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, &rpcTransportError{fmt.Errorf("rpc post failed: %w", hideURL(err))}
 	}
