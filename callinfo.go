@@ -29,6 +29,8 @@ type measuredCall struct {
 	TxSize      int64
 	TxSizeKnown bool
 	EventsSize  int64
+	// DiskReadEntries is the footprint entries counted against the disk-read entry limit.
+	DiskReadEntries int64
 }
 
 // stateChange is one ledger entry a simulated call would change. Before is null for a created

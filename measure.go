@@ -60,7 +60,7 @@ func measureCall(ctx context.Context, rpcURL string, f FixtureEntry, caps map[st
 	if err != nil {
 		return measuredCall{}, &callFailure{Name: f.Name, What: "Cannot decode events or return value for", Err: err}
 	}
-	return measuredCall{Name: f.Name, Cost: fc, Sim: sim, Footprint: res.Footprint, TxSize: txSize, TxSizeKnown: txSizeKnown, EventsSize: eventsSize}, nil
+	return measuredCall{Name: f.Name, Cost: fc, Sim: sim, Footprint: res.Footprint, DiskReadEntries: res.DiskReadEntries, TxSize: txSize, TxSizeKnown: txSizeKnown, EventsSize: eventsSize}, nil
 }
 
 // measureFixture measures the calls in order. Without keepGoing it stops at the first failure.

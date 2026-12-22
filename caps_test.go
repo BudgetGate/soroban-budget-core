@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"github.com/stellar/go-stellar-sdk/xdr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"net/http"
@@ -29,6 +30,36 @@ func TestParseCapEntries(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, testnetCaps(), limits)
 	assert.Equal(t, int64(6372492), ledger)
+}
+
+func TestParseCapSettings_DiskReadEntries(t *testing.T) {
+	limits, diskReadEntries, ledger, err := parseCapSettings(capturedFile(t, "getledgerentries_config.json"))
+	require.NoError(t, err)
+	assert.Equal(t, testnetCaps(), limits, "the disk-read limit is not one of the footprint limits")
+	assert.Equal(t, int64(200), diskReadEntries)
+	assert.Equal(t, int64(6372492), ledger)
+}
+
+func TestParseCapSettings_NoDiskReadLimit(t *testing.T) {
+	var captured map[string]interface{}
+	require.NoError(t, json.Unmarshal(capturedFile(t, "getledgerentries_config.json"), &captured))
+	entries := captured["result"].(map[string]interface{})["entries"].([]interface{})
+	for _, e := range entries {
+		entry := e.(map[string]interface{})
+		var data xdr.LedgerEntryData
+		require.NoError(t, xdr.SafeUnmarshalBase64(entry["xdr"].(string), &data))
+		if cs, ok := data.GetConfigSetting(); ok && cs.ConfigSettingId == xdr.ConfigSettingIdConfigSettingContractLedgerCostV0 {
+			cs.ContractLedgerCost.TxMaxDiskReadEntries = 0
+			data.ConfigSetting = &cs
+			encoded, err := xdr.MarshalBase64(data)
+			require.NoError(t, err)
+			entry["xdr"] = encoded
+		}
+	}
+	body, err := json.Marshal(captured)
+	require.NoError(t, err)
+	_, _, _, err = parseCapSettings(body)
+	assert.ErrorContains(t, err, "no limit for DiskReadEntries")
 }
 
 func TestParseCapEntries_Errors(t *testing.T) {

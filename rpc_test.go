@@ -200,10 +200,10 @@ func TestParseTransactionData(t *testing.T) {
 	}{
 		{
 			// Instructions include the RPC's 50,000 pad: this is the declared value.
-			// Footprint: native contract instance + source account.
+			// Footprint: native contract instance + source account (the account is the one disk read).
 			name:  "captured balance_check",
 			input: func(t *testing.T) string { return capturedTxData(t, "balance_check") },
-			want:  Resources{CPUInstructions: 141406, ReadBytes: 144, WriteBytes: 0, ReadEntries: 2, WriteEntries: 0},
+			want:  Resources{CPUInstructions: 141406, ReadBytes: 144, WriteBytes: 0, ReadEntries: 2, WriteEntries: 0, DiskReadEntries: 1},
 		},
 		{
 			// The transfer also reads a 216-byte contract-data balance entry, yet ReadBytes is the
@@ -211,14 +211,14 @@ func TestParseTransactionData(t *testing.T) {
 			// Writes: source account + contract balance entry.
 			name:  "captured transfer_to_contract",
 			input: func(t *testing.T) string { return capturedTxData(t, "transfer_to_contract") },
-			want:  Resources{CPUInstructions: 268663, ReadBytes: 144, WriteBytes: 368, ReadEntries: 3, WriteEntries: 2},
+			want:  Resources{CPUInstructions: 268663, ReadBytes: 144, WriteBytes: 368, ReadEntries: 3, WriteEntries: 2, DiskReadEntries: 1},
 		},
 		{
 			// Counter contract after its instance and code were archived, simulated with a
 			// leeway of 1,000,000: the figures include restoring both entries.
 			name:  "captured archived counter",
 			input: func(t *testing.T) string { return capturedTxData(t, "archived_counter") },
-			want:  Resources{CPUInstructions: 1474777, ReadBytes: 708, WriteBytes: 788, ReadEntries: 3, WriteEntries: 3, ArchivedEntries: 2},
+			want:  Resources{CPUInstructions: 1474777, ReadBytes: 708, WriteBytes: 788, ReadEntries: 3, WriteEntries: 3, ArchivedEntries: 2, DiskReadEntries: 2},
 		},
 		{name: "empty", input: func(t *testing.T) string { return "" }, wantErr: true},
 		{name: "not XDR", input: func(t *testing.T) string { return "not-xdr" }, wantErr: true},
