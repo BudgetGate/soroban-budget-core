@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/stellar/go-stellar-sdk/network"
+	"github.com/stellar/go-stellar-sdk/xdr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -273,4 +274,28 @@ func TestFetchNetworkCaps_Errors(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 29, caps.ProtocolVersion)
 	assert.Equal(t, int64(200), caps.DiskReadEntries)
+}
+
+func TestDryRunHelpers_EdgeCases(t *testing.T) {
+	assert.Equal(t, "", upperFirst(""))
+	assert.Equal(t, "Abc", upperFirst("abc"))
+	require.Error(t, validRPCURL("ftp://example.com"))
+
+	_, err := fixtureSourceAddress(FixtureEntry{Name: "bad", XDR: "not-valid-base64"})
+	require.Error(t, err)
+
+	feeBump, err := xdr.MarshalBase64(xdr.TransactionEnvelope{
+		Type: xdr.EnvelopeTypeEnvelopeTypeTxV0,
+		V0:   &xdr.TransactionV0Envelope{},
+	})
+	require.NoError(t, err)
+	_, err = fixtureSourceAddress(FixtureEntry{Name: "feebump", XDR: feeBump})
+	require.Error(t, err)
+
+	var b strings.Builder
+	dryRunThresholdLines(&b, Thresholds{
+		CapWarningByMetric: map[string]float64{"CPUInstructions": 50},
+		MaxIncrease:        map[string]int64{},
+	}, true)
+	assert.Contains(t, b.String(), "--cap-warning CPUInstructions: 50")
 }
