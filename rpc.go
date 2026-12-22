@@ -550,6 +550,9 @@ type Resources struct {
 	// Footprint entries the transaction would restore from the archive. Since protocol 23 a
 	// simulation restores archived entries automatically, and its figures include that work.
 	ArchivedEntries int64
+	// DiskReadEntries is the footprint entries that count against the network's disk-read entry
+	// limit: every classic entry plus the archived Soroban entries (CAP-0066). See countDiskReadEntries.
+	DiskReadEntries int64
 }
 
 // Footprint is the ledger entries a call reads and writes: ReadOnly is read-only, ReadWrite is
@@ -571,8 +574,10 @@ func ParseTransactionData(b64 string) (Resources, error) {
 	}
 
 	var archived int64
+	var archivedIndices []xdr.Uint32
 	if ext, ok := txData.Ext.GetResourceExt(); ok {
 		archived = int64(len(ext.ArchivedSorobanEntries))
+		archivedIndices = ext.ArchivedSorobanEntries
 	}
 
 	footprint := txData.Resources.Footprint
@@ -587,6 +592,7 @@ func ParseTransactionData(b64 string) (Resources, error) {
 			ReadWrite: footprint.ReadWrite,
 		},
 		ArchivedEntries: archived,
+		DiskReadEntries: countDiskReadEntries(footprint, archivedIndices),
 	}, nil
 }
 
