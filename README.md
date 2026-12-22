@@ -751,6 +751,6 @@ stdout carries only the Markdown report, so it can be redirected or posted as-is
 - **JSON Schema:** The tool expects snapshots to follow a specific JSON schema. See the [`SCHEMA.md`](./SCHEMA.md) file for the exact data structure required.
 - **Architecture & History:** How core fits with the Action and the dashboard, how it measures, and why: [`ARCHITECTURE.md`](./ARCHITECTURE.md). Changes per release: [`CHANGELOG.md`](./CHANGELOG.md).
 
-- **Integration:** This core binary is designed to be used independently or wrapped by our GitHub Action (`soroban-budget-action`) for seamless CI/CD integration. For other systems, [xamples/ci/](./examples/ci) has configurations for GitLab CI, CircleCI and Jenkins (see [xamples/README.md](./examples/README.md#other-ci-systems-gitlab-ci-circleci-jenkins)).
+- **Integration:** This core binary is designed to be used independently or wrapped by our GitHub Action (`soroban-budget-action`) for seamless CI/CD integration. For other systems, [examples/ci/](./examples/ci) has configurations for GitLab CI, CircleCI and Jenkins (see [examples/README.md](./examples/README.md#other-ci-systems-gitlab-ci-circleci-jenkins)).
 - **Community:** Questions and ideas: [GitHub Discussions](https://github.com/BudgetGate/soroban-budget-core/discussions). Contributions are welcome; see [`CONTRIBUTING.md`](./CONTRIBUTING.md) and the [open issues](https://github.com/BudgetGate/soroban-budget-core/issues).
 - **Security:** Report vulnerabilities privately; see [`SECURITY.md`](./SECURITY.md).
