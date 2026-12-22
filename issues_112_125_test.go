@@ -249,3 +249,21 @@ func TestFormatLedgerShare_EdgeCases(t *testing.T) {
 	require.True(t, ok)
 	assert.Contains(t, outNA, "| na | n/a | n/a | n/a | n/a | n/a |")
 }
+
+func TestFetchNetworkCaps_Errors(t *testing.T) {
+	_, err := FetchNetworkCaps(context.Background(), "http://127.0.0.1:1")
+	require.Error(t, err)
+
+	badNet := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Method string }
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method == "getLedgerEntries" {
+			_, _ = w.Write(capturedFile(t, "getledgerentries_config.json"))
+			return
+		}
+		_, _ = w.Write([]byte(`{"error":{"code":-32600,"message":"bad"}}`))
+	}))
+	defer badNet.Close()
+	_, err = FetchNetworkCaps(context.Background(), badNet.URL)
+	require.Error(t, err)
+}
