@@ -19,6 +19,10 @@ type NetworkCaps struct {
 	Ledger          int64            // latest ledger when the limits were read
 	Limits          map[string]int64 // per-transaction limits by metric name, e.g. "CPUInstructions"
 	LedgerLimits    map[string]int64 // per-ledger limits by the same metric names
+	// DiskReadEntries is TxMaxDiskReadEntries: how many entries a transaction may read from disk
+	// (classic entries and archived Soroban entries). It is separate from Limits["ReadEntries"],
+	// which is the whole-footprint limit, and is not part of the snapshot.
+	DiskReadEntries int64
 }
 
 // localNetworkPassphrase is the passphrase of a local stellar/quickstart network, as its README
@@ -77,7 +81,7 @@ func FetchNetworkCaps(ctx context.Context, rpcURL string) (NetworkCaps, error) {
 	if err != nil {
 		return NetworkCaps{}, err
 	}
-	limits, ledgerLimits, ledger, err := parseCapEntriesAll(body)
+	limits, ledgerLimits, diskReadEntries, ledger, err := parseCapSettingsWithLedger(body)
 	if err != nil {
 		return NetworkCaps{}, err
 	}
@@ -91,7 +95,7 @@ func FetchNetworkCaps(ctx context.Context, rpcURL string) (NetworkCaps, error) {
 		return NetworkCaps{}, err
 	}
 
-	return NetworkCaps{ProtocolVersion: protocol, Passphrase: passphrase, Ledger: ledger, Limits: limits, LedgerLimits: ledgerLimits}, nil
+	return NetworkCaps{ProtocolVersion: protocol, Passphrase: passphrase, Ledger: ledger, Limits: limits, LedgerLimits: ledgerLimits, DiskReadEntries: diskReadEntries}, nil
 }
 
 // limitMetrics is the fixed order metrics are listed in the report and by --show-caps.
@@ -110,19 +114,35 @@ func formatLimits(limits map[string]int64) string {
 //
 // read_entries counts every footprint entry, so its limit is TxMaxFootprintEntries, not
 // TxMaxDiskReadEntries; read_bytes is disk read bytes, so its limit is TxMaxDiskReadBytes.
+// TxMaxDiskReadEntries is the limit for disk-read entries only; parseCapSettings returns it.
 func parseCapEntries(body []byte) (map[string]int64, int64, error) {
-	limits, _, ledger, err := parseCapEntriesAll(body)
+	limits, _, _, ledger, err := parseCapSettingsWithLedger(body)
 	return limits, ledger, err
 }
 
 // parseCapEntriesAll maps a getLedgerEntries response for capSettings to per-transaction limits,
 // per-ledger limits and the latest ledger.
+func parseCapEntriesAll(body []byte) (map[string]int64, map[string]int64, int64, error) {
+	limits, ledgerLimits, _, ledger, err := parseCapSettingsWithLedger(body)
+	return limits, ledgerLimits, ledger, err
+}
+
+// parseCapSettings is parseCapEntries that also returns TxMaxDiskReadEntries, the network's limit
+// on entries a transaction reads from disk. A response without it is an error, like any other
+// missing limit.
+func parseCapSettings(body []byte) (limits map[string]int64, diskReadEntries, ledger int64, err error) {
+	limits, _, diskReadEntries, ledger, err = parseCapSettingsWithLedger(body)
+	return limits, diskReadEntries, ledger, err
+}
+
+// parseCapSettingsWithLedger maps a getLedgerEntries response for capSettings to per-transaction
+// limits, per-ledger limits, TxMaxDiskReadEntries, and the latest ledger.
 //
 // Per-ledger fields from the Go SDK's XDR types (github.com/stellar/go-stellar-sdk/xdr, v0.9.0):
 // ConfigSettingContractComputeV0.LedgerMaxInstructions, and in
 // ConfigSettingContractLedgerCostV0: LedgerMaxDiskReadEntries, LedgerMaxDiskReadBytes,
 // LedgerMaxWriteLedgerEntries and LedgerMaxWriteBytes.
-func parseCapEntriesAll(body []byte) (map[string]int64, map[string]int64, int64, error) {
+func parseCapSettingsWithLedger(body []byte) (limits, ledgerLimits map[string]int64, diskReadEntries, ledger int64, err error) {
 	var resp struct {
 		Result struct {
 			Entries []struct {
@@ -133,22 +153,22 @@ func parseCapEntriesAll(body []byte) (map[string]int64, map[string]int64, int64,
 		Error *rpcError `json:"error,omitempty"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
-		return nil, nil, 0, fmt.Errorf("getLedgerEntries: failed to decode response: %w", err)
+		return nil, nil, 0, 0, fmt.Errorf("getLedgerEntries: failed to decode response: %w", err)
 	}
 	if resp.Error != nil {
-		return nil, nil, 0, fmt.Errorf("getLedgerEntries: %w", resp.Error)
+		return nil, nil, 0, 0, fmt.Errorf("getLedgerEntries: %w", resp.Error)
 	}
 
-	limits := make(map[string]int64)
-	ledgerLimits := make(map[string]int64)
+	limits = make(map[string]int64)
+	ledgerLimits = make(map[string]int64)
 	for _, e := range resp.Result.Entries {
 		var data xdr.LedgerEntryData
 		if err := xdr.SafeUnmarshalBase64(e.XDR, &data); err != nil {
-			return nil, nil, 0, fmt.Errorf("getLedgerEntries: failed to decode entry XDR: %w", err)
+			return nil, nil, 0, 0, fmt.Errorf("getLedgerEntries: failed to decode entry XDR: %w", err)
 		}
 		cs, ok := data.GetConfigSetting()
 		if !ok {
-			return nil, nil, 0, fmt.Errorf("getLedgerEntries: entry is %s, not a config setting", data.Type)
+			return nil, nil, 0, 0, fmt.Errorf("getLedgerEntries: entry is %s, not a config setting", data.Type)
 		}
 		switch cs.ConfigSettingId {
 		case xdr.ConfigSettingIdConfigSettingContractComputeV0:
@@ -164,6 +184,7 @@ func parseCapEntriesAll(body []byte) (map[string]int64, map[string]int64, int64,
 			ledgerLimits["WriteBytes"] = int64(c.LedgerMaxWriteBytes)
 			ledgerLimits["ReadEntries"] = int64(c.LedgerMaxDiskReadEntries)
 			ledgerLimits["WriteEntries"] = int64(c.LedgerMaxWriteLedgerEntries)
+			diskReadEntries = int64(c.TxMaxDiskReadEntries)
 		case xdr.ConfigSettingIdConfigSettingContractLedgerCostExtV0:
 			limits["ReadEntries"] = int64(cs.MustContractLedgerCostExt().TxMaxFootprintEntries)
 		}
@@ -171,10 +192,13 @@ func parseCapEntriesAll(body []byte) (map[string]int64, map[string]int64, int64,
 
 	for _, metric := range limitMetrics {
 		if limits[metric] <= 0 {
-			return nil, nil, 0, fmt.Errorf("getLedgerEntries: no limit for %s in the network's config settings", metric)
+			return nil, nil, 0, 0, fmt.Errorf("getLedgerEntries: no limit for %s in the network's config settings", metric)
 		}
 	}
-	return limits, ledgerLimits, resp.Result.LatestLedger, nil
+	if diskReadEntries <= 0 {
+		return nil, nil, 0, 0, fmt.Errorf("getLedgerEntries: no limit for DiskReadEntries in the network's config settings")
+	}
+	return limits, ledgerLimits, diskReadEntries, resp.Result.LatestLedger, nil
 }
 
 // ledgerLimitMetrics is the fixed order metrics are listed in the ledger share section.
