@@ -1,0 +1,66 @@
+// Jenkins (declarative pipeline, multibranch job): measure every branch and pull request; the
+// default branch also publishes the baseline.
+//
+// Needs the Copy Artifact plugin, a Linux agent with curl, and a "Secret text" credential with
+// the id soroban-rpc-url holding the RPC URL (it may contain a provider key, so it is never in
+// this file; withCredentials masks it in the log). Commit a fixture.json and
+// examples/ci/budget-check.sh (or change the path).
+//
+// Baseline: a passing build of the default branch archives baseline.json. Every build copies
+// it from the last successful build of that branch's job. A build with a regression archives no
+// baseline.
+//
+// Exit codes: 0 passes; 1 (a regression) marks the build UNSTABLE; 2 (core could not run) fails
+// the build. To block merges on regressions too, replace unstable(...) with error(...).
+pipeline {
+  agent any
+  options {
+    timeout(time: 30, unit: 'MINUTES')
+  }
+  environment {
+    BUDGET_CORE_VERSION = 'v0.2.8' // pinned; the checksum is verified on every install
+    FIXTURE = 'fixture.json'
+    BASELINE = 'baseline/baseline.json'
+    DEFAULT_BRANCH = 'main'
+  }
+  stages {
+    stage('Install budget-core') {
+      steps {
+        sh 'sh examples/ci/budget-check.sh install'
+      }
+    }
+    stage('Fetch baseline') {
+      steps {
+        script {
+          def parent = env.JOB_NAME.substring(0, env.JOB_NAME.lastIndexOf('/'))
+          copyArtifacts(projectName: "${parent}/${env.DEFAULT_BRANCH}", selector: lastSuccessful(),
+                        filter: 'baseline.json', target: 'baseline', optional: true)
+        }
+        sh 'mkdir -p baseline; [ -f baseline/baseline.json ] || echo "No baseline yet: every function will be new."'
+      }
+    }
+    stage('Compare') {
+      steps {
+        withCredentials([string(credentialsId: 'soroban-rpc-url', variable: 'SOROBAN_RPC_URL')]) {
+          script {
+            // The report is printed in the console; the file is archived below.
+            def code = sh(returnStatus: true, script: 'sh examples/ci/budget-check.sh run')
+            if (code == 1) {
+              unstable('Cost regression: see the report in the log.')
+            } else if (code != 0) {
+              error("budget-core could not run (exit ${code}); this is not a regression.")
+            } else if (env.BRANCH_NAME == env.DEFAULT_BRANCH) {
+              sh 'cp budget-snapshot.json baseline.json'
+              archiveArtifacts artifacts: 'baseline.json'
+            }
+          }
+        }
+      }
+    }
+  }
+  post {
+    always {
+      archiveArtifacts artifacts: 'budget-report.md', allowEmptyArchive: true
+    }
+  }
+}

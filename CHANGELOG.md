@@ -5,6 +5,7 @@ All notable changes to `soroban-budget-core`. The format follows [Keep a Changel
 ## [Unreleased]
 
 ### Added
+- Ready-to-use CI examples for GitLab CI, CircleCI and Jenkins in `examples/ci/`, with a shared install-and-compare script that verifies the release checksum (#197).
 - `--thresholds <file>`: per-function threshold overrides, with strict validation and `†` markers in the report (#52).
 - Fixture runs print per-entry progress and timing on stderr, including repeated simulations and the `--execute` phase (#56).
 - `--sim-concurrency` (1 to 8, default 1): measure fixture entries concurrently while keeping snapshot and report order equal to fixture order (#72).
