@@ -1,0 +1,54 @@
+# CircleCI: measure on every branch; the default branch also saves the baseline.
+#
+# Copy this to .circleci/config.yml, commit a fixture.json and examples/ci/budget-check.sh (or
+# change the path), and add SOROBAN_RPC_URL as a project environment variable or in a context
+# (Project Settings > Environment Variables). The URL may contain a provider key, so it is never
+# written in this file; CircleCI masks it in the output.
+#
+# Baseline: a passing run on main saves baseline/baseline.json in the cache under a key with the
+# commit. Every run restores the newest cache with the prefix, so branches compare with the last
+# passing main. A run with a regression saves nothing. Caches expire after 15 days without use
+# (CircleCI's limit), so a repository without commits to main for longer starts again with every
+# function reported as new.
+#
+# Exit codes: 0 passes; 1 is a regression and fails the "Compare" step with that message; 2 means
+# core could not run and fails it with a different message.
+version: 2.1
+
+jobs:
+  budget-check:
+    docker:
+      - image: cimg/base:stable
+    environment:
+      BUDGET_CORE_VERSION: v0.2.8 # pinned; the checksum is verified on every install
+      FIXTURE: fixture.json
+      BASELINE: baseline/baseline.json
+    steps:
+      - checkout
+      - run:
+          name: Install budget-core (checksum verified)
+          command: sh examples/ci/budget-check.sh install
+      - restore_cache:
+          keys:
+            - budget-baseline-v1-
+      - run:
+          name: Compare
+          command: sh examples/ci/budget-check.sh run
+      - store_artifacts:
+          path: budget-report.md
+      - when:
+          condition:
+            equal: [main, << pipeline.git.branch >>]
+          steps:
+            - run:
+                name: Keep this run as the baseline
+                command: mkdir -p baseline && cp budget-snapshot.json baseline/baseline.json
+            - save_cache:
+                key: budget-baseline-v1-{{ .Revision }}
+                paths:
+                  - baseline/baseline.json
+
+workflows:
+  budget:
+    jobs:
+      - budget-check
