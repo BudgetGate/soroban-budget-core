@@ -52,7 +52,7 @@ func measureCall(ctx context.Context, rpcURL string, f FixtureEntry, caps map[st
 		WriteEntries:    &res.WriteEntries,
 	}
 	fc.PctOfNetworkCap = pctOfNetworkCap(fc, caps)
-	return measuredCall{Name: f.Name, Cost: fc, Sim: sim, Footprint: res.Footprint}, nil
+	return measuredCall{Name: f.Name, Cost: fc, Sim: sim, Footprint: res.Footprint, DiskReadEntries: res.DiskReadEntries}, nil
 }
 
 // measureFixture measures the calls in order. Without keepGoing it stops at the first failure.

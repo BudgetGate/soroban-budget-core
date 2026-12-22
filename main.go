@@ -1103,6 +1103,7 @@ func printReport(in reportInput) reportSummary {
 		if note := server.Version.ProtocolNote(caps.ProtocolVersion); note != "" {
 			fmt.Fprintln(reportOut, note)
 		}
+		fmt.Fprint(reportOut, FormatDiskReads(calls, caps.DiskReadEntries))
 	}
 	if *o.showResults {
 		fmt.Fprint(stdout, FormatCallResults(calls))

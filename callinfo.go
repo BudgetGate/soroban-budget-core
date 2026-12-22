@@ -24,6 +24,8 @@ type measuredCall struct {
 	Sim  *SimulateTransactionResponse
 	// Footprint is the ledger keys the call touches, for the TTL check.
 	Footprint Footprint
+	// DiskReadEntries is the footprint entries counted against the disk-read entry limit.
+	DiskReadEntries int64
 }
 
 // stateChange is one ledger entry a simulated call would change. Before is null for a created
