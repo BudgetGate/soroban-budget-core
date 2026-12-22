@@ -1,0 +1,63 @@
+{
+  "schema_version": "2.0",
+  "network": "testnet",
+  "generated_at": "2026-12-22T22:46:09Z",
+  "commit_sha": "",
+  "functions": [
+    {
+      "name": "mint",
+      "fixture_id": "token_mint",
+      "cpu_instructions": 573190,
+      "memory_bytes": null,
+      "read_bytes": 0,
+      "write_bytes": 148,
+      "read_entries": 3,
+      "write_entries": 1,
+      "pct_of_network_cap": 0.75
+    },
+    {
+      "name": "transfer",
+      "fixture_id": "token_transfer",
+      "cpu_instructions": 755162,
+      "memory_bytes": null,
+      "read_bytes": 0,
+      "write_bytes": 568,
+      "read_entries": 6,
+      "write_entries": 4,
+      "pct_of_network_cap": 2
+    },
+    {
+      "name": "approve",
+      "fixture_id": "token_approve",
+      "cpu_instructions": 608373,
+      "memory_bytes": null,
+      "read_bytes": 0,
+      "write_bytes": 304,
+      "read_entries": 3,
+      "write_entries": 1,
+      "pct_of_network_cap": 0.75
+    },
+    {
+      "name": "transfer_from",
+      "fixture_id": "token_transfer_from",
+      "cpu_instructions": 839523,
+      "memory_bytes": null,
+      "read_bytes": 0,
+      "write_bytes": 600,
+      "read_entries": 5,
+      "write_entries": 3,
+      "pct_of_network_cap": 1.5
+    },
+    {
+      "name": "burn",
+      "fixture_id": "token_burn",
+      "cpu_instructions": 565993,
+      "memory_bytes": null,
+      "read_bytes": 0,
+      "write_bytes": 148,
+      "read_entries": 3,
+      "write_entries": 1,
+      "pct_of_network_cap": 0.75
+    }
+  ]
+}

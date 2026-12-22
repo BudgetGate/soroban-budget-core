@@ -67,3 +67,7 @@ git push --no-verify
 ```
 
 To turn it off, delete `.git/hooks/pre-push`.
+
+## A token built with OpenZeppelin's Stellar contracts
+
+[`examples/token/`](token/README.md) is a worked example on a SEP-41 token built with OpenZeppelin's `stellar-tokens`: a deploy script, fixtures for mint, transfer, approve with a transfer by the spender, and burn, and a second version whose deliberate change core reports as a regression, with real testnet output.

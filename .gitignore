@@ -49,3 +49,6 @@ node_modules/
 # Python bytecode
 __pycache__/
 *.pyc
+
+# Rust build output of the example token in examples/token
+/examples/token/target/
