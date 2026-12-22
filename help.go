@@ -30,6 +30,7 @@ func helpGroups() []helpGroup {
 			{"thresholds", "file"}, {"budget", "file"}, {"max-delta-pct", "pct"}, {"max-reference-delta-pct", "pct"}, {"warn-delta-pct", "pct"}, {"improvement-pct", "pct"},
 			{"max-cpu-increase", "n"}, {"max-read-bytes-increase", "n"}, {"max-write-bytes-increase", "n"}, {"max-read-entries-increase", "n"}, {"max-write-entries-increase", "n"},
 			{"warn-cpu-increase", "n"}, {"warn-read-bytes-increase", "n"}, {"warn-write-bytes-increase", "n"}, {"warn-read-entries-increase", "n"}, {"warn-write-entries-increase", "n"},
+			{"min-cpu-increase", "n"}, {"min-read-bytes-increase", "n"}, {"min-write-bytes-increase", "n"}, {"min-read-entries-increase", "n"}, {"min-write-entries-increase", "n"},
 			{"min-cpu-decrease", "n"}, {"min-read-bytes-decrease", "n"}, {"min-write-bytes-decrease", "n"}, {"min-read-entries-decrease", "n"}, {"min-write-entries-decrease", "n"},
 			{"ceiling-cpu", "n"}, {"ceiling-read-bytes", "n"}, {"ceiling-write-bytes", "n"}, {"ceiling-read-entries", "n"}, {"ceiling-write-entries", "n"},
 			{"cap-warning-pct", "pct"}, {"fail-on-cap-warning", ""}, {"fail-on-warning", ""}, {"ttl-warning-ledgers", "ledgers"},
@@ -37,7 +38,7 @@ func helpGroups() []helpGroup {
 			{"fail-on-removed", ""}, {"allow-removed", "name"},
 		}},
 		{"Network", []helpFlag{{"rpc-url", "url"}, {"fallback-rpc-url", "url"}, {"rpc-rps", "n"}, {"rpc-timeout", "duration"}, {"rpc-retries", "n"}, {"user-agent-suffix", "token"}, {"expect-network", "name"}, {"show-caps", ""}, {"keep-going", ""}, {"max-duration", "duration"}}},
-		{"Output", []helpFlag{{"output-json", "file"}, {"output-report-json", "file"}, {"format", "markdown|text"}, {"template", "file"}, {"layout", "full|compact"}, {"output-report-csv", "file"}, {"output-junit", "file"}, {"output-report-html", "file"}, {"sort", "order"}, {"top", "n"}, {"full-table", ""}, {"show-results", ""}, {"show-state-changes", ""}, {"show-footprint", ""}, {"show-entry-types", ""}, {"dry-run", ""}, {"ascii", ""}}},
+		{"Output", []helpFlag{{"output-json", "file"}, {"output-report-json", "file"}, {"format", "markdown|text"}, {"template", "file"}, {"layout", "full|compact"}, {"output-report-csv", "file"}, {"output-junit", "file"}, {"output-report-html", "file"}, {"sort", "order"}, {"top", "n"}, {"full-table", ""}, {"show-results", ""}, {"show-state-changes", ""}, {"show-footprint", ""}, {"show-entry-types", ""}, {"explain", ""}, {"dry-run", ""}, {"ascii", ""}}},
 		{"Execution (changes ledger state; needs --fixture)", []helpFlag{{"execute", ""}, {"execute-only", "name"}, {"execute-timeout", "duration"}, {"inclusion-fee", "stroops"}, {"max-total-fee", "stroops"}, {"explorer-url", "url"}}},
 		{"Other", []helpFlag{{"version", ""}, {"verbose", ""}, {"quiet", ""}}},
 	}

@@ -21,6 +21,11 @@ type FunctionOverrides struct {
 	MaxWriteBytesIncrease   *int64   `json:"max_write_bytes_increase"`
 	MaxReadEntriesIncrease  *int64   `json:"max_read_entries_increase"`
 	MaxWriteEntriesIncrease *int64   `json:"max_write_entries_increase"`
+	MinCPUIncrease          *int64   `json:"min_cpu_increase"`
+	MinReadBytesIncrease    *int64   `json:"min_read_bytes_increase"`
+	MinWriteBytesIncrease   *int64   `json:"min_write_bytes_increase"`
+	MinReadEntriesIncrease  *int64   `json:"min_read_entries_increase"`
+	MinWriteEntriesIncrease *int64   `json:"min_write_entries_increase"`
 }
 
 // thresholdsFile is the JSON shape documented under "Thresholds File (Input)" in SCHEMA.md.
@@ -90,6 +95,11 @@ func (ov FunctionOverrides) validate(name string) error {
 		{"max_write_bytes_increase", ov.MaxWriteBytesIncrease},
 		{"max_read_entries_increase", ov.MaxReadEntriesIncrease},
 		{"max_write_entries_increase", ov.MaxWriteEntriesIncrease},
+		{"min_cpu_increase", ov.MinCPUIncrease},
+		{"min_read_bytes_increase", ov.MinReadBytesIncrease},
+		{"min_write_bytes_increase", ov.MinWriteBytesIncrease},
+		{"min_read_entries_increase", ov.MinReadEntriesIncrease},
+		{"min_write_entries_increase", ov.MinWriteEntriesIncrease},
 	} {
 		if v.value != nil && *v.value < 0 {
 			return fmt.Errorf("functions.%s.%s must not be negative", name, v.key)
@@ -123,6 +133,16 @@ func (t Thresholds) forFunction(name string) (Thresholds, bool) {
 		{"ReadEntries", ov.MaxReadEntriesIncrease},
 		{"WriteEntries", ov.MaxWriteEntriesIncrease},
 	}
+	floors := []struct {
+		metric string
+		value  *int64
+	}{
+		{"CPUInstructions", ov.MinCPUIncrease},
+		{"ReadBytes", ov.MinReadBytesIncrease},
+		{"WriteBytes", ov.MinWriteBytesIncrease},
+		{"ReadEntries", ov.MinReadEntriesIncrease},
+		{"WriteEntries", ov.MinWriteEntriesIncrease},
+	}
 	changed := false
 	for _, l := range limits {
 		if l.value != nil {
@@ -138,6 +158,24 @@ func (t Thresholds) forFunction(name string) (Thresholds, bool) {
 		for _, l := range limits {
 			if l.value != nil {
 				eff.MaxIncrease[l.metric] = *l.value
+			}
+		}
+	}
+	floorChanged := false
+	for _, l := range floors {
+		if l.value != nil {
+			floorChanged = true
+			break
+		}
+	}
+	if floorChanged {
+		eff.MinIncrease = make(map[string]int64, len(t.MinIncrease))
+		for k, v := range t.MinIncrease {
+			eff.MinIncrease[k] = v
+		}
+		for _, l := range floors {
+			if l.value != nil {
+				eff.MinIncrease[l.metric] = *l.value
 			}
 		}
 	}
