@@ -67,3 +67,43 @@ git push --no-verify
 ```
 
 To turn it off, delete `.git/hooks/pre-push`.
+
+## Other CI systems (GitLab CI, CircleCI, Jenkins)
+
+`examples/ci/` has a working configuration for each system. All three call `examples/ci/budget-check.sh`, so the
+logic is written once:
+
+| File | System | Copy it to |
+|---|---|---|
+| `ci/gitlab-ci.yml` | GitLab CI | the `.gitlab-ci.yml` of your project (or `include:` it) |
+| `ci/circleci-config.yml` | CircleCI | `.circleci/config.yml` |
+| `ci/Jenkinsfile` | Jenkins (multibranch pipeline) | `Jenkinsfile` |
+
+Copy `ci/budget-check.sh` into your repository too (the examples expect it at `examples/ci/`), and commit a
+`fixture.json` (see [Quick start](../README.md#quick-start-measure-your-own-contract)). Each configuration:
+
+- **Installs a verified binary.** `budget-check.sh install` downloads the release named by
+  `BUDGET_CORE_VERSION` (pinned to `v0.2.8` in the examples) and its `SHA256SUMS`, and installs the binary only
+  when the checksum matches; otherwise it exits `2` and installs nothing. It runs on Linux and macOS
+  agents with `curl` and `sha256sum` (or `shasum`). The attestation check of the README needs the GitHub CLI and is not part of these examples.
+- **Keeps a baseline from the default branch.** A passing run on the default branch stores its snapshot as the
+  baseline; every other run compares with it. A run with a regression never replaces it. With no baseline yet,
+  every function is reported as new and the run passes. GitLab keeps it as a job artifact fetched with the job
+  token, CircleCI in the cache, Jenkins as an archived artifact fetched with the Copy Artifact plugin.
+- **Shows the report in the job.** The Markdown report is printed in the job log and kept as `budget-report.md`.
+- **Treats exit code `1` and `2` differently.** `1` is a regression and `2` is a run that could not compare
+  (RPC down, bad fixture), which is not a regression. The script prints a different message for each and keeps
+  core's exit code. In Jenkins a regression makes the build unstable and an error fails it; GitLab and CircleCI
+  fail the job in both cases, and the GitLab file shows how to let regressions warn without blocking.
+- **Keeps the RPC URL out of the file.** Core reads `SOROBAN_RPC_URL`; set it from the system's secret store:
+  a masked CI/CD variable in GitLab, a project environment variable or context in CircleCI, a Secret text
+  credential with the id `soroban-rpc-url` in Jenkins.
+
+As the README warns, a merge request can change `.budgetgate.json` and loosen its own limits; none of these
+examples reads a config file, so thresholds are the defaults unless you add flags.
+
+**What was run.** `budget-check.sh` was run with a stand-in `budget-core` and a local copy of the release layout:
+`install` with a matching and a tampered `SHA256SUMS` (the tampered one installs nothing and exits `2`), and `run`
+with exit codes `0`, `1` and `2`, with and without a baseline. The YAML files and the `Jenkinsfile` were **not**
+run on GitLab, CircleCI or Jenkins: there is no pipeline to link, so treat them as untested configurations and
+check the first run in your own project.

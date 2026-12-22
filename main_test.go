@@ -116,7 +116,7 @@ func TestRunExitCodes(t *testing.T) {
 		{name: "cap warning fails with --fail-on-cap-warning", args: []string{"--baseline", base, "--new", same, "--cap-warning-pct", "0.0001", "--fail-on-cap-warning"}, want: exitRegression, wantStdout: "⚠️ CAP WARNING", wantStderr: "--fail-on-cap-warning is set"},
 		{name: "no cap warning with --fail-on-cap-warning", args: []string{"--baseline", base, "--new", same, "--fail-on-cap-warning"}, want: exitOK},
 		{name: "--fail-on-cap-warning without warnings enabled", args: []string{"--baseline", base, "--new", same, "--cap-warning-pct", "0", "--fail-on-cap-warning"}, want: exitError, wantStderr: "--fail-on-cap-warning needs --cap-warning-pct above 0."},
-		{name: "caps provenance under the table", args: []string{"--baseline", base, "--new", same}, want: exitOK, wantStdout: "% of Cap uses the network's per-transaction limits at protocol 29, ledger 5406471."},
+		{name: "caps provenance under the table", args: []string{"--baseline", base, "--new", same}, want: exitOK, wantStdout: "% of Cap uses the network's per-transaction limits at protocol 29, ledger 6372492."},
 		{name: "limits under the table", args: []string{"--baseline", base, "--new", same}, want: exitOK, wantStdout: "Limits: CPUInstructions 400000000, ReadBytes 200000, WriteBytes 132096, ReadEntries 400, WriteEntries 200."},
 		{name: "show caps", args: []string{"--show-caps"}, want: exitOK, wantStdout: "Network: testnet"},
 		{name: "show caps with baseline", args: []string{"--show-caps", "--baseline", base}, want: exitError, wantStderr: "--show-caps works alone"},
@@ -517,7 +517,7 @@ func TestRunOutputReportJSON(t *testing.T) {
 				assert.Equal(t, "1.0", r.SchemaVersion)
 				assert.Equal(t, "testnet", r.Network)
 				assert.Equal(t, 29, r.ProtocolVersion)
-				assert.Equal(t, int64(5406471), r.CapsLedger)
+				assert.Equal(t, int64(6372492), r.CapsLedger)
 				_, err := time.Parse(time.RFC3339, r.GeneratedAt)
 				require.NoError(t, err)
 				require.Len(t, r.Rows, 5)

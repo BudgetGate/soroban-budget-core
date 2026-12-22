@@ -170,7 +170,7 @@ func TestCapsRPCURL(t *testing.T) {
 		code := run(context.Background(), args, strings.NewReader(""), &stdout, &stderr)
 		require.Equal(t, exitOK, code, stderr.String())
 		out := stdout.String()
-		assert.Contains(t, out, "% of Cap uses the per-transaction limits from mainnet at protocol 30, ledger 5406471.")
+		assert.Contains(t, out, "% of Cap uses the per-transaction limits from mainnet at protocol 30, ledger 6372492.")
 		assert.Contains(t, out, "The costs were measured on testnet.")
 	})
 

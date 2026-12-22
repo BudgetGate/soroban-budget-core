@@ -244,6 +244,11 @@ Both outputs are from a run on testnet on 2026-12-21 (protocol 30), shortened to
 | `--max-write-bytes-increase` | `0` | Same for write bytes. |
 | `--max-read-entries-increase` | `0` | Same for read entries. |
 | `--max-write-entries-increase` | `0` | Same for write entries. |
+| `--min-cpu-increase` | `0` | A CPU rise at or below this is not a percentage regression. The row says `✅ OK (within floor)` and is listed under `Small rises excused by floors`. Absolute limits still apply. |
+| `--min-read-bytes-increase` | `0` | Same for read bytes. |
+| `--min-write-bytes-increase` | `0` | Same for write bytes. |
+| `--min-read-entries-increase` | `0` | Same for read entries. |
+| `--min-write-entries-increase` | `0` | Same for write entries. A floor above the matching `--max-*-increase` exits `2`. |
 | `--warn-cpu-increase` | `0` | `⚠️ WARNING` when CPU instructions rise by more than this many, below `--max-cpu-increase`. |
 | `--warn-read-bytes-increase` | `0` | Same for read bytes. |
 | `--warn-write-bytes-increase` | `0` | Same for write bytes. |
@@ -261,6 +266,7 @@ Both outputs are from a run on testnet on 2026-12-21 (protocol 30), shortened to
 | `--stale-baseline-pct` | `0` (off) | Add a note under the report when a function's metric is more than this percentage below the baseline, naming the functions and giving the command that refreshes the baseline. A baseline that stays too generous lets a later rise up to it pass unnoticed. Functions compared as new never count. |
 | `--fail-on-stale-baseline` | off | Exit `1` when `--stale-baseline-pct` finds a function, for teams that want a ratchet. Needs `--stale-baseline-pct` above `0`. |
 | `--ascii` | off | Print statuses as plain words without emoji, align the columns and escape non-ASCII text (see [Statuses and ASCII mode](#statuses-and-ascii-mode)). Also enabled by `BUDGET_GATE_ASCII`; the flag wins. |
+| `--explain` | off | Add a short section after the table explaining only the metrics that regressed or had a cap warning: what each counts, what commonly raises it, and links to the docs. Nothing is printed when no metric needs explaining. |
 | `--thresholds` | off | Path to a JSON file with per-function threshold overrides (format in [`SCHEMA.md`](./SCHEMA.md#thresholds-file-input)). Unlisted keys and functions fall back to the flags. |
 | `--sim-concurrency` | `1` | With `--fixture`: measure this many fixture entries at the same time (1 to 8). Snapshot order stays fixture order. |
 | `--expect-network` | none | Exit `2` unless the RPC reports this network (`testnet`, `mainnet`, `futurenet`, `local` or a passphrase). |
@@ -361,7 +367,9 @@ With `--fixture`, core prints progress on stderr for each entry: `Measuring i/N:
 
 ### Seeing more than the cost
 
-These flags need `--fixture`.
+With `--fixture`, the report always adds two informational sections after the reasons: **Transaction size**, the XDR size of the transaction envelope with the simulation's resource data and auth attached against the network's `tx_max_size_bytes` limit, and **Events and return value size**, the XDR size of successful contract events plus the top-level return value against `tx_max_contract_events_size_bytes`. Diagnostic events and events from failed calls do not count toward the events limit. Both limits are read live from the network. A call above `--cap-warning-pct` shows `⚠️ CAP WARNING` and counts toward `--fail-on-cap-warning`. `--explain` adds a short section after the table explaining only the metrics that regressed or had a cap warning (works with `--new` too).
+
+These flags also need `--fixture`.
 
 - `--show-results` adds a section with the value each call returned, shortened to 200 characters. A call can simulate successfully and still return an error value early, which makes it look cheap: such a value is marked `⚠️ ERROR RETURNED`, or `⚠️ CONTAINS AN ERROR` when it is inside a vector or map. Core only displays values; it does not check them.
 - `--show-state-changes` adds a section with the ledger entries each call creates, updates and deletes, and the size of each in bytes before and after (at most 50 entries per call). It comes from `stateChanges` in the simulation. A call that declares written entries while the server sends none shows as `not reported`.
@@ -614,7 +622,7 @@ Output of the example above on 2026-10-27 (exit code 0; the costs had not change
 
 </details>
 
-% of Cap uses the network's per-transaction limits at protocol 29, ledger 5406471.
+% of Cap uses the network's per-transaction limits at protocol 29, ledger 6372492.
 Limits: CPUInstructions 400000000, ReadBytes 200000, WriteBytes 132096, ReadEntries 400, WriteEntries 200.
 
 Limits in force: --max-delta-pct 10%, --max-cpu-increase off, --max-read-bytes-increase off, --max-write-bytes-increase off, --max-read-entries-increase off, --max-write-entries-increase off, --cap-warning-pct 80%, --fail-on-cap-warning off.
@@ -724,9 +732,11 @@ budget-core history report history.json --since 2026-01-01
 | `--max-write-bytes-increase` | `0` | Same for write bytes. |
 | `--max-read-entries-increase` | `0` | Same for read entries. |
 | `--max-write-entries-increase` | `0` | Same for write entries. |
+| `--min-cpu-increase`, `--min-read-bytes-increase`, `--min-write-bytes-increase`, `--min-read-entries-increase`, `--min-write-entries-increase` | `0` | Rise at or below this many is not a percentage regression (absolute limits still apply). |
 | `--cap-warning-pct` | `80` | `⚠️ CAP WARNING` when a metric is above this percentage of the network's per-transaction cap. |
 | `--cap-warning` | none | Override `--cap-warning-pct` for one metric as `Metric=percentage` (repeatable); `0` turns the warning off for that metric only. Valid metrics: `CPUInstructions`, `ReadBytes`, `WriteBytes`, `ReadEntries`, `WriteEntries`. An unknown metric exits `2` and lists the valid names. |
 | `--fail-on-cap-warning` | off | Exit `1` when any metric has a cap warning. Without it, a warning never fails the run. Needs `--cap-warning-pct` above `0`. |
+| `--explain` | off | Explain only the metrics that regressed or had a cap warning, with docs links. |
 | `--budget` | none | Path to a per-function absolute budget JSON file (`SCHEMA.md`). |
 | `--format` | `markdown` | Report output format: `markdown` or `text` (aligned terminal table). |
 | `--template` | none | Path to a Go `text/template` file for custom report rendering (use `markdownEscape` for Markdown cells). |
@@ -756,6 +766,6 @@ stdout carries only the Markdown report, so it can be redirected or posted as-is
 - **JSON Schema:** The tool expects snapshots to follow a specific JSON schema. See the [`SCHEMA.md`](./SCHEMA.md) file for the exact data structure required.
 - **Architecture & History:** How core fits with the Action and the dashboard, how it measures, and why: [`ARCHITECTURE.md`](./ARCHITECTURE.md). Changes per release: [`CHANGELOG.md`](./CHANGELOG.md).
 
-- **Integration:** This core binary is designed to be used independently or wrapped by our GitHub Action (`soroban-budget-action`) for seamless CI/CD integration.
+- **Integration:** This core binary is designed to be used independently or wrapped by our GitHub Action (`soroban-budget-action`) for seamless CI/CD integration. For other systems, [examples/ci/](./examples/ci) has configurations for GitLab CI, CircleCI and Jenkins (see [examples/README.md](./examples/README.md#other-ci-systems-gitlab-ci-circleci-jenkins)).
 - **Community:** Questions and ideas: [GitHub Discussions](https://github.com/BudgetGate/soroban-budget-core/discussions). Contributions are welcome; see [`CONTRIBUTING.md`](./CONTRIBUTING.md) and the [open issues](https://github.com/BudgetGate/soroban-budget-core/issues).
 - **Security:** Report vulnerabilities privately; see [`SECURITY.md`](./SECURITY.md).

@@ -36,7 +36,7 @@ func TestDoctorPassesAgainstHealthyRPC(t *testing.T) {
 		"[PASS] RPC reachable: http://" + strings.TrimPrefix(ts.URL, "http://"),
 		"[PASS] Methods served: getNetwork, getLedgerEntries, simulateTransaction",
 		"[PASS] Network and protocol: testnet, protocol 29",
-		"[PASS] Limits readable: protocol 29, ledger 5406471; Limits: CPUInstructions 400000000",
+		"[PASS] Limits readable: protocol 29, ledger 6372492; Limits: CPUInstructions 400000000",
 		"[SKIP] Fixture checks: no --fixture given",
 	} {
 		assert.Contains(t, out, want)

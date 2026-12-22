@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -54,11 +55,20 @@ func normalizeNetworkName(name string) string {
 	return name
 }
 
+// Metrics for the two limits that are not snapshot cost metrics: the transaction size (#126) and
+// the combined size of contract events and the return value (#127).
+const (
+	metricTxSize     = "TxSizeBytes"
+	metricEventsSize = "EventsSizeBytes"
+)
+
 // capSettings are the config settings that hold the per-transaction limits core compares against.
 func capSettings() []xdr.ConfigSettingId {
 	return []xdr.ConfigSettingId{
 		xdr.ConfigSettingIdConfigSettingContractComputeV0,
 		xdr.ConfigSettingIdConfigSettingContractLedgerCostV0,
+		xdr.ConfigSettingIdConfigSettingContractEventsV0,
+		xdr.ConfigSettingIdConfigSettingContractBandwidthV0,
 		xdr.ConfigSettingIdConfigSettingContractLedgerCostExtV0,
 	}
 }
@@ -185,12 +195,16 @@ func parseCapSettingsWithLedger(body []byte) (limits, ledgerLimits map[string]in
 			ledgerLimits["ReadEntries"] = int64(c.LedgerMaxDiskReadEntries)
 			ledgerLimits["WriteEntries"] = int64(c.LedgerMaxWriteLedgerEntries)
 			diskReadEntries = int64(c.TxMaxDiskReadEntries)
+		case xdr.ConfigSettingIdConfigSettingContractEventsV0:
+			limits[metricEventsSize] = int64(cs.MustContractEvents().TxMaxContractEventsSizeBytes)
+		case xdr.ConfigSettingIdConfigSettingContractBandwidthV0:
+			limits[metricTxSize] = int64(cs.MustContractBandwidth().TxMaxSizeBytes)
 		case xdr.ConfigSettingIdConfigSettingContractLedgerCostExtV0:
 			limits["ReadEntries"] = int64(cs.MustContractLedgerCostExt().TxMaxFootprintEntries)
 		}
 	}
 
-	for _, metric := range limitMetrics {
+	for _, metric := range append(slices.Clone(limitMetrics), metricTxSize, metricEventsSize) {
 		if limits[metric] <= 0 {
 			return nil, nil, 0, 0, fmt.Errorf("getLedgerEntries: no limit for %s in the network's config settings", metric)
 		}

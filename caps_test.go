@@ -20,6 +20,8 @@ func testnetCaps() map[string]int64 {
 		"WriteBytes":      132_096,
 		"ReadEntries":     400,
 		"WriteEntries":    200,
+		"TxSizeBytes":     132_096,
+		"EventsSizeBytes": 16_384,
 	}
 }
 
@@ -27,7 +29,7 @@ func TestParseCapEntries(t *testing.T) {
 	limits, ledger, err := parseCapEntries(capturedFile(t, "getledgerentries_config.json"))
 	require.NoError(t, err)
 	assert.Equal(t, testnetCaps(), limits)
-	assert.Equal(t, int64(5406471), ledger)
+	assert.Equal(t, int64(6372492), ledger)
 }
 
 func TestParseCapSettings_DiskReadEntries(t *testing.T) {
@@ -35,7 +37,7 @@ func TestParseCapSettings_DiskReadEntries(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, testnetCaps(), limits, "the disk-read limit is not one of the footprint limits")
 	assert.Equal(t, int64(200), diskReadEntries)
-	assert.Equal(t, int64(5406471), ledger)
+	assert.Equal(t, int64(6372492), ledger)
 }
 
 func TestParseCapSettings_NoDiskReadLimit(t *testing.T) {
@@ -148,7 +150,7 @@ func TestFetchNetworkCaps(t *testing.T) {
 	assert.Equal(t, testnetCaps(), caps.Limits)
 	assert.Equal(t, 29, caps.ProtocolVersion)
 	assert.Equal(t, "Test SDF Network ; September 2015", caps.Passphrase)
-	assert.Equal(t, int64(5406471), caps.Ledger)
+	assert.Equal(t, int64(6372492), caps.Ledger)
 
 	_, err = FetchNetworkCaps(context.Background(), down.URL)
 	assert.ErrorContains(t, err, "getLedgerEntries: rpc returned HTTP 503")

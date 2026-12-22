@@ -12,7 +12,23 @@
 | transfer | ReadEntries | n/a | 0 | n/a | n/a | 0.00% | 🆕 NEW |
 | transfer | WriteEntries | n/a | 0 | n/a | n/a | 0.00% | 🆕 NEW |
 
-% of Cap uses the network's per-transaction limits at protocol 29, ledger 5406471.
+### Transaction size (simulated)
+
+Size of the transaction envelope with the simulation's resource data and auth attached, against the network's tx_max_size_bytes limit (132,096 bytes at protocol 29, ledger 6372492). Signatures added at submission are not included.
+
+| Function | Bytes | % of Limit | Status |
+|----------|-------|------------|--------|
+| transfer | 276 | 0.21% | ✅ OK |
+
+### Events and return value size (simulated)
+
+XDR size of successful contract events plus the top-level return value, against the network's tx_max_contract_events_size_bytes limit (16,384 bytes at protocol 29, ledger 6372492). Diagnostic events and events from failed calls do not count.
+
+| Function | Bytes | % of Limit | Status |
+|----------|-------|------------|--------|
+| transfer | 0 | 0.00% | ✅ OK |
+
+% of Cap uses the network's per-transaction limits at protocol 29, ledger 6372492.
 Limits: CPUInstructions 400000000, ReadBytes 200000, WriteBytes 132096, ReadEntries 400, WriteEntries 200.
 RPC server version 30.0.1-6b6ec60c8bde5a93984b6290065d3882d384b25d.
 The RPC server software is built for protocol 30, but the network limits above are from protocol 29.

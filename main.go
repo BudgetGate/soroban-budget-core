@@ -80,7 +80,8 @@ type options struct {
 	userAgentSuffix                                                                                             *string
 	simConcurrency, rpcRetries, top                                                                             *int
 	sortOrder                                                                                                   *string
-	maxIncrease, warnIncrease, minDecrease, ceilings                                                            map[string]*int64
+	maxIncrease, minIncrease, warnIncrease, minDecrease, ceilings                                               map[string]*int64
+	explain                                                                                                     *bool
 	ttlWarningLedgers                                                                                           *int64
 	fallbackRPCURLs                                                                                             *stringList
 	rpcRPS                                                                                                      *float64
@@ -212,12 +213,20 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	o.format = fs.String("format", "markdown", "Report output format: markdown or text.")
 	o.templatePath = fs.String("template", "", "Path to a Go text/template file for rendering the report.")
 	o.budgetPath = fs.String("budget", "", "Path to a per-function absolute budget JSON file (see SCHEMA.md).")
+	o.explain = fs.Bool("explain", false, "Add a short section after the table explaining only the metrics that regressed or had a cap warning: what each counts, what commonly raises it, and docs links.")
 	o.maxIncrease = map[string]*int64{
 		"CPUInstructions": fs.Int64("max-cpu-increase", 0, "Regression when CPU instructions rise by more than this."),
 		"ReadBytes":       fs.Int64("max-read-bytes-increase", 0, "Regression when read bytes rise by more than this."),
 		"WriteBytes":      fs.Int64("max-write-bytes-increase", 0, "Regression when write bytes rise by more than this."),
 		"ReadEntries":     fs.Int64("max-read-entries-increase", 0, "Regression when read entries rise by more than this."),
 		"WriteEntries":    fs.Int64("max-write-entries-increase", 0, "Regression when write entries rise by more than this."),
+	}
+	o.minIncrease = map[string]*int64{
+		"CPUInstructions": fs.Int64("min-cpu-increase", 0, "A CPU rise at or below this is not a percentage regression (0 disables; absolute limits still apply)."),
+		"ReadBytes":       fs.Int64("min-read-bytes-increase", 0, "A read-bytes rise at or below this is not a percentage regression (0 disables; absolute limits still apply)."),
+		"WriteBytes":      fs.Int64("min-write-bytes-increase", 0, "A write-bytes rise at or below this is not a percentage regression (0 disables; absolute limits still apply)."),
+		"ReadEntries":     fs.Int64("min-read-entries-increase", 0, "A read-entries rise at or below this is not a percentage regression (0 disables; absolute limits still apply)."),
+		"WriteEntries":    fs.Int64("min-write-entries-increase", 0, "A write-entries rise at or below this is not a percentage regression (0 disables; absolute limits still apply)."),
 	}
 	o.warnIncrease = map[string]*int64{
 		"CPUInstructions": fs.Int64("warn-cpu-increase", 0, "Warning when CPU instructions rise by more than this, below the regression limit."),
@@ -303,7 +312,7 @@ func validateOptions(fs *flag.FlagSet, o *options, fixtureArgs []string) (Thresh
 	simConcurrency := o.simConcurrency
 	failOnCapWarning, failOnStaleBaseline, execute, showCaps := o.failOnCapWarning, o.failOnStaleBaseline, o.execute, o.showCaps
 	failOnRemoved, showFootprint := o.failOnRemoved, o.showFootprint
-	maxIncrease, warnIncrease, minDecrease, ceilings := o.maxIncrease, o.warnIncrease, o.minDecrease, o.ceilings
+	maxIncrease, minIncrease, warnIncrease, minDecrease, ceilings := o.maxIncrease, o.minIncrease, o.warnIncrease, o.minDecrease, o.ceilings
 	ttlWarningLedgers := *o.ttlWarningLedgers
 	inclusionFee, maxTotalFee := o.inclusionFee, o.maxTotalFee
 	rpcRPS := *o.rpcRPS
@@ -316,7 +325,7 @@ func validateOptions(fs *flag.FlagSet, o *options, fixtureArgs []string) (Thresh
 	var problems []string
 	thresholds := Thresholds{
 		MaxDeltaPct: *maxDeltaPct, WarnDeltaPct: *warnDeltaPct, ImprovementPct: *improvementPct,
-		CapWarningPct: *capWarningPct, CapWarningByMetric: map[string]float64{}, MaxIncrease: map[string]int64{}, WarnIncrease: map[string]int64{}, MinDecrease: map[string]int64{}, Ceilings: map[string]int64{},
+		CapWarningPct: *capWarningPct, CapWarningByMetric: map[string]float64{}, MaxIncrease: map[string]int64{}, MinIncrease: map[string]int64{}, WarnIncrease: map[string]int64{}, MinDecrease: map[string]int64{}, Ceilings: map[string]int64{},
 	}
 	capWarnNegative := false
 	for metric, v := range o.capWarnings.values {
@@ -339,6 +348,10 @@ func validateOptions(fs *flag.FlagSet, o *options, fixtureArgs []string) (Thresh
 	for metric, v := range maxIncrease {
 		negative = negative || *v < 0
 		thresholds.MaxIncrease[metric] = *v
+	}
+	for metric, v := range minIncrease {
+		negative = negative || *v < 0
+		thresholds.MinIncrease[metric] = *v
 	}
 	for metric, v := range warnIncrease {
 		negative = negative || *v < 0
@@ -365,6 +378,9 @@ func validateOptions(fs *flag.FlagSet, o *options, fixtureArgs []string) (Thresh
 	for metric, suffix := range metricFlagSuffixes {
 		if w, m := thresholds.WarnIncrease[metric], thresholds.MaxIncrease[metric]; w > 0 && m > 0 && w >= m {
 			problems = append(problems, fmt.Sprintf("--warn-%s-increase must be below --max-%s-increase; at or above it a warning can never show.", suffix, suffix))
+		}
+		if f, m := thresholds.MinIncrease[metric], thresholds.MaxIncrease[metric]; f > 0 && m > 0 && f > m {
+			problems = append(problems, fmt.Sprintf("--min-%s-increase must not exceed --max-%s-increase; a rise above the floor would already break the absolute limit.", suffix, suffix))
 		}
 	}
 	feeFlags := map[string]bool{}
@@ -1036,7 +1052,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	if rep.code != exitOK {
 		return rep.code
 	}
-	ordered, staleFuncs, warnCount, execFailed := rep.ordered, rep.staleFuncs, rep.warnCount, rep.execFailed
+	ordered, staleFuncs, warnCount, sizeCapWarnings, execFailed := rep.ordered, rep.staleFuncs, rep.warnCount, rep.sizeCapWarnings, rep.execFailed
 
 	// Before anything is written: a partial snapshot must never become a baseline.
 	if len(failures) > 0 {
@@ -1098,7 +1114,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 
 	return exitDecision(stderr, verdict{
 		execFailed: execFailed, execResults: execResults, results: results, refResults: refResults,
-		staleFuncs: staleFuncs, warnCount: warnCount,
+		staleFuncs: staleFuncs, warnCount: warnCount, sizeCapWarnings: sizeCapWarnings,
 		failOnCapWarning: *failOnCapWarning, failOnStaleBaseline: *failOnStaleBaseline, failOnWarning: *failOnWarning,
 		capWarningPct: thresholds.CapWarningPct, capWarningByMetric: thresholds.CapWarningByMetric,
 		staleBaselinePct: *staleBaselinePct, maxReferenceDeltaPct: *o.maxReferenceDeltaPct,
@@ -1129,11 +1145,12 @@ type reportInput struct {
 // reportSummary is what the exit decision needs from the report. code is exitOK unless the
 // report could not be written.
 type reportSummary struct {
-	ordered    []DiffResult
-	staleFuncs []string
-	warnCount  int
-	execFailed bool
-	code       int
+	ordered         []DiffResult
+	staleFuncs      []string
+	warnCount       int
+	sizeCapWarnings int
+	execFailed      bool
+	code            int
 }
 
 // printReport writes the report: the table in the chosen format, the notes, reasons and limits,
@@ -1190,6 +1207,21 @@ func printReport(in reportInput) reportSummary {
 	}
 	if reasons := FormatReasons(shown, thresholds); reasons != "" {
 		fmt.Fprint(reportOut, reasons)
+	}
+	if *o.explain {
+		if section := FormatExplanations(results); section != "" {
+			fmt.Fprint(reportOut, section)
+			fmt.Fprint(reportOut, "\n")
+		}
+	}
+	sizeCapWarnings := 0
+	if len(calls) > 0 && caps.Limits != nil {
+		section, warns := FormatCallSizes(calls, caps, thresholds.CapWarningPct)
+		fmt.Fprint(reportOut, section)
+		for _, w := range warns {
+			fmt.Fprintf(stderr, "Warning: %s is above the cap warning level.\n", w)
+		}
+		sizeCapWarnings = len(warns)
 	}
 	if reference != nil {
 		fmt.Fprint(reportOut, formatReferenceSection(reference, sortResults(refResults, sortOrder), *fullTable || ascii, ascii))
@@ -1266,7 +1298,7 @@ func printReport(in reportInput) reportSummary {
 		}
 	}
 	fmt.Fprint(reportOut, FormatLimits(thresholds, *failOnCapWarning))
-	return reportSummary{ordered: ordered, staleFuncs: staleFuncs, warnCount: warnCount, execFailed: execFailed, code: exitOK}
+	return reportSummary{ordered: ordered, staleFuncs: staleFuncs, warnCount: warnCount, sizeCapWarnings: sizeCapWarnings, execFailed: execFailed, code: exitOK}
 }
 
 // fixtureRun is what measuring a fixture returns: the new snapshot, each measured call and
@@ -1408,6 +1440,7 @@ type verdict struct {
 	results, refResults                                   []DiffResult
 	staleFuncs                                            []string
 	warnCount                                             int
+	sizeCapWarnings                                       int
 	failOnCapWarning, failOnStaleBaseline, failOnWarning  bool
 	capWarningPct, staleBaselinePct, maxReferenceDeltaPct float64
 	capWarningByMetric                                    map[string]float64
@@ -1473,8 +1506,8 @@ func exitDecision(stderr io.Writer, v verdict) int {
 		}
 		return exitRegression
 	}
-	if v.failOnCapWarning && capWarnings > 0 {
-		fmt.Fprintf(stderr, "Failing: %d cap warning(s) and --fail-on-cap-warning is set.\n", capWarnings)
+	if v.failOnCapWarning && capWarnings+v.sizeCapWarnings > 0 {
+		fmt.Fprintf(stderr, "Failing: %d cap warning(s) and --fail-on-cap-warning is set.\n", capWarnings+v.sizeCapWarnings)
 		for _, d := range v.results {
 			if d.CapWarning {
 				threshold := v.capWarningPct
@@ -1485,6 +1518,9 @@ func exitDecision(stderr io.Writer, v verdict) int {
 				}
 				fmt.Fprintf(stderr, "  - %s %s: %.2f%% of the network limit, %s left (%s %s%%)\n", d.FunctionName, d.Metric, d.AbsoluteCapPct, formatCount(max(d.CapLimit-d.NewValue, 0)), flag, strconv.FormatFloat(threshold, 'f', -1, 64))
 			}
+		}
+		if v.sizeCapWarnings > 0 {
+			fmt.Fprintf(stderr, "  - %d call size warning(s): see the transaction size and events sections in the report\n", v.sizeCapWarnings)
 		}
 		return exitRegression
 	}
