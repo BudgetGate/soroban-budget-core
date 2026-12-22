@@ -11,17 +11,18 @@ import (
 // Thresholds decide which metric changes are regressions, warnings, improvements or cap
 // warnings. A zero value disables that check.
 type Thresholds struct {
-	MaxDeltaPct    float64                      // regression when a metric rises by more than this percentage
-	WarnDeltaPct   float64                      // warning when a metric rises by more than this percentage, below the regression limit
-	ImprovementPct float64                      // improved when a metric falls by at least this percentage
-	CapWarningPct  float64                      // warning when a metric exceeds this percentage of its cap
-	MaxIncrease    map[string]int64             // per metric name: regression when it rises by more than this
-	MinIncrease    map[string]int64             // per metric name: percentage rise at or below this is not a regression
-	WarnIncrease   map[string]int64             // per metric name: warning when it rises by more than this
-	MinDecrease    map[string]int64             // per metric name: improved when it falls by at least this
-	Ceilings       map[string]int64             // per metric name: regression when the new value exceeds this
-	NetworkCaps    map[string]int64             // per metric name: the network's per-transaction limit; nil when not read
-	Overrides      map[string]FunctionOverrides // per function: values that replace the global ones
+	MaxDeltaPct        float64                      // regression when a metric rises by more than this percentage
+	WarnDeltaPct       float64                      // warning when a metric rises by more than this percentage, below the regression limit
+	ImprovementPct     float64                      // improved when a metric falls by at least this percentage
+	CapWarningPct      float64                      // warning when a metric exceeds this percentage of its cap
+	CapWarningByMetric map[string]float64           // per metric name: replaces CapWarningPct when set; 0 disables the warning for that metric
+	MaxIncrease        map[string]int64             // per metric name: regression when it rises by more than this
+	MinIncrease        map[string]int64             // per metric name: percentage rise at or below this is not a regression
+	WarnIncrease       map[string]int64             // per metric name: warning when it rises by more than this
+	MinDecrease        map[string]int64             // per metric name: improved when it falls by at least this
+	Ceilings           map[string]int64             // per metric name: regression when the new value exceeds this
+	NetworkCaps        map[string]int64             // per metric name: the network's per-transaction limit; nil when not read
+	Overrides          map[string]FunctionOverrides // per function: values that replace the global ones
 }
 
 type DiffResult struct {
@@ -102,6 +103,120 @@ func CompareSnapshots(baseline, newSnapshot *Snapshot, thresholds Thresholds) []
 
 	annotateRenames(baseline, newSnapshot, results)
 	return results
+}
+
+// MetricTotal is the sum of one metric across the functions present in both snapshots. Known
+// is false when the metric is unknown in any included function (or when no function is included).
+type MetricTotal struct {
+	Metric       string
+	Known        bool
+	Baseline     int64
+	New          int64
+	Delta        int64
+	DeltaPct     float64
+	RiseFromZero bool
+}
+
+// Totals are the sums over the functions present in both snapshots, excluding added and removed
+// ones. They are informational only.
+type Totals struct {
+	Included int
+	Added    int
+	Removed  int
+	Metrics  []MetricTotal
+}
+
+// ComputeTotals sums each metric over the functions present in both snapshots (#112). A metric
+// with an unknown value in any of them is marked not reported instead of showing a partial sum.
+func ComputeTotals(baseline, newSnapshot *Snapshot) Totals {
+	baseMap := make(map[string]FunctionCost, len(baseline.Functions))
+	for _, fn := range baseline.Functions {
+		baseMap[fn.Name] = fn
+	}
+	t := Totals{Metrics: make([]MetricTotal, 0, len(limitMetrics))}
+	for _, m := range limitMetrics {
+		t.Metrics = append(t.Metrics, MetricTotal{Metric: m, Known: true})
+	}
+	byMetric := make(map[string]*MetricTotal, len(t.Metrics))
+	for i := range t.Metrics {
+		byMetric[t.Metrics[i].Metric] = &t.Metrics[i]
+	}
+	inBoth := make(map[string]bool)
+	for _, newFn := range newSnapshot.Functions {
+		baseFn, ok := baseMap[newFn.Name]
+		if !ok {
+			t.Added++
+			continue
+		}
+		inBoth[newFn.Name] = true
+		t.Included++
+		values := map[string][2]*int64{
+			"CPUInstructions": {&baseFn.CPUInstructions, &newFn.CPUInstructions},
+			"ReadBytes":       {&baseFn.ReadBytes, &newFn.ReadBytes},
+			"WriteBytes":      {&baseFn.WriteBytes, &newFn.WriteBytes},
+			"ReadEntries":     {baseFn.ReadEntries, newFn.ReadEntries},
+			"WriteEntries":    {baseFn.WriteEntries, newFn.WriteEntries},
+		}
+		for metric, pair := range values {
+			mt := byMetric[metric]
+			if pair[0] == nil || pair[1] == nil {
+				mt.Known = false
+				continue
+			}
+			mt.Baseline += *pair[0]
+			mt.New += *pair[1]
+		}
+	}
+	for _, fn := range baseline.Functions {
+		if !inBoth[fn.Name] {
+			t.Removed++
+		}
+	}
+	// A metric is reported only when every included function had a known value for it, and at
+	// least one function was included.
+	for i := range t.Metrics {
+		mt := &t.Metrics[i]
+		if mt.Known { // still true means no function reported it unknown
+			mt.Known = t.Included > 0
+		}
+		if mt.Known {
+			mt.Delta = mt.New - mt.Baseline
+			if mt.Baseline > 0 {
+				mt.DeltaPct = float64(mt.Delta) / float64(mt.Baseline) * 100.0
+			} else if mt.Delta > 0 {
+				mt.RiseFromZero = true
+			}
+		}
+	}
+	return t
+}
+
+// FormatTotals renders the --totals section: one row per metric, or not reported when unknown.
+func FormatTotals(t Totals) string {
+	var b strings.Builder
+	noun := "functions"
+	if t.Included == 1 {
+		noun = "function"
+	}
+	fmt.Fprintf(&b, "\nTotals across %d %s present in both snapshots (%d new and %d removed excluded; informational, never fails the run):\n\n", t.Included, noun, t.Added, t.Removed)
+	b.WriteString("| Metric | Baseline | New | Delta | % Change |\n")
+	b.WriteString("|--------|----------|-----|-------|----------|\n")
+	for _, m := range t.Metrics {
+		if !m.Known {
+			fmt.Fprintf(&b, "| %s | n/a | n/a | n/a | n/a |\n", m.Metric)
+			continue
+		}
+		pct := fmt.Sprintf("%.2f%%", m.DeltaPct)
+		if m.RiseFromZero {
+			pct = "from 0"
+		}
+		delta := formatCount(m.Delta)
+		if m.Delta > 0 {
+			delta = "+" + delta
+		}
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n", m.Metric, formatCount(m.Baseline), formatCount(m.New), delta, pct)
+	}
+	return b.String()
 }
 
 // annotateRenames matches removed and added functions that share a non-empty fixture_id
@@ -298,7 +413,17 @@ func capUsage(metric string, value int64, thresholds Thresholds) (pct float64, h
 		return 0, false, false
 	}
 	pct = (float64(value) / float64(capLimit)) * 100.0
-	return pct, true, thresholds.CapWarningPct > 0 && pct > thresholds.CapWarningPct
+	threshold := thresholds.CapWarningThreshold(metric)
+	return pct, true, threshold > 0 && pct > threshold
+}
+
+// CapWarningThreshold returns the cap warning percentage in force for a metric: its
+// --cap-warning override when set, otherwise --cap-warning-pct. 0 means the warning is off.
+func (t Thresholds) CapWarningThreshold(metric string) float64 {
+	if v, ok := t.CapWarningByMetric[metric]; ok {
+		return v
+	}
+	return t.CapWarningPct
 }
 
 // pctOfNetworkCap is the highest share of any metric's per-transaction cap that fn uses: how
@@ -473,9 +598,14 @@ func FormatReasons(results []DiffResult, thresholds Thresholds) string {
 		if room < 0 {
 			room = 0
 		}
-		fmt.Fprintf(&warnings, "- %s %s: %s of %s (%.2f%%), %s left before the network limit (--cap-warning-pct %s%%)\n",
+		threshold := thresholds.CapWarningThreshold(res.Metric)
+		flag := "--cap-warning-pct"
+		if _, ok := thresholds.CapWarningByMetric[res.Metric]; ok {
+			flag = "--cap-warning " + res.Metric
+		}
+		fmt.Fprintf(&warnings, "- %s %s: %s of %s (%.2f%%), %s left before the network limit (%s %s%%)\n",
 			escapeCell(res.FunctionName), res.Metric, formatCount(res.NewValue), formatCount(res.CapLimit), res.AbsoluteCapPct, formatCount(room),
-			strconv.FormatFloat(thresholds.CapWarningPct, 'f', -1, 64))
+			flag, strconv.FormatFloat(threshold, 'f', -1, 64))
 	}
 	var b strings.Builder
 	if regressions.Len() > 0 {
@@ -516,6 +646,11 @@ func FormatLimits(thresholds Thresholds, failOnCapWarning bool) string {
 		fmt.Fprintf(&b, ", --cap-warning-pct %s%%", strconv.FormatFloat(thresholds.CapWarningPct, 'f', -1, 64))
 	} else {
 		b.WriteString(", --cap-warning-pct off")
+	}
+	for _, metric := range limitMetrics {
+		if v, ok := thresholds.CapWarningByMetric[metric]; ok {
+			fmt.Fprintf(&b, ", --cap-warning %s %s%%", metric, strconv.FormatFloat(v, 'f', -1, 64))
+		}
 	}
 	if failOnCapWarning {
 		b.WriteString(", --fail-on-cap-warning on.\n")
