@@ -232,3 +232,20 @@ func TestShowLedgerShare(t *testing.T) {
 	assert.Equal(t, exitRegression, code)
 	assert.Contains(t, stdout.String(), "Ledger share")
 }
+
+func TestFormatLedgerShare_EdgeCases(t *testing.T) {
+	_, ok := FormatLedgerShare([]FunctionCost{{Name: "f"}}, map[string]int64{})
+	assert.False(t, ok)
+
+	limits := map[string]int64{"CPUInstructions": 1000, "ReadBytes": 500}
+	out, ok := FormatLedgerShare([]FunctionCost{
+		{Name: "zero", CPUInstructions: 0, ReadBytes: 0},
+		{Name: "nil_entries", CPUInstructions: 0},
+	}, limits)
+	require.True(t, ok)
+	assert.Contains(t, out, "| zero | CPUInstructions | 0 | 1,000 | 0.00% | unlimited |")
+
+	outNA, ok := FormatLedgerShare([]FunctionCost{{Name: "na"}}, map[string]int64{"ReadEntries": 100})
+	require.True(t, ok)
+	assert.Contains(t, outNA, "| na | n/a | n/a | n/a | n/a | n/a |")
+}
