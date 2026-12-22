@@ -266,4 +266,11 @@ func TestFetchNetworkCaps_Errors(t *testing.T) {
 	defer badNet.Close()
 	_, err = FetchNetworkCaps(context.Background(), badNet.URL)
 	require.Error(t, err)
+
+	goodNet := capsTestRPC(t, network.TestNetworkPassphrase, 29, nil)
+	defer goodNet.Close()
+	caps, err := FetchNetworkCaps(context.Background(), goodNet.URL)
+	require.NoError(t, err)
+	assert.Equal(t, 29, caps.ProtocolVersion)
+	assert.Equal(t, int64(200), caps.DiskReadEntries)
 }
