@@ -21,8 +21,8 @@ var benchSizes = []int{10, 100, 1000}
 // measured: the names (invented_fn_NNNN) and numbers come from a formula, to give the comparison
 // every kind of row: unchanged, regressed, added, removed, and a metric one side does not report.
 func inventedSnapshots(n int) (baseline, current *Snapshot) {
-	baseline = &Snapshot{SchemaVersion: CurrentSchemaVersion, Network: "invented", GeneratedAt: "2026-01-01T00:00:00Z", CommitSHA: "invented"}
-	current = &Snapshot{SchemaVersion: CurrentSchemaVersion, Network: "invented", GeneratedAt: "2026-01-02T00:00:00Z", CommitSHA: "invented"}
+	baseline = &Snapshot{SchemaVersion: schemaVersion20, Network: "invented", GeneratedAt: "2026-01-01T00:00:00Z", CommitSHA: "invented"}
+	current = &Snapshot{SchemaVersion: schemaVersion20, Network: "invented", GeneratedAt: "2026-01-02T00:00:00Z", CommitSHA: "invented"}
 	for i := 0; i < n; i++ {
 		fc := FunctionCost{
 			Name:            fmt.Sprintf("invented_fn_%04d", i),

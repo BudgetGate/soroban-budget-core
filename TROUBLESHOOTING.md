@@ -144,7 +144,7 @@ snapshot.
 
 Reproduced: a baseline containing only `{`.
 
-### `Error reading baseline <file>: unsupported snapshot schema_version: "<version>" (this build reads 1.0 and 2.0)`
+### `Error reading baseline <file>: unsupported snapshot schema_version: "<version>" (this build reads 1.0, 2.0 and 2.1)`
 
 The baseline was written by a newer core, or by another tool, with a schema this build does not
 know. Core does not guess at an unknown format.

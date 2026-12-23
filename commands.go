@@ -333,6 +333,9 @@ func readHistoryFile(path string) (*HistoryFile, error) {
 		if err := validateSnapshotValues(&h.Snapshots[i]); err != nil {
 			return nil, fmt.Errorf("snapshots[%d]: %w", i, err)
 		}
+		if err := validateSnapshotMetadata(&h.Snapshots[i]); err != nil {
+			return nil, fmt.Errorf("snapshots[%d]: %w", i, err)
+		}
 		if dups := duplicateNames(s.Functions, functionName); len(dups) > 0 {
 			return nil, fmt.Errorf("snapshots[%d]: duplicate function name(s): %s", i, quotedList(dups))
 		}
