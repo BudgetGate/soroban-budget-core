@@ -14,6 +14,8 @@
 
    The tests need no network: they use responses captured from soroban-testnet, stored in `testdata/`.
 
+   Whole runs (fixture to report) are tested against recordings in `testdata/recorded/`: `internal/recordedrpc` replays them over HTTP on 127.0.0.1, answers only requests that were recorded and fails the test on any other. It is imported by tests only, never by the program; `TestBinaryDoesNotLinkRecordedRPC` checks that. To add or refresh a recording, run `go run ./cmd/recordrpc` around a real run (see `testdata/README.md`). To see that a run needs no network, run it with a proxy that cannot answer, for example `HTTPS_PROXY=http://127.0.0.1:9 go test -run TestRecordedRun .`.
+
    To run the live check against testnet on demand, use the build-tagged integration tests:
    ```bash
    go test -tags testnet -run TestLive ./...
