@@ -347,6 +347,20 @@ func TestRecorderAndServer_ErrorPaths(t *testing.T) {
 	// Save to a non-existent directory fails.
 	assert.Error(t, testRecording().Save(filepath.Join(t.TempDir(), "no", "such", "dir", "r.json")))
 
+	// LoadServer with a missing file and NewServer with invalid recording/params report to TB.
+	tb2 := &fakeTB{}
+	LoadServer(tb2, filepath.Join(t.TempDir(), "missing.json"))
+	tb2.finish()
+	assert.NotEmpty(t, tb2.errors)
+
+	tb3 := &fakeTB{}
+	NewServer(tb3, &Recording{
+		Name: "badp", RecordedAt: "2026-12-23", Network: "n", Protocol: 30, Source: "s",
+		Calls: []Call{{Method: "getNetwork", Params: json.RawMessage(`{bad`), Response: json.RawMessage(`{}`)}},
+	})
+	tb3.finish()
+	assert.NotEmpty(t, tb3.errors)
+
 	// Load invalid JSON fails.
 	badJSON := filepath.Join(t.TempDir(), "bad.json")
 	require.NoError(t, os.WriteFile(badJSON, []byte(`{not json`), 0o644))
@@ -361,4 +375,29 @@ func TestRecorderAndServer_ErrorPaths(t *testing.T) {
 	errRec := NewRecorder(errSrv.URL, nil, nil)
 	defer errRec.Close()
 	assert.Error(t, errRec.ProbeNetwork(context.Background()))
+}
+
+func TestRecording_ValidateErrors(t *testing.T) {
+	base := testRecording()
+	cases := []struct {
+		name string
+		mod  func(*Recording)
+	}{
+		{"no name", func(r *Recording) { r.Name = "" }},
+		{"no date", func(r *Recording) { r.RecordedAt = "" }},
+		{"no network", func(r *Recording) { r.Network = "" }},
+		{"no protocol", func(r *Recording) { r.Protocol = 0 }},
+		{"no source", func(r *Recording) { r.Source = "" }},
+		{"no calls", func(r *Recording) { r.Calls = nil }},
+		{"no method", func(r *Recording) { r.Calls = []Call{{Response: json.RawMessage(`{}`)}} }},
+		{"invalid response", func(r *Recording) { r.Calls = []Call{{Method: "getNetwork", Response: json.RawMessage(`{bad`)}} }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := *base
+			tc.mod(&r)
+			assert.Error(t, r.Validate())
+			assert.Error(t, r.Save(filepath.Join(t.TempDir(), "x.json")))
+		})
+	}
 }

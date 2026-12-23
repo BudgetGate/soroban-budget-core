@@ -129,4 +129,13 @@ func TestRun_RecordsSuccessfulAndRegressionRuns(t *testing.T) {
 	assert.Equal(t, 2, code)
 	_, err = os.Stat(outTwo)
 	assert.True(t, os.IsNotExist(err))
+
+	// Save failure (non-existent directory) returns 2.
+	code = run([]string{
+		"-upstream", upstream.URL,
+		"-name", "badout",
+		"-out", filepath.Join(dir, "missing", "dir", "out.json"),
+		"--", exe, "-test.run=^TestHelperProcess$", "{rpc}",
+	}, fOut, fErr)
+	assert.Equal(t, 2, code)
 }
