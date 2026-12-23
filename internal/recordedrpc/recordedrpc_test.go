@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -297,4 +298,67 @@ func TestServerRejectsInconsistentIgnoreLists(t *testing.T) {
 	defer tb.finish()
 	require.Len(t, tb.errors, 1)
 	assert.Contains(t, tb.errors[0], "different ignore_params")
+}
+
+func TestLoadServerAndClose(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rec.json")
+	require.NoError(t, testRecording().Save(path))
+
+	srv := LoadServer(t, path)
+	code, _ := post(t, srv.URL, `{"jsonrpc":"2.0","id":1,"method":"getNetwork"}`)
+	assert.Equal(t, http.StatusOK, code)
+	srv.Close()
+
+	_, err := Load(filepath.Join(t.TempDir(), "missing.json"))
+	assert.Error(t, err)
+
+	assert.True(t, strings.HasSuffix(describe(strings.Repeat("a", 350)), "..."))
+}
+
+func TestRecorderAndServer_ErrorPaths(t *testing.T) {
+	// Invalid JSON body to recorder returns 400.
+	rec := NewRecorder("http://127.0.0.1:1", nil, nil)
+	defer rec.Close()
+	code, _ := post(t, rec.URL, `not json`)
+	assert.Equal(t, http.StatusBadRequest, code)
+
+	// Unreachable upstream returns 502.
+	code, _ = post(t, rec.URL, `{"jsonrpc":"2.0","id":1,"method":"getNetwork"}`)
+	assert.Equal(t, http.StatusBadGateway, code)
+
+	// Invalid upstream URL returns 502 and ProbeNetwork fails.
+	badRec := NewRecorder("://bad-url", nil, nil)
+	defer badRec.Close()
+	code, _ = post(t, badRec.URL, `{"jsonrpc":"2.0","id":1,"method":"getNetwork"}`)
+	assert.Equal(t, http.StatusBadGateway, code)
+	assert.Error(t, badRec.ProbeNetwork(context.Background()))
+
+	// Server with non-object recorded response returns 500 and reports to testing.TB.
+	tb := &fakeTB{}
+	badSrv := NewServer(tb, &Recording{
+		Name: "bad", RecordedAt: "2026-12-23", Network: "n", Protocol: 30, Source: "s",
+		Calls: []Call{{Method: "getNetwork", Response: json.RawMessage(`[1,2,3]`)}},
+	})
+	defer tb.finish()
+	code, _ = post(t, badSrv.URL, `{"jsonrpc":"2.0","id":1,"method":"getNetwork"}`)
+	assert.Equal(t, http.StatusInternalServerError, code)
+	assert.NotEmpty(t, tb.errors)
+
+	// Save to a non-existent directory fails.
+	assert.Error(t, testRecording().Save(filepath.Join(t.TempDir(), "no", "such", "dir", "r.json")))
+
+	// Load invalid JSON fails.
+	badJSON := filepath.Join(t.TempDir(), "bad.json")
+	require.NoError(t, os.WriteFile(badJSON, []byte(`{not json`), 0o644))
+	_, err := Load(badJSON)
+	assert.Error(t, err)
+
+	// ProbeNetwork against a 500 server fails.
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer errSrv.Close()
+	errRec := NewRecorder(errSrv.URL, nil, nil)
+	defer errRec.Close()
+	assert.Error(t, errRec.ProbeNetwork(context.Background()))
 }
