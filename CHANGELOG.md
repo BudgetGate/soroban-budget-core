@@ -5,12 +5,14 @@ All notable changes to `soroban-budget-core`. The format follows [Keep a Changel
 ## [Unreleased]
 
 ### Added
+- Ready-to-use CI examples for GitLab CI, CircleCI and Jenkins in `examples/ci/`, with a shared install-and-compare script that verifies the release checksum (#197).
 - `--thresholds <file>`: per-function threshold overrides, with strict validation and `†` markers in the report (#52).
 - Fixture runs print per-entry progress and timing on stderr, including repeated simulations and the `--execute` phase (#56).
 - `--sim-concurrency` (1 to 8, default 1): measure fixture entries concurrently while keeping snapshot and report order equal to fixture order (#72).
 - Build-tagged live testnet integration tests (`go test -tags testnet -run TestLive ./...`, #71).
 - `--ttl-warning-ledgers`: with `--fixture`, warns on stderr when a measured call touches a contract instance or wasm that expires within this many ledgers (default 120,960, about seven days at 5 s per ledger; 0 disables), with ledgers left, an approximate duration, and the `stellar contract extend` (and, when expired, `stellar contract restore`) commands. Lookup failures are warnings too and never change the exit code or stdout report.
 - `--max-duration` limits the whole run. When time runs out, core exits `2`, names the call in progress and writes no snapshot (#159).
+- Fixture reports show each call's disk-read entries (classic entries plus archived Soroban entries, CAP-0066) and their share of the network's `TxMaxDiskReadEntries` limit, read live, in an informational section after the limits. The snapshot schema is unchanged (#174).
 - A `Hint:` line after common simulation failures: missing account, contract not found, wrong argument type, missing authorization, contract panic (#163).
 - `--execute` signs for other accounts with the keys in `BUDGET_GATE_AUTH_KEYS` (#167).
 - `--stale-baseline-pct` and `--fail-on-stale-baseline`: a note, and optionally exit `1`, when a function costs much less than its baseline (#181).

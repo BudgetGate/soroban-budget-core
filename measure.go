@@ -52,7 +52,15 @@ func measureCall(ctx context.Context, rpcURL string, f FixtureEntry, caps map[st
 		WriteEntries:    &res.WriteEntries,
 	}
 	fc.PctOfNetworkCap = pctOfNetworkCap(fc, caps)
-	return measuredCall{Name: f.Name, Cost: fc, Sim: sim, Footprint: res.Footprint}, nil
+	txSize, txSizeKnown, err := txSizeBytes(f.XDR, sim)
+	if err != nil {
+		return measuredCall{}, &callFailure{Name: f.Name, What: "Cannot compute transaction size for", Err: err}
+	}
+	eventsSize, err := eventsAndReturnSize(sim)
+	if err != nil {
+		return measuredCall{}, &callFailure{Name: f.Name, What: "Cannot decode events or return value for", Err: err}
+	}
+	return measuredCall{Name: f.Name, Cost: fc, Sim: sim, Footprint: res.Footprint, DiskReadEntries: res.DiskReadEntries, TxSize: txSize, TxSizeKnown: txSizeKnown, EventsSize: eventsSize}, nil
 }
 
 // measureFixture measures the calls in order. Without keepGoing it stops at the first failure.

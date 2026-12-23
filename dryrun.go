@@ -86,7 +86,13 @@ func runDryRun(ctx context.Context, o *options, thresholds Thresholds, executor 
 	// fixture run always needs them; a --new run only when cap warnings are on. No progress line
 	// is printed here because the plan itself is the dry run's output.
 	var caps NetworkCaps
-	if *o.fixture != "" || thresholds.CapWarningPct > 0 {
+	needsCaps := *o.fixture != "" || thresholds.CapWarningPct > 0 || *o.showLedgerShare
+	for _, v := range thresholds.CapWarningByMetric {
+		if v > 0 {
+			needsCaps = true
+		}
+	}
+	if needsCaps {
 		var err error
 		caps, err = FetchNetworkCaps(ctx, rpcURL)
 		if err != nil {
@@ -192,6 +198,11 @@ func dryRunThresholdLines(b *strings.Builder, thresholds Thresholds, failOnCapWa
 	fmt.Fprintf(b, "- Thresholds:\n")
 	fmt.Fprintf(b, "  - --max-delta-pct: %s\n", formatFloat(thresholds.MaxDeltaPct))
 	fmt.Fprintf(b, "  - --cap-warning-pct: %s\n", formatFloat(thresholds.CapWarningPct))
+	for _, metric := range limitMetrics {
+		if v, ok := thresholds.CapWarningByMetric[metric]; ok {
+			fmt.Fprintf(b, "  - --cap-warning %s: %s\n", metric, formatFloat(v))
+		}
+	}
 	fmt.Fprintf(b, "  - --fail-on-cap-warning: %t\n", failOnCapWarning)
 	for _, name := range []struct{ flag, metric string }{
 		{"--max-cpu-increase", "CPUInstructions"},

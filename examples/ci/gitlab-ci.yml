@@ -1,0 +1,47 @@
+# GitLab CI: measure on merge requests and on the default branch.
+#
+# Copy budget-check.sh next to this file's path below (or change the path), commit a fixture.json,
+# and add a masked CI/CD variable SOROBAN_RPC_URL (Settings > CI/CD > Variables). The URL may
+# contain a provider key, so it is never written in this file.
+#
+# Baseline: a successful run on the default branch publishes baseline.json as a job artifact.
+# Every other run downloads the newest one from the default branch with the job token. A run
+# with a regression publishes nothing, so the baseline only moves when the check passes. To
+# accept a regression, merge a change to the fixture or contract and re-run, or delete the
+# artifact and run the default branch again. Keep "Keep artifacts from most recent successful
+# jobs" on (the default), or artifacts expire and the baseline is lost.
+#
+# Exit codes: 0 passes; 1 is a regression and fails the job with that message; 2 means core
+# could not run (RPC down, bad fixture) and fails the job with a different message. To let
+# regressions warn but not block, add under budget-check:
+#   allow_failure:
+#     exit_codes: 1
+budget-check:
+  image: debian:stable-slim
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  variables:
+    BUDGET_CORE_VERSION: v0.2.8 # pinned; the checksum is verified on every install
+    FIXTURE: fixture.json
+    BASELINE: previous-baseline.json
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends curl ca-certificates
+    - sh examples/ci/budget-check.sh install
+    - |
+      if curl -fsS --header "JOB-TOKEN: $CI_JOB_TOKEN" -o previous-baseline.json \
+        "$CI_API_V4_URL/projects/$CI_PROJECT_ID/jobs/artifacts/$CI_DEFAULT_BRANCH/raw/baseline.json?job=budget-check"; then
+        echo "Using the baseline of $CI_DEFAULT_BRANCH."
+      else
+        rm -f previous-baseline.json
+        echo "No baseline from $CI_DEFAULT_BRANCH yet."
+      fi
+  script:
+    - sh examples/ci/budget-check.sh run
+    # Reached only when the check passed (exit 0).
+    - if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then cp budget-snapshot.json baseline.json; fi
+  artifacts:
+    when: always
+    paths:
+      - budget-report.md
+      - baseline.json
