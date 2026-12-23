@@ -367,7 +367,7 @@ func TestRecorderAndServer_ErrorPaths(t *testing.T) {
 	_, err := Load(badJSON)
 	assert.Error(t, err)
 
-	// ProbeNetwork against a 500 server fails.
+	// ProbeNetwork against a 500 server fails, and Recording without network fails.
 	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "boom", http.StatusInternalServerError)
 	}))
@@ -375,6 +375,18 @@ func TestRecorderAndServer_ErrorPaths(t *testing.T) {
 	errRec := NewRecorder(errSrv.URL, nil, nil)
 	defer errRec.Close()
 	assert.Error(t, errRec.ProbeNetwork(context.Background()))
+	_, err = errRec.Recording("empty", "", time.Now())
+	assert.Error(t, err)
+
+	// ProbeNetwork is a no-op once network is already known.
+	okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"passphrase":"Test SDF Network ; September 2015","protocolVersion":30}}`))
+	}))
+	defer okSrv.Close()
+	okRec := NewRecorder(okSrv.URL, nil, nil)
+	defer okRec.Close()
+	require.NoError(t, okRec.ProbeNetwork(context.Background()))
+	require.NoError(t, okRec.ProbeNetwork(context.Background()))
 }
 
 func TestRecording_ValidateErrors(t *testing.T) {

@@ -138,4 +138,17 @@ func TestRun_RecordsSuccessfulAndRegressionRuns(t *testing.T) {
 		"--", exe, "-test.run=^TestHelperProcess$", "{rpc}",
 	}, fOut, fErr)
 	assert.Equal(t, 2, code)
+
+	// ProbeNetwork failure when upstream returns 500 returns 2.
+	badUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer badUpstream.Close()
+	code = run([]string{
+		"-upstream", badUpstream.URL,
+		"-name", "badprobe",
+		"-out", filepath.Join(dir, "badprobe.json"),
+		"--", exe, "-test.run=^TestHelperProcess$", "{rpc}",
+	}, fOut, fErr)
+	assert.Equal(t, 2, code)
 }
