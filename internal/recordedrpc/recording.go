@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"os"
 	"sort"
-	"strings"
 )
 
 // Recording is one captured run: every RPC call the program made, with the answer it got.
@@ -151,5 +150,3 @@ func sortedKeys[V any](m map[string]V) []string {
 	sort.Strings(keys)
 	return keys
 }
-
-func methodOf(key string) string { return strings.SplitN(key, " ", 2)[0] }
