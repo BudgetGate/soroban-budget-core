@@ -10,12 +10,33 @@ import (
 	"testing"
 )
 
+// limits21 is the network_limits object of a valid 2.1 snapshot: the protocol-29 testnet limits.
+const limits21 = `{"cpu_instructions": 400000000, "read_bytes": 200000, "write_bytes": 132096, "read_entries": 400, "write_entries": 200}`
+
+// snapshot21 returns a 2.1 snapshot as JSON with the given network metadata fields, so a test can
+// leave one out or zero it. Pass an empty string to omit a field.
+func snapshot21(protocolVersion, capsLedger, networkLimits string) string {
+	var fields []string
+	if protocolVersion != "" {
+		fields = append(fields, `"protocol_version": `+protocolVersion)
+	}
+	if capsLedger != "" {
+		fields = append(fields, `"caps_ledger": `+capsLedger)
+	}
+	if networkLimits != "" {
+		fields = append(fields, `"network_limits": `+networkLimits)
+	}
+	fields = append(fields, `"functions": []`)
+	return `{"schema_version": "2.1", ` + strings.Join(fields, ", ") + `}`
+}
+
 func TestParseSnapshot(t *testing.T) {
 	tests := []struct {
 		name      string
 		json      string
 		wantErr   bool
 		wantErrIs error
+		wantMsg   string
 		check     func(t *testing.T, s *Snapshot)
 	}{
 		{
@@ -52,10 +73,30 @@ func TestParseSnapshot(t *testing.T) {
 			},
 		},
 		{name: "1.0 is read", json: `{"schema_version": "1.0", "functions": []}`},
-		{name: "current version is read", json: `{"schema_version": "` + CurrentSchemaVersion + `", "functions": []}`},
+		{name: "2.0 is still read", json: `{"schema_version": "2.0", "functions": []}`},
+		{name: "2.0 needs no network metadata", json: `{"schema_version": "2.0", "functions": [{"name": "mint"}]}`, check: func(t *testing.T, s *Snapshot) {
+			assert.Zero(t, s.ProtocolVersion)
+			assert.Zero(t, s.CapsLedger)
+			assert.Nil(t, s.NetworkLimits)
+		}},
+		{name: "2.1 with network metadata is read", json: snapshot21("29", "5406471", limits21), check: func(t *testing.T, s *Snapshot) {
+			assert.Equal(t, "2.1", s.SchemaVersion)
+			assert.Equal(t, 29, s.ProtocolVersion)
+			assert.Equal(t, int64(5406471), s.CapsLedger)
+			assert.Equal(t, int64(400_000_000), s.NetworkLimits["cpu_instructions"])
+			assert.Equal(t, int64(200), s.NetworkLimits["write_entries"])
+		}},
+		{name: "current version is read", json: snapshot21("29", "5406471", limits21)},
+		{name: "2.1 without protocol_version", json: snapshot21("", "5406471", limits21), wantErr: true, wantMsg: "protocol_version"},
+		{name: "2.1 with a zero caps_ledger", json: snapshot21("29", "0", limits21), wantErr: true, wantMsg: "caps_ledger"},
+		{name: "2.1 without caps_ledger", json: snapshot21("29", "", limits21), wantErr: true, wantMsg: "caps_ledger"},
+		{name: "2.1 without network_limits", json: snapshot21("29", "5406471", ""), wantErr: true, wantMsg: "network_limits.cpu_instructions"},
+		{name: "2.1 with one limit missing", json: snapshot21("29", "5406471", `{"cpu_instructions": 400000000, "read_bytes": 200000, "read_entries": 400, "write_entries": 200}`), wantErr: true, wantMsg: "network_limits.write_bytes"},
+		{name: "2.1 with a zero limit", json: snapshot21("29", "5406471", `{"cpu_instructions": 400000000, "read_bytes": 200000, "write_bytes": 132096, "read_entries": 0, "write_entries": 200}`), wantErr: true, wantMsg: "network_limits.read_entries"},
 		{name: "missing version", json: `{"functions": []}`, wantErrIs: ErrUnsupportedSchema},
 		{name: "empty version", json: `{"schema_version": "", "functions": []}`, wantErrIs: ErrUnsupportedSchema},
 		{name: "unknown version", json: `{"schema_version": "3.0", "functions": []}`, wantErrIs: ErrUnsupportedSchema},
+		{name: "a 2.2 snapshot is not guessed at", json: `{"schema_version": "2.2", "functions": []}`, wantErrIs: ErrUnsupportedSchema},
 		{name: "unnormalised version", json: `{"schema_version": "2", "functions": []}`, wantErrIs: ErrUnsupportedSchema},
 		{name: "invalid JSON", json: `{ "schema_version": "1.0", "network": }`, wantErr: true},
 	}
@@ -65,6 +106,9 @@ func TestParseSnapshot(t *testing.T) {
 			snapshot, err := ParseSnapshot(strings.NewReader(tt.json))
 			if tt.wantErr || tt.wantErrIs != nil {
 				assert.Error(t, err)
+				if tt.wantMsg != "" && err != nil {
+					assert.Contains(t, err.Error(), tt.wantMsg)
+				}
 				if tt.wantErrIs != nil {
 					assert.ErrorIs(t, err, tt.wantErrIs)
 				}
@@ -113,7 +157,8 @@ func TestTestdataSamples(t *testing.T) {
 		defer f.Close()
 		s, err := ParseSnapshot(f)
 		require.NoError(t, err)
-		assert.Equal(t, CurrentSchemaVersion, s.SchemaVersion)
+		// The committed sample is historical truth and stays 2.0; core reads it unchanged.
+		assert.Equal(t, schemaVersion20, s.SchemaVersion)
 		assert.NotEmpty(t, s.Functions)
 	})
 }

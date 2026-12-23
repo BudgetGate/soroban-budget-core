@@ -139,7 +139,7 @@ func runMigrate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if migrated > 0 {
 			notes = append([]string{migrateWarning, fmt.Sprintf("Migrated %d of %d snapshots; %d were already current.", migrated, len(snaps), len(snaps)-migrated)}, notes[migrated:]...)
 		} else {
-			notes = append([]string{fmt.Sprintf("All %d snapshots are already current (schema %s); copied unchanged.", len(snaps), CurrentSchemaVersion)}, notes...)
+			notes = append([]string{fmt.Sprintf("All %d snapshots are already current (schema %s or later); copied unchanged.", len(snaps), schemaVersion20)}, notes...)
 		}
 	} else {
 		migratedBytes, note, err := migrateSnapshotBytes(trimmed)
@@ -198,8 +198,8 @@ func migrateSnapshotBytes(raw []byte) ([]byte, string, error) {
 	if err := checkSchemaVersion(head.SchemaVersion); err != nil {
 		return nil, "", err
 	}
-	if head.SchemaVersion == CurrentSchemaVersion {
-		return raw, fmt.Sprintf("Already current (schema %s); copied unchanged.", CurrentSchemaVersion), nil
+	if head.SchemaVersion == schemaVersion20 || head.SchemaVersion == CurrentSchemaVersion {
+		return raw, fmt.Sprintf("Already current (schema %s); copied unchanged.", head.SchemaVersion), nil
 	}
 	// 1.0: decode into the current structure. Fields 1.0 did not record stay nil and are written
 	// as null, meaning unknown. CPU values are kept as recorded; the warning says they are padded.
@@ -207,7 +207,9 @@ func migrateSnapshotBytes(raw []byte) ([]byte, string, error) {
 	if err := json.Unmarshal(raw, &s); err != nil {
 		return nil, "", err
 	}
-	s.SchemaVersion = CurrentSchemaVersion
+	// Upgrade to 2.0, not 2.1: a 1.0 snapshot has no protocol or limits on record, and a
+	// migration reads no network, so it must not invent the 2.1 metadata.
+	s.SchemaVersion = schemaVersion20
 	out, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return nil, "", err

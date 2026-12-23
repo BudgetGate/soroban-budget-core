@@ -11,7 +11,31 @@ import (
 )
 
 // CurrentSchemaVersion is the snapshot schema version core writes. See SCHEMA.md.
-const CurrentSchemaVersion = "2.0"
+const CurrentSchemaVersion = "2.1"
+
+// schemaVersion20 is the snapshot schema before the network metadata of 2.1 (protocol_version,
+// caps_ledger, network_limits). It is still read, and migrate upgrades 1.0 snapshots to it
+// because a migration has no network to read the metadata from and must not invent it.
+const schemaVersion20 = "2.0"
+
+// networkLimitMetrics maps each limit core records in a 2.1 snapshot's network_limits to the
+// NetworkCaps.Limits key it comes from. The JSON names are the snapshot's own metric fields.
+var networkLimitMetrics = []struct{ jsonName, capsKey string }{
+	{"cpu_instructions", "CPUInstructions"},
+	{"read_bytes", "ReadBytes"},
+	{"write_bytes", "WriteBytes"},
+	{"read_entries", "ReadEntries"},
+	{"write_entries", "WriteEntries"},
+}
+
+// networkLimitsFromCaps returns the network_limits object for a snapshot measured under caps.
+func networkLimitsFromCaps(caps NetworkCaps) map[string]int64 {
+	limits := make(map[string]int64, len(networkLimitMetrics))
+	for _, m := range networkLimitMetrics {
+		limits[m.jsonName] = caps.Limits[m.capsKey]
+	}
+	return limits
+}
 
 // ErrUnsupportedSchema is returned by ParseSnapshot for a missing or unknown schema_version.
 var ErrUnsupportedSchema = errors.New("unsupported snapshot schema_version")
@@ -120,6 +144,11 @@ type Snapshot struct {
 	GeneratedAt   string         `json:"generated_at"`
 	CommitSHA     string         `json:"commit_sha"`
 	Functions     []FunctionCost `json:"functions"`
+	// ProtocolVersion, CapsLedger and NetworkLimits record which network limits the snapshot's
+	// pct_of_network_cap was computed under (schema 2.1). They are absent in 1.0 and 2.0 files.
+	ProtocolVersion int              `json:"protocol_version,omitempty"`
+	CapsLedger      int64            `json:"caps_ledger,omitempty"`
+	NetworkLimits   map[string]int64 `json:"network_limits,omitempty"`
 }
 
 // decodeJSONStrict decodes one JSON value from r and rejects any content after it, including a
@@ -151,7 +180,32 @@ func ParseSnapshot(r io.Reader) (*Snapshot, error) {
 	if err := validateSnapshotValues(&s); err != nil {
 		return nil, err
 	}
+	if err := validateSnapshotMetadata(&s); err != nil {
+		return nil, err
+	}
 	return &s, nil
+}
+
+// validateSnapshotMetadata checks the network metadata a 2.1 snapshot must carry: a protocol
+// version, the ledger the limits were read at, and every limit in network_limits, each above
+// zero. The error names the first missing field. 1.0 and 2.0 snapshots never have these fields,
+// so they are not required there.
+func validateSnapshotMetadata(s *Snapshot) error {
+	if s.SchemaVersion != "2.1" {
+		return nil
+	}
+	if s.ProtocolVersion <= 0 {
+		return fmt.Errorf("snapshot schema_version 2.1 needs protocol_version above 0")
+	}
+	if s.CapsLedger <= 0 {
+		return fmt.Errorf("snapshot schema_version 2.1 needs caps_ledger above 0")
+	}
+	for _, m := range networkLimitMetrics {
+		if s.NetworkLimits[m.jsonName] <= 0 {
+			return fmt.Errorf("snapshot schema_version 2.1 needs network_limits.%s above 0", m.jsonName)
+		}
+	}
+	return nil
 }
 
 // validateSnapshotValues rejects negative metric values. Empty function names are handled by the
@@ -257,13 +311,14 @@ func quotedList(names []string) string {
 
 // checkSchemaVersion accepts the versions core can compare. 1.0 snapshots differ from 2.0 only
 // in ways the comparison already handles: memory_bytes may be a number (it is not compared) and
-// read_entries/write_entries may be absent (reported as unavailable).
+// read_entries/write_entries may be absent (reported as unavailable). 2.1 only adds optional
+// network metadata, so it compares exactly like 2.0.
 func checkSchemaVersion(v string) error {
 	switch v {
-	case "1.0", CurrentSchemaVersion:
+	case "1.0", schemaVersion20, CurrentSchemaVersion:
 		return nil
 	case "":
 		return fmt.Errorf("%w: missing", ErrUnsupportedSchema)
 	}
-	return fmt.Errorf("%w: %q (this build reads 1.0 and %s)", ErrUnsupportedSchema, v, CurrentSchemaVersion)
+	return fmt.Errorf("%w: %q (this build reads 1.0, %s and %s)", ErrUnsupportedSchema, v, schemaVersion20, CurrentSchemaVersion)
 }

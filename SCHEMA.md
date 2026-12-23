@@ -1,13 +1,22 @@
-# Baseline Snapshot Schema (v2.0)
+# Baseline Snapshot Schema (v2.1)
 
 This schema represents the JSON contract output by `soroban-budget-core`. It is consumed by both the GitHub Action and the Dashboard.
 
 ```json
 {
-  "schema_version": "2.0",
+  "schema_version": "2.1",
   "network": "testnet",
   "generated_at": "2026-08-06T12:00:00Z",
   "commit_sha": "abc1234",
+  "protocol_version": 29,
+  "caps_ledger": 5406471,
+  "network_limits": {
+    "cpu_instructions": 400000000,
+    "read_bytes": 200000,
+    "write_bytes": 132096,
+    "read_entries": 400,
+    "write_entries": 200
+  },
   "functions": [
     {
       "name": "mint",
@@ -31,6 +40,9 @@ This schema represents the JSON contract output by `soroban-budget-core`. It is 
 - `commit_sha`: The commit of the contract code that was measured, as passed with `--commit-sha`. Empty when not given. With `--commit-sha auto` it is the working directory's full Git commit, followed by `-dirty` when tracked files had uncommitted changes, for example `35b95e73a8e11d1ff9e9cbfc9112bd778fd02a53-dirty`. A reader that shortens the commit should keep the suffix, as core's report header does; the dashboard currently shows only the first seven characters, so a dirty snapshot looks like its clean commit there. The format is unchanged, so `schema_version` stays `2.0`.
 
 Snapshots written before core filled these fields have `network` `"testnet"` (hardcoded), `generated_at` `""` and `commit_sha` `"dynamic"`.
+- `protocol_version`: Schema `2.1`. The protocol version the network reported (`getNetwork`) when the snapshot was measured. Required and above `0` in a `2.1` snapshot; absent in `1.0` and `2.0`.
+- `caps_ledger`: Schema `2.1`. The ledger the network limits were read at (the `latestLedger` of the `getLedgerEntries` response; `getNetwork` returns no ledger). Required and above `0` in a `2.1` snapshot; absent in `1.0` and `2.0`.
+- `network_limits`: Schema `2.1`. The per-transaction limits `functions[].pct_of_network_cap` was computed under, keyed by the snapshot's own metric fields: `cpu_instructions` (`txMaxInstructions`), `read_bytes` (`txMaxDiskReadBytes`), `write_bytes` (`txMaxWriteBytes`), `read_entries` (`txMaxFootprintEntries`) and `write_entries` (`txMaxWriteLedgerEntries`). Core's internal names are `CPUInstructions`, `ReadBytes`, `WriteBytes`, `ReadEntries` and `WriteEntries`. All five are required and above `0` in a `2.1` snapshot. They record the limits at measurement time, so history stays interpretable after a protocol upgrade changes them.
 - `functions`: An array of profiling results for specific invoked functions.
 - `functions[].name`: The name a function is compared by: a function in the new snapshot is compared with the baseline function of the same name. Unique within a snapshot (see [Reading](#versions)).
 - `functions[].cpu_instructions`: The instructions the RPC's simulation used, with its declaration pad removed. Executing the same call uses slightly fewer: on testnet (protocol 29, 2026-10-29) three calls simulated at 291,573, 411,511 and 559,224 used 288,297, 409,658 and 555,007 when submitted (0.45%–1.14% less, from the executed transactions' `core_metrics` `cpu_insn`). Both sides of a comparison are simulated, so comparisons are unaffected; the value is not what a transaction declares or pays for.
@@ -44,14 +56,17 @@ Snapshots written before core filled these fields have `network` `"testnet"` (ha
 
 | Version | Changes |
 |---|---|
+| `2.1` | Added `protocol_version`, `caps_ledger` and `network_limits` (see Fields). Additive: every `2.0` field is unchanged, so a `2.1` snapshot compares like a `2.0` one. |
 | `2.0` | `memory_bytes` may be `null`. Added `read_entries` and `write_entries`. `cpu_instructions` is what the simulation used, not the RPC's padded estimate (an executed call uses slightly less; see `functions[].cpu_instructions`). |
 | `1.0` | First version. `memory_bytes` was always a number; no entry counts. |
 
-Core writes `2.0`. Snapshots written by core before this version was introduced say `1.0` even when they already contain `2.0` fields.
+Core writes `2.1` when it measures a fixture. A snapshot read with `--new` and written with `--output-json` (no `--fixture`) keeps the `schema_version` it was read with: a `2.0` file copied stays `2.0`, and nothing re-tags it or adds metadata that was never measured. Snapshots written by core before schema versions were introduced say `1.0` even when they already contain `2.0` fields.
 
-`budget-core migrate <file> --output <file>` upgrades a `1.0` snapshot, or a history file (`{"snapshots": [...]}`), to `2.0`. Entry counts that `1.0` did not record stay `null` (unknown), and nothing is estimated. `cpu_instructions` from `1.0` include the RPC's simulation padding, so the command warns that they are not comparable with `2.0` values and keeps them as recorded. A snapshot that is already `2.0` is copied unchanged, with a note.
+**Version rule.** Adding optional fields is a minor bump (`2.0` to `2.1`); a changed name, type or meaning is a major bump.
 
-**Reading.** `soroban-budget-core` reads `1.0` and `2.0` snapshots, as a baseline or with `--new`. A `1.0` snapshot compares cleanly: memory is not compared, and missing entry counts are reported as unavailable. A snapshot with a missing or any other `schema_version` is rejected with an error on stderr and exit code `2`. A new snapshot (`--new`) that has two functions with the same `name` is rejected the same way. A baseline that has one (core did not check names before; a fixture that called one function twice under its name wrote such a baseline) is read with a warning on stderr, and the functions with that name are compared as new, since either entry would be a guess; the next snapshot saved as the baseline no longer has the duplicate. When the baseline and the new snapshot both name their `network` and the two differ, costs are not comparable: a warning goes to stderr, a note goes under the report, and every function is compared as new (exit `0` unless a cap warning fails the run), so a caller that saves the new snapshot as the next baseline recovers on its next run. A snapshot with an empty `generated_at` predates real metadata, so its `network` is treated as unknown and never causes this.
+`budget-core migrate <file> --output <file>` upgrades a `1.0` snapshot, or a history file (`{"snapshots": [...]}`), to `2.0`. It stops at `2.0` because a migration reads no network and so cannot supply the `2.1` metadata; it does not invent it. Entry counts that `1.0` did not record stay `null` (unknown), and nothing is estimated. `cpu_instructions` from `1.0` include the RPC's simulation padding, so the command warns that they are not comparable with `2.0` values and keeps them as recorded. A snapshot that is already `2.0` is copied unchanged, with a note.
+
+**Reading.** `soroban-budget-core` reads `1.0`, `2.0` and `2.1` snapshots, as a baseline or with `--new`. A snapshot that says `2.1` but lacks `protocol_version`, `caps_ledger` or any `network_limits` entry above `0` is rejected the same way, with an error naming the missing field; `1.0` and `2.0` snapshots never need them. A `1.0` snapshot compares cleanly: memory is not compared, and missing entry counts are reported as unavailable. A snapshot with a missing or any other `schema_version` is rejected with an error on stderr and exit code `2`. A new snapshot (`--new`) that has two functions with the same `name` is rejected the same way. A baseline that has one (core did not check names before; a fixture that called one function twice under its name wrote such a baseline) is read with a warning on stderr, and the functions with that name are compared as new, since either entry would be a guess; the next snapshot saved as the baseline no longer has the duplicate. When the baseline and the new snapshot both name their `network` and the two differ, costs are not comparable: a warning goes to stderr, a note goes under the report, and every function is compared as new (exit `0` unless a cap warning fails the run), so a caller that saves the new snapshot as the next baseline recovers on its next run. A snapshot with an empty `generated_at` predates real metadata, so its `network` is treated as unknown and never causes this.
 
 **Consumers** (the Action, the dashboard, other tools) must check `schema_version` before using a snapshot and fail with a clear message on a version they do not support. Do not guess at an unknown version's fields.
 

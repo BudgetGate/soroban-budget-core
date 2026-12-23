@@ -1388,6 +1388,11 @@ func measureFixtureRun(ctx context.Context, o *options, caps NetworkCaps, fixtur
 		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
 		CommitSHA:     *commitSHA,
 		Functions:     funcs,
+		// The limits pct_of_network_cap was computed under, so a later protocol upgrade does
+		// not make this snapshot's history uninterpretable.
+		ProtocolVersion: caps.ProtocolVersion,
+		CapsLedger:      caps.Ledger,
+		NetworkLimits:   networkLimitsFromCaps(caps),
 	}
 
 	// Check TTLs after measuring every call, before any execution can change state. Warnings

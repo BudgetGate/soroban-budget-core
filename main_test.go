@@ -427,6 +427,17 @@ func TestRunOutputJSON(t *testing.T) {
 			s, err := ParseSnapshot(f)
 			require.NoError(t, err)
 			assert.Equal(t, CurrentSchemaVersion, s.SchemaVersion)
+			// The network metadata comes from the captured protocol-29 responses: getNetwork's
+			// protocolVersion, the ledger of the getLedgerEntries response, and its limits.
+			assert.Equal(t, 29, s.ProtocolVersion)
+			assert.Equal(t, int64(6372492), s.CapsLedger)
+			assert.Equal(t, map[string]int64{
+				"cpu_instructions": 400_000_000,
+				"read_bytes":       200_000,
+				"write_bytes":      132_096,
+				"read_entries":     400,
+				"write_entries":    200,
+			}, s.NetworkLimits)
 			require.Len(t, s.Functions, 1)
 			assert.Equal(t, int64(1000), s.Functions[0].CPUInstructions)
 			// Highest share of a cap: 144 read bytes of the 200,000 testnet limit.
@@ -667,5 +678,27 @@ func TestRun_StaleBaseline(t *testing.T) {
 				assert.Contains(t, stderr.String(), tt.wantStderr)
 			}
 		})
+	}
+}
+
+// TestOutputJSONKeepsTheInputSchemaVersion checks that --new with --output-json copies a snapshot
+// without re-tagging it: a 2.0 file stays 2.0 and gains no network metadata nobody measured.
+func TestOutputJSONKeepsTheInputSchemaVersion(t *testing.T) {
+	dir := t.TempDir()
+	in := filepath.Join(dir, "in.json")
+	require.NoError(t, os.WriteFile(in, []byte(`{"schema_version": "2.0", "network": "testnet", "generated_at": "2026-08-06T12:00:00Z", "commit_sha": "abc", "functions": [{"name": "f", "fixture_id": "t", "cpu_instructions": 1000, "read_bytes": 10, "write_bytes": 5}]}`), 0o644))
+	out := filepath.Join(dir, "out.json")
+
+	var stdout, stderr bytes.Buffer
+	got := run(context.Background(), []string{"--baseline", in, "--new", in, "--cap-warning-pct", "0", "--output-json", out}, strings.NewReader(""), &stdout, &stderr)
+	require.Equal(t, exitOK, got, "stderr: %s", stderr.String())
+
+	raw, err := os.ReadFile(out)
+	require.NoError(t, err)
+	var doc map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(raw, &doc))
+	assert.JSONEq(t, `"2.0"`, string(doc["schema_version"]))
+	for _, field := range []string{"protocol_version", "caps_ledger", "network_limits"} {
+		assert.NotContains(t, doc, field, "a copied 2.0 snapshot must not gain %s", field)
 	}
 }
