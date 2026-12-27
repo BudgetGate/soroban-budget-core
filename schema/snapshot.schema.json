@@ -1,0 +1,167 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/BudgetGate/soroban-budget-core/main/schema/snapshot.schema.json",
+  "title": "soroban-budget-core baseline snapshot",
+  "description": "A machine-readable baseline snapshot written with --output-json. Core reads schema versions 1.0, 2.0 and 2.1. SCHEMA.md defines the field meanings and SCHEMA.md is authoritative if this file and the prose differ.",
+  "type": "object",
+  "required": ["schema_version", "network", "generated_at", "commit_sha", "functions"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "description": "The version of this snapshot schema: 1.0 (first version), 2.0 (nullable memory_bytes and entry counts), or 2.1 (adds protocol_version, caps_ledger and network_limits).",
+      "type": "string",
+      "enum": ["1.0", "2.0", "2.1"]
+    },
+    "network": {
+      "description": "The network the snapshot was measured on: testnet, mainnet, futurenet, local, or the RPC's network passphrase.",
+      "type": "string"
+    },
+    "generated_at": {
+      "description": "When the snapshot was measured, RFC 3339 in UTC. Empty in snapshots written before core filled metadata.",
+      "type": "string"
+    },
+    "commit_sha": {
+      "description": "The commit of the contract code that was measured. Empty when not given; 'dynamic' in older snapshots.",
+      "type": "string"
+    },
+    "protocol_version": {
+      "description": "Schema 2.1: the protocol version the network reported when the snapshot was measured. Required and above 0 in a 2.1 snapshot; absent in 1.0 and 2.0.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "caps_ledger": {
+      "description": "Schema 2.1: the ledger the network limits were read at. Required and above 0 in a 2.1 snapshot; absent in 1.0 and 2.0.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "network_limits": {
+      "description": "Schema 2.1: the per-transaction network limits used to compute functions[].pct_of_network_cap. All five limits are required and above 0.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cpu_instructions", "read_bytes", "write_bytes", "read_entries", "write_entries"],
+      "properties": {
+        "cpu_instructions": { "description": "txMaxInstructions at measurement time.", "type": "integer", "minimum": 1 },
+        "read_bytes": { "description": "txMaxDiskReadBytes at measurement time.", "type": "integer", "minimum": 1 },
+        "write_bytes": { "description": "txMaxWriteBytes at measurement time.", "type": "integer", "minimum": 1 },
+        "read_entries": { "description": "txMaxFootprintEntries at measurement time.", "type": "integer", "minimum": 1 },
+        "write_entries": { "description": "txMaxWriteLedgerEntries at measurement time.", "type": "integer", "minimum": 1 }
+      }
+    },
+    "functions": {
+      "description": "Profiling results for the fixture calls. Names are unique within a snapshot (a rule JSON Schema cannot express; core enforces it).",
+      "type": "array",
+      "items": { "$ref": "#/$defs/function" }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "schema_version": { "const": "1.0" } }, "required": ["schema_version"] },
+      "then": {
+        "properties": {
+          "protocol_version": false,
+          "caps_ledger": false,
+          "network_limits": false,
+          "functions": {
+            "items": {
+              "properties": {
+                "memory_bytes": {
+                  "description": "Schema 1.0: memory bytes were always a number; no entry counts existed yet.",
+                  "type": "number",
+                  "minimum": 0
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "schema_version": { "const": "2.0" } }, "required": ["schema_version"] },
+      "then": {
+        "properties": {
+          "protocol_version": false,
+          "caps_ledger": false,
+          "network_limits": false,
+          "functions": {
+            "items": {
+              "properties": {
+                "memory_bytes": {
+                  "description": "Schema 2.0: memory_bytes may be null when the RPC did not report memory usage. Treat null as unknown, not 0.",
+                  "type": ["number", "null"],
+                  "minimum": 0
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "schema_version": { "const": "2.1" } }, "required": ["schema_version"] },
+      "then": {
+        "required": ["protocol_version", "caps_ledger", "network_limits"]
+      }
+    }
+  ],
+  "$defs": {
+    "function": {
+      "type": "object",
+      "required": [
+        "name",
+        "fixture_id",
+        "cpu_instructions",
+        "memory_bytes",
+        "read_bytes",
+        "write_bytes",
+        "pct_of_network_cap"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "The name a function is compared by; unique within a snapshot.",
+          "type": "string",
+          "minLength": 1
+        },
+        "fixture_id": {
+          "description": "The fixture entry's fixture_id, recorded as given.",
+          "type": "string"
+        },
+        "cpu_instructions": {
+          "description": "CPU instructions used by the RPC simulation, with its declaration pad removed.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "memory_bytes": {
+          "description": "Memory bytes when reported; null means unknown, not 0.",
+          "type": ["number", "null"],
+          "minimum": 0
+        },
+        "read_bytes": {
+          "description": "The RPC's diskReadBytes.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "write_bytes": {
+          "description": "The RPC's writeBytes.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "read_entries": {
+          "description": "Number of ledger entries in the transaction footprint; null or absent in snapshots written before entry counts existed.",
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "write_entries": {
+          "description": "Number of read-write ledger entries in the transaction footprint; null or absent in snapshots written before entry counts existed.",
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "pct_of_network_cap": {
+          "description": "Highest percentage of any per-transaction network limit the function uses. 0 in snapshots written before core read network caps.",
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

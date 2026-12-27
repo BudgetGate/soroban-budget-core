@@ -37,9 +37,9 @@ func helpGroups() []helpGroup {
 			{"stale-baseline-pct", "pct"}, {"fail-on-stale-baseline", ""},
 			{"fail-on-removed", ""}, {"allow-removed", "name"},
 		}},
-		{"Network", []helpFlag{{"rpc-url", "url"}, {"caps-rpc-url", "url"}, {"fallback-rpc-url", "url"}, {"rpc-rps", "n"}, {"rpc-timeout", "duration"}, {"rpc-retries", "n"}, {"user-agent-suffix", "token"}, {"expect-network", "name"}, {"show-caps", ""}, {"show-ledger-share", ""}, {"keep-going", ""}, {"max-duration", "duration"}}},
+		{"Network", []helpFlag{{"rpc-url", "url"}, {"caps-rpc-url", "url"}, {"fallback-rpc-url", "url"}, {"rpc-rps", "n"}, {"rpc-timeout", "duration"}, {"rpc-retries", "n"}, {"user-agent-suffix", "token"}, {"expect-network", "name"}, {"show-caps", ""}, {"show-ledger-share", ""}, {"show-wasm-size", ""}, {"show-contract-size", ""}, {"fail-on-wasm-size", ""}, {"keep-going", ""}, {"max-duration", "duration"}}},
 		{"Output", []helpFlag{{"output-json", "file"}, {"output-report-json", "file"}, {"format", "markdown|text"}, {"template", "file"}, {"layout", "full|compact"}, {"output-report-csv", "file"}, {"output-junit", "file"}, {"output-report-html", "file"}, {"sort", "order"}, {"top", "n"}, {"totals", ""}, {"full-table", ""}, {"show-results", ""}, {"show-state-changes", ""}, {"show-footprint", ""}, {"show-entry-types", ""}, {"explain", ""}, {"dry-run", ""}, {"ascii", ""}}},
-		{"Execution (changes ledger state; needs --fixture)", []helpFlag{{"execute", ""}, {"execute-only", "name"}, {"execute-timeout", "duration"}, {"inclusion-fee", "stroops"}, {"max-total-fee", "stroops"}, {"explorer-url", "url"}}},
+		{"Execution (changes ledger state; needs --fixture)", []helpFlag{{"execute", ""}, {"setup", "fixture"}, {"execute-only", "name"}, {"execute-timeout", "duration"}, {"inclusion-fee", "stroops"}, {"max-total-fee", "stroops"}, {"explorer-url", "url"}}},
 		{"Other", []helpFlag{{"version", ""}, {"verbose", ""}, {"quiet", ""}}},
 	}
 }
