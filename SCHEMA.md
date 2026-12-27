@@ -2,6 +2,8 @@
 
 This schema represents the JSON contract output by `soroban-budget-core`. It is consumed by both the GitHub Action and the Dashboard.
 
+The machine-readable schema is [`schema/snapshot.schema.json`](./schema/snapshot.schema.json) (JSON Schema draft 2020-12), with the stable address `https://raw.githubusercontent.com/BudgetGate/soroban-budget-core/main/schema/snapshot.schema.json`. It covers schema versions `1.0`, `2.0` and `2.1`. This prose in `SCHEMA.md` is authoritative for field meaning and version rules; the JSON Schema is the machine-readable form and must stay in sync with it. Rules JSON Schema cannot express (unique function names, and the `id`/`ledger` checks core applies when reading) are enforced by core and its tests.
+
 ```json
 {
   "schema_version": "2.1",

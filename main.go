@@ -74,6 +74,7 @@ type options struct {
 	capsRPCURL                                                                                                  *string
 	capWarnings                                                                                                 *capWarningList
 	keepGoing, showResults, showStateChanges, failOnRemoved, fullTable, showFootprint, dryRun, showEntryTypes   *bool
+	showWasmSize, failOnWasmSize                                                                                *bool
 	executeTimeout, maxDuration, rpcTimeout                                                                     *time.Duration
 	inclusionFee, maxTotalFee                                                                                   *int64
 	executeOnly, allowRemoved, only, skip                                                                       *stringList
@@ -85,7 +86,7 @@ type options struct {
 	ttlWarningLedgers                                                                                           *int64
 	fallbackRPCURLs                                                                                             *stringList
 	rpcRPS                                                                                                      *float64
-	format, templatePath, budgetPath                                                                            *string
+	format, templatePath, budgetPath, setupPath                                                                 *string
 }
 
 // defaultConfigFile is read from the current directory when --config is not given.
@@ -191,8 +192,12 @@ func newFlagSet() (*flag.FlagSet, *options) {
 	o.verbose = fs.Bool("verbose", false, "Print more detail on stderr: one line per RPC request (method, host, duration, ledger). With --version: also the Go version, platform and commit, for bug reports.")
 	o.quiet = fs.Bool("quiet", false, "Leave out progress lines on stderr; warnings and errors are still printed. The report and exit code do not change.")
 	o.execute = fs.Bool("execute", false, "After measuring, submit each fixture call signed with $"+secretKeyEnv+" and exit 1 if one fails. Changes ledger state; refuses the public network.")
+	o.setupPath = fs.String("setup", "", "With --fixture: submit this fixture's calls in order (signed with $"+secretKeyEnv+", waiting for each) before measuring anything. Setup calls are excluded from the snapshot; changes ledger state and refuses the public network.")
 	o.dryRun = fs.Bool("dry-run", false, "Check all inputs, including the key and fixture source accounts, print what would run, and exit without simulating or submitting.")
 	o.showFootprint = fs.Bool("show-footprint", false, "With --fixture: after the report, list the ledger entries each measured call reads and writes.")
+	o.showWasmSize = fs.Bool("show-wasm-size", false, "With --fixture: add an informational section with each distinct contract's live wasm size and share of the network's maximum contract size. Built-in asset contracts are listed as having no wasm.")
+	fs.BoolVar(o.showWasmSize, "show-contract-size", false, "Alias for --show-wasm-size.")
+	o.failOnWasmSize = fs.Bool("fail-on-wasm-size", false, "With --fixture: exit 1 when any contract's wasm size exceeds the live network maximum contract size. Implies --show-wasm-size.")
 	o.executeTimeout = fs.Duration("execute-timeout", defaultExecuteTimeout, "With --execute: how long to wait for each call to be applied (default 90s, at most 5m). One call can take up to twice this.")
 	o.inclusionFee = fs.Int64("inclusion-fee", minInclusionFee, "With --execute: fee in stroops paid on top of each call's resource fee (at least 100, the network minimum).")
 	o.maxTotalFee = fs.Int64("max-total-fee", 0, "With --execute: stop before a call that could take the run's fees above this many stroops (0 disables).")
@@ -444,6 +449,9 @@ func validateOptions(fs *flag.FlagSet, o *options, fixtureArgs []string) (Thresh
 	if *fixturePath != "" && *newPath != "" {
 		problems = append(problems, "Provide only one of --new or --fixture.")
 	}
+	if *o.setupPath != "" && *fixturePath == "" {
+		problems = append(problems, "--setup requires --fixture.")
+	}
 	if *simConcurrency < 1 || *simConcurrency > 8 {
 		problems = append(problems, "--sim-concurrency must be between 1 and 8.")
 	}
@@ -509,6 +517,9 @@ func validateOptions(fs *flag.FlagSet, o *options, fixtureArgs []string) (Thresh
 	}
 	if hasFilter && *outputJSON != "" {
 		problems = append(problems, "--output-json cannot be used with --only or --skip: the snapshot would leave out the skipped calls.")
+	}
+	if (*o.showWasmSize || *o.failOnWasmSize) && *fixturePath == "" {
+		problems = append(problems, "--show-wasm-size and --fail-on-wasm-size require --fixture.")
 	}
 	if *showFootprint && *fixturePath == "" {
 		problems = append(problems, "--show-footprint needs --fixture.")
@@ -709,10 +720,14 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		fmt.Fprintln(stderr, "--execute-only needs --execute.")
 		return exitError
 	}
-	if *execute {
+	if *execute || *o.setupPath != "" {
 		key, err := loadSecretKey(os.Getenv)
 		if err != nil {
-			fmt.Fprintln(stderr, err)
+			if !*execute && *o.setupPath != "" && strings.TrimSpace(os.Getenv(secretKeyEnv)) == "" {
+				fmt.Fprintf(stderr, "--setup needs the secret key of the setup calls' source account in %s\n", secretKeyEnv)
+			} else {
+				fmt.Fprintln(stderr, err)
+			}
 			return exitError
 		}
 		authKeys, err := loadAuthKeys(os.Getenv)
@@ -773,6 +788,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	// The fixture is read and checked completely before any network call, so a bad file fails
 	// offline with exit 2 and nothing is spent on a simulation.
 	var fixtures []FixtureEntry
+	var setupFixtures []FixtureEntry
 	var skips map[string]string
 	totalFixtures := 0
 	var fixtureFiles []string
@@ -813,6 +829,13 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return exitError
+		}
+		if *o.setupPath != "" {
+			setupFixtures, err = loadSetupFixture(*o.setupPath, stdin, stderr)
+			if err != nil {
+				fmt.Fprintf(stderr, "%s.\n", upperFirst(err.Error()))
+				return exitError
+			}
 		}
 	}
 
@@ -900,13 +923,19 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	var execResults []ExecResult
 	var calls []measuredCall
 	var failures []callFailure
+	var contractSizes []ContractSize
 
 	if *fixturePath != "" {
+		if *o.setupPath != "" {
+			if code := runSetupFixture(ctx, caps, setupFixtures, executor, currentURL, stderr, progressOut); code != exitOK {
+				return code
+			}
+		}
 		fr := measureFixtureRun(ctx, o, caps, fixtures, skips, executor, currentURL, remainingFallbacks, outOfTime, stderr, progressOut)
 		if fr.code != exitOK {
 			return fr.code
 		}
-		newSnapshot, calls, failures, execResults = fr.newSnapshot, fr.calls, fr.failures, fr.execResults
+		newSnapshot, calls, failures, execResults, contractSizes = fr.newSnapshot, fr.calls, fr.failures, fr.execResults, fr.contractSizes
 	} else {
 		newSnapshot, code = readSnapshot("new snapshot", *newPath, stdin, stderr)
 		if code != exitOK {
@@ -1045,7 +1074,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	rep := printReport(reportInput{
 		o: o, ascii: ascii, baseline: baseline, newSnapshot: newSnapshot, reference: reference,
 		results: results, refResults: refResults, thresholds: thresholds, caps: reportCaps, capsFromOther: capsFromOther, server: server,
-		calls: calls, fixtures: fixtures, totalFixtures: totalFixtures, fixtureFiles: fixtureFiles,
+		calls: calls, contractSizes: contractSizes, fixtures: fixtures, totalFixtures: totalFixtures, fixtureFiles: fixtureFiles,
 		executor: executor, execResults: execResults, header: header, networkNote: networkNote, refNote: refNote,
 		reportNotes: reportNotes, reportOut: reportOut, stdout: stdout, stderr: stderr,
 	})
@@ -1113,7 +1142,7 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	}
 
 	return exitDecision(stderr, verdict{
-		execFailed: execFailed, execResults: execResults, results: results, refResults: refResults,
+		execFailed: execFailed, wasmOver: rep.wasmOver, execResults: execResults, results: results, refResults: refResults,
 		staleFuncs: staleFuncs, warnCount: warnCount, sizeCapWarnings: sizeCapWarnings,
 		failOnCapWarning: *failOnCapWarning, failOnStaleBaseline: *failOnStaleBaseline, failOnWarning: *failOnWarning,
 		capWarningPct: thresholds.CapWarningPct, capWarningByMetric: thresholds.CapWarningByMetric,
@@ -1132,6 +1161,7 @@ type reportInput struct {
 	capsFromOther                    bool
 	server                           *runServer
 	calls                            []measuredCall
+	contractSizes                    []ContractSize
 	fixtures                         []FixtureEntry
 	totalFixtures                    int
 	fixtureFiles                     []string
@@ -1150,6 +1180,7 @@ type reportSummary struct {
 	warnCount       int
 	sizeCapWarnings int
 	execFailed      bool
+	wasmOver        []ContractSize
 	code            int
 }
 
@@ -1297,18 +1328,26 @@ func printReport(in reportInput) reportSummary {
 			fmt.Fprint(reportOut, section)
 		}
 	}
+	var wasmOver []ContractSize
+	if *o.showWasmSize || *o.failOnWasmSize {
+		fmt.Fprint(reportOut, FormatContractSizes(in.contractSizes))
+		if *o.failOnWasmSize {
+			wasmOver = contractsOverLimit(in.contractSizes)
+		}
+	}
 	fmt.Fprint(reportOut, FormatLimits(thresholds, *failOnCapWarning))
-	return reportSummary{ordered: ordered, staleFuncs: staleFuncs, warnCount: warnCount, sizeCapWarnings: sizeCapWarnings, execFailed: execFailed, code: exitOK}
+	return reportSummary{ordered: ordered, staleFuncs: staleFuncs, warnCount: warnCount, sizeCapWarnings: sizeCapWarnings, execFailed: execFailed, wasmOver: wasmOver, code: exitOK}
 }
 
 // fixtureRun is what measuring a fixture returns: the new snapshot, each measured call and
 // each failure, and with --execute each result. code is exitOK unless the run ends here.
 type fixtureRun struct {
-	newSnapshot *Snapshot
-	calls       []measuredCall
-	failures    []callFailure
-	execResults []ExecResult
-	code        int
+	newSnapshot   *Snapshot
+	calls         []measuredCall
+	failures      []callFailure
+	execResults   []ExecResult
+	contractSizes []ContractSize
+	code          int
 }
 
 // measureFixtureRun simulates every fixture call, moving to a --fallback-rpc-url when the
@@ -1375,6 +1414,17 @@ func measureFixtureRun(ctx context.Context, o *options, caps NetworkCaps, fixtur
 		}
 		return fixtureRun{code: exitError}
 	}
+	var contractSizes []ContractSize
+	if *o.showWasmSize || *o.failOnWasmSize {
+		if ids := fixtureContractIDs(fixtures); len(ids) > 0 {
+			sizes, sizeErr := FetchContractSizes(ctx, currentURL, ids)
+			if sizeErr != nil {
+				fmt.Fprintf(stderr, "Warning: could not read contract wasm sizes: %v\n", sizeErr)
+			} else {
+				contractSizes = sizes
+			}
+		}
+	}
 	var funcs []FunctionCost
 	for _, c := range calls {
 		funcs = append(funcs, c.Cost)
@@ -1435,12 +1485,13 @@ func measureFixtureRun(ctx context.Context, o *options, caps NetworkCaps, fixtur
 			fmt.Fprintln(stderr, "Warning: nothing was executed: no call was submitted (see NOT RUN in the table).")
 		}
 	}
-	return fixtureRun{newSnapshot: newSnapshot, calls: calls, failures: failures, execResults: execResults, code: exitOK}
+	return fixtureRun{newSnapshot: newSnapshot, calls: calls, failures: failures, execResults: execResults, contractSizes: contractSizes, code: exitOK}
 }
 
 // verdict is what decides the exit code once the report and the files are written.
 type verdict struct {
 	execFailed                                            bool
+	wasmOver                                              []ContractSize
 	execResults                                           []ExecResult
 	results, refResults                                   []DiffResult
 	staleFuncs                                            []string
@@ -1464,6 +1515,13 @@ func exitDecision(stderr io.Writer, v verdict) int {
 			if r.Failed() {
 				fmt.Fprintf(stderr, "  - %s: %s\n", r.Name, r.Failure)
 			}
+		}
+		return exitRegression
+	}
+	if len(v.wasmOver) > 0 {
+		fmt.Fprintln(stderr, "Failing: contract wasm exceeds the network limit and --fail-on-wasm-size is set.")
+		for _, s := range v.wasmOver {
+			fmt.Fprintf(stderr, "  - %s: %d bytes exceeds the limit of %d bytes\n", s.Contract, s.WasmSize, s.Limit)
 		}
 		return exitRegression
 	}

@@ -769,3 +769,12 @@ stdout carries only the Markdown report, so it can be redirected or posted as-is
 - **Integration:** This core binary is designed to be used independently or wrapped by our GitHub Action (`soroban-budget-action`) for seamless CI/CD integration. For other systems, [examples/ci/](./examples/ci) has configurations for GitLab CI, CircleCI and Jenkins (see [examples/README.md](./examples/README.md#other-ci-systems-gitlab-ci-circleci-jenkins)).
 - **Community:** Questions and ideas: [GitHub Discussions](https://github.com/BudgetGate/soroban-budget-core/discussions). Contributions are welcome; see [`CONTRIBUTING.md`](./CONTRIBUTING.md) and the [open issues](https://github.com/BudgetGate/soroban-budget-core/issues).
 - **Security:** Report vulnerabilities privately; see [`SECURITY.md`](./SECURITY.md).
+
+
+## Setup calls change ledger state
+
+`--setup` takes a fixture file and submits its calls in order, waiting for each, before any measurement starts. It requires `BUDGET_GATE_SECRET_KEY`, refuses the public network, exits `2` naming the call when setup fails, and keeps setup calls out of the snapshot. **The ledger state stays changed after the run** until you restore it or redeploy the contract.
+
+## Contract wasm size and setup
+
+`--show-wasm-size` (or its alias `--show-contract-size`) adds an informational report section listing each distinct contract invoked by the fixture once, with its live wasm code size and share of the network's live maximum contract size. Built-in asset contracts are shown as having no wasm, not as an error. `--fail-on-wasm-size` is the explicit opt-in that changes the exit code when a contract's wasm exceeds the live limit. Both flags require `--fixture`.
